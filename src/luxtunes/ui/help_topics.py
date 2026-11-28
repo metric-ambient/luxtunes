@@ -325,6 +325,15 @@ sync.</li>
 <li>While it syncs, the iPod's <b>Sync</b> button (in the bottom bar) becomes <b>Stop Sync</b>: it stops after
 the song being copied, and what's already copied stays.</li>
 <li>Click the eject button next to the iPod before unplugging it.</li>
+<li><b>Format iPod…</b> (on the iPod's Summary) erases the songs, videos, podcasts,
+audiobooks, playlists, artwork, photos, and play counts on the iPod and leaves it with an empty
+song list, as if it had just been restored. Your library doesn't change, so the next sync puts
+your music back. Rockbox, games, and your own files from disk mode stay, and Apple's iPod
+software isn't touched. (Not for the iPod shuffle yet.)</li>
+<li><b>Restore from Firmware…</b> says which of Apple's firmware files your iPod takes and
+where to get it (Open Page or Copy Link), and checks that the file you downloaded is the
+genuine one for that iPod. LuxTunes never downloads it itself. Putting the firmware on the
+iPod comes in a later version.</li>
 <li><b>Rockbox or RepriseOS on the iPod too?</b> The iPod's Summary shows them under
 <b>Also Runs</b>. One sync serves all of them. RepriseOS reads Apple's song list like the
 iPod's own software. Rockbox reads the song files themselves, so with

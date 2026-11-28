@@ -395,6 +395,8 @@ class CapacityBar(QWidget):
 class DevicePage(QWidget):
     sync_requested = Signal()
     stop_requested = Signal()          # Stop Sync (the Sync button while this device syncs)
+    format_requested = Signal()        # Format iPod…
+    restore_requested = Signal()       # Restore from Firmware…
     settings_saved = Signal()
     # What the search box searches on the tab shown ("Search Audiobooks"), or ""
     # when the tab has nothing to search (Summary, Games).
@@ -642,6 +644,11 @@ class DevicePage(QWidget):
         self._syncing_key = key
         self._update_buttons()
 
+    def set_formatting(self, key: str | None):
+        """The iPod being formatted (None: none): its buttons wait until it's done."""
+        self._formatting_key = key
+        self._update_buttons()
+
     def _on_sync_button(self):
         """Sync, or while this device is syncing, Stop Sync."""
         if self._syncing_this():
@@ -665,8 +672,17 @@ class DevicePage(QWidget):
                     if self.is_android else
                     "Stop after the song being copied (what's copied so far stays)")
         self.sync_button.setToolTip(stop_tip if syncing else "")
-        self.sync_button.setEnabled((syncing and not stopping) or (not syncing and not unsupported))
+        formatting = self.ipod is not None and \
+            getattr(self, "_formatting_key", None) == self.ipod.key
+        self.sync_button.setEnabled(not formatting and ((syncing and not stopping)
+                                                        or (not syncing and not unsupported)))
         self.apply_button.setEnabled(not syncing)
+        if not self.is_android and self.ipod is not None:
+            from luxtunes.core.ipod import format_ipod
+            why_not = format_ipod.can_format(self.ipod)
+            self.format_button.setEnabled(not syncing and not formatting and not why_not)
+            self.format_button.setToolTip(why_not or "")
+            self.restore_button.setEnabled(not syncing and not formatting and not unsupported)
         self.revert_button.setVisible(dirty)
         self.apply_button.setVisible(dirty)
         self.sync_button.setVisible(not dirty)
@@ -759,17 +775,20 @@ class DevicePage(QWidget):
         frame, inner = box()
         self._ipod_only = [version_heading, frame]       # hidden for Android devices
         grid = QGridLayout()
-        update = QPushButton("Check for Update")
-        restore = QPushButton("Restore")
-        for button in (update, restore):
-            button.setEnabled(False)
-            button.setMinimumWidth(130)
-        grid.addWidget(update, 0, 0)
-        grid.addWidget(QLabel("iPod software can only be updated with Apple's own software, not with "
-                              "LuxTunes."), 0, 1)
-        grid.addWidget(restore, 1, 0)
-        grid.addWidget(QLabel("Restoring erases the iPod; that also needs Apple's software (or a format "
-                              "tool), not LuxTunes."), 1, 1)
+        self.format_button = QPushButton("Format iPod…")
+        self.format_button.clicked.connect(self.format_requested)
+        self.restore_button = QPushButton("Restore from Firmware…")
+        self.restore_button.clicked.connect(self.restore_requested)
+        for button in (self.format_button, self.restore_button):
+            button.setMinimumWidth(170)
+        grid.addWidget(self.format_button, 0, 0)
+        self.format_note = QLabel("Erases the songs, videos, podcasts, playlists, artwork, photos, "
+                                  "and play counts, and leaves an empty song list. Rockbox, games, "
+                                  "and your own files stay.")
+        grid.addWidget(self.format_note, 0, 1)
+        grid.addWidget(self.restore_button, 1, 0)
+        grid.addWidget(QLabel("Puts Apple's iPod software back on, from a firmware file you "
+                              "download."), 1, 1)
         for i in range(2):
             grid.itemAtPosition(i, 1).widget().setWordWrap(True)
         grid.setColumnStretch(1, 1)

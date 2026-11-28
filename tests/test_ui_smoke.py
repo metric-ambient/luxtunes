@@ -457,6 +457,59 @@ def test_one_ipod_syncs_at_a_time(window, monkeypatch):
                      "“Red iPod” is already syncing."]
 
 
+def test_ipods_sync_without_libgpod(window, monkeypatch):
+    """With no libgpod (always the case on Windows), LuxTunes' own engine syncs
+    the iPods it can write; only the others say why they can't be synced."""
+    from types import SimpleNamespace
+
+    from luxtunes.core import paths
+    from luxtunes.core.ipod import gpod, models
+
+    def ipod(family_key, name):
+        family = SimpleNamespace(signature=models.NO_SIGNATURE)
+        return SimpleNamespace(identity=SimpleNamespace(family_key=family_key, name=name,
+                                                        family=family))
+
+    monkeypatch.setattr(gpod, "available", lambda: False)
+    assert window._cant_sync_ipod_here(ipod("video", "iPod with video")) is None
+    shuffle = ipod("shuffle_2g", "iPod shuffle (2nd generation)")
+    monkeypatch.setattr(paths, "WINDOWS", True)
+    assert window._cant_sync_ipod_here(shuffle) == \
+        "LuxTunes can't sync the iPod shuffle (2nd generation) on Windows yet."
+    monkeypatch.setattr(paths, "WINDOWS", False)
+    assert "sudo apt install libgpod-common" in window._cant_sync_ipod_here(shuffle)
+
+
+def test_format_and_restore_on_the_ipods_summary(window, tmp_path):
+    from PySide6.QtWidgets import QApplication, QLabel
+
+    from luxtunes.core.ipod import device, firmware
+    from luxtunes.ui.firmware_dialog import FirmwareDialog
+    from test_ipod_core import make_ipod
+
+    mount, mounts = make_ipod(tmp_path)
+    [ipod] = device.find_ipods(mounts)
+    window._ipods[ipod.key] = ipod
+    window.reload_library()
+    window.sidebar.select_source(("device", ipod.key))
+    QApplication.instance().processEvents()
+    page = window.device_page
+    assert page.format_button.text() == "Format iPod…" and page.format_button.isEnabled()
+    assert page.restore_button.isEnabled()
+    page.set_formatting(ipod.key)                       # while it's formatted: nothing else
+    assert not (page.format_button.isEnabled() or page.restore_button.isEnabled()
+                or page.sync_button.isEnabled())
+    page.set_formatting(None)
+    assert page.format_button.isEnabled() and page.sync_button.isEnabled()
+    # A 2009 or 2012 classic that doesn't say which: both files are offered.
+    dialog = FirmwareDialog(ipod, "IPOD", window)
+    intro = dialog.findChildren(QLabel)[0].text()
+    assert "iPod_35.2.0.4.ipsw" in intro and "iPod_38.2.0.5.ipsw" in intro
+    dialog._copy_link()
+    assert QApplication.clipboard().text() == firmware.FIRMWARE_PAGE
+    dialog.close()
+
+
 def test_movie_list_hides_when_syncing_all_movies(window, tmp_path):
     from PySide6.QtWidgets import QApplication
 

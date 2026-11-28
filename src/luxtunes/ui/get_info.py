@@ -523,7 +523,7 @@ class InfoDialog(QDialog):
         # Genres the catalogue doesn't know can't be matched with related ones.
         self.genre_hint = QLabel()
         self.genre_hint.setWordWrap(True)
-        self.genre_hint.setEnabled(False)            # greyed: just a note
+        self.genre_hint.setObjectName("hintNote")    # a tip: the dimmed text color (theme.py)
         self.genre.textChanged.connect(self._show_genre_hint)
         self.compilation = QCheckBox("Part of a compilation")
 

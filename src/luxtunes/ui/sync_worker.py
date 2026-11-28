@@ -111,3 +111,25 @@ class SyncWorker(QThread):
         finally:
             if conn is not None:
                 conn.close()
+
+
+class FormatWorker(QThread):
+    """Format iPod (core/ipod/format_ipod.py) in the background: removing
+    thousands of files from an iPod takes a while."""
+    progress = Signal(str)
+    succeeded = Signal(object)                # format_ipod.FormatReport
+    failed = Signal(str)
+
+    def __init__(self, ipod, parent=None):
+        super().__init__(parent)
+        self.ipod = ipod
+
+    def run(self):
+        from luxtunes.core.ipod import format_ipod
+        try:
+            report = format_ipod.format_ipod(self.ipod, self.progress.emit)
+        except Exception as error:            # (IPodDatabaseError above all)
+            logging.getLogger(__name__).exception("formatting the iPod failed")
+            self.failed.emit(str(error))
+            return
+        self.succeeded.emit(report)

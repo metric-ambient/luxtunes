@@ -197,7 +197,7 @@ class PreferencesDialog(QDialog):
                         "this off, use Get Track Names on the CD's page, or Get Track Info "
                         "Online… on imported songs.")
         online.setWordWrap(True)
-        online.setEnabled(False)
+        online.setObjectName("hintNote")    # a tip: the dimmed text color (theme.py)
         layout = QVBoxLayout(page)
         layout.addLayout(name_form)
         layout.addWidget(_line())

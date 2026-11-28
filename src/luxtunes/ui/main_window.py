@@ -270,6 +270,8 @@ class MainWindow(QMainWindow):
         self._probing = False                   # a device check is running in the background
         self._looked_now = 0                    # counts checks done on the spot (not in the background)
         self._sync_worker = None                # the iPod sync running in the background
+        self._format_worker = None              # Format iPod, while it runs
+        self._format_ipod = None
         self._closing_after_sync = False        # closing was asked for during a sync
         self._discs: dict[str, cd.Disc] = {}    # audio CDs in the drives, by "cd:/dev/sr0"
         self._cd_unreadable: set[str] = set()   # drives we couldn't open (told you once)
@@ -972,6 +974,8 @@ class MainWindow(QMainWindow):
         self.sidebar.eject_requested.connect(self._eject_device)
         self.device_page.sync_requested.connect(self._sync_device)
         self.device_page.stop_requested.connect(self._stop_sync)
+        self.device_page.format_requested.connect(self._format_device)
+        self.device_page.restore_requested.connect(self._restore_from_firmware)
         self.device_page.search_hint_changed.connect(self._device_search_hint)
         self.lcd.stop_requested.connect(self._stop_task)
         self.cd_page.import_clicked.connect(self._cd_import_clicked)
@@ -3913,6 +3917,10 @@ class MainWindow(QMainWindow):
         ipod = ipod or self._current_device()
         if ipod is None:
             return
+        if self._formatting(ipod):
+            QMessageBox.information(self, "Sync", f"“{self._device_name(ipod)}” is being "
+                                    "formatted. Sync once that's finished.")
+            return
         if self._sync_worker is not None:
             # One sync at a time: libgpod and the library's play counts are
             # handled by one sync, start to finish.
@@ -3924,7 +3932,6 @@ class MainWindow(QMainWindow):
                         f"“{self._device_name(ipod)}”.")
             QMessageBox.information(self, "Sync", text)
             return
-        from luxtunes.core.ipod import gpod
         if ipod.key == self._ipod_import_key:
             QMessageBox.information(self, "Sync", f"Songs are still being added from "
                                     f"“{self._device_name(ipod)}”. Sync once that's finished.")
@@ -3935,11 +3942,9 @@ class MainWindow(QMainWindow):
                 self, "Sync", f"Can't see “{self._device_name(ipod)}”'s storage yet. Unlock "
                 "it, and in its USB notification choose “File transfer”.")
             return
-        if not phone and not gpod.available():
-            QMessageBox.warning(
-                self, "Sync",
-                "Syncing iPods needs libgpod, which isn't installed.\n\n"
-                "Install it from a terminal with:\n    sudo apt install libgpod-common")
+        problem = None if phone else self._cant_sync_ipod_here(ipod)
+        if problem:
+            QMessageBox.warning(self, "Sync", problem)
             return
         from luxtunes.ui.sync_worker import SyncWorker
         record = self._record(ipod)
@@ -4164,24 +4169,124 @@ class MainWindow(QMainWindow):
         if self._closing_after_sync:
             QTimer.singleShot(0, self.close)      # stopped safely: now close
 
+    # ---- Format iPod and Restore from Firmware (the Summary's Version box) -------------------
+
+    def _formatting(self, ipod) -> bool:
+        return (self._format_worker is not None and ipod is not None
+                and self._format_ipod.key == ipod.key)
+
+    def _format_device(self):
+        """Format iPod…: erase what's on the iPod on show (core/ipod/format_ipod.py)."""
+        from luxtunes.core.ipod import format_ipod
+        ipod = self._current_device()
+        if ipod is None or ipod.key.startswith("android:") or self._format_worker is not None:
+            return
+        name = self._device_name(ipod)
+        why_not = format_ipod.can_format(ipod)
+        if why_not:
+            QMessageBox.information(self, "Format iPod", why_not)
+            return
+        if self._sync_worker is not None or ipod.key == self._ipod_import_key:
+            QMessageBox.information(self, "Format iPod", "Wait for the sync or the songs being "
+                                    "added to finish, then format the iPod.")
+            return
+        box = QMessageBox(QMessageBox.Icon.Warning, "Format iPod", f"Format “{name}”?",
+                          parent=self)
+        box.setInformativeText(
+            "Every song, video, podcast, audiobook, playlist, photo, and play count on it is "
+            "erased, and it can't be undone. Your library on this computer doesn't change, so "
+            "the next sync puts your music back.\n\nRockbox, games, and your own files from "
+            "disk mode stay. Apple's iPod software isn't touched.")
+        erase = box.addButton("Format", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is not erase:
+            return
+        from luxtunes.ui.sync_worker import FormatWorker
+        worker = FormatWorker(ipod, self)
+        self._format_worker, self._format_ipod = worker, ipod
+        worker.progress.connect(lambda text: self.statusBar().showMessage(text))
+        worker.succeeded.connect(self._format_finished)
+        worker.failed.connect(self._format_failed)
+        worker.finished.connect(self._format_thread_done)
+        self.device_page.set_formatting(ipod.key)       # (its buttons wait meanwhile)
+        self.statusBar().showMessage(f"Formatting “{name}”…")
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+        worker.start()
+
+    def _format_finished(self, report):
+        ipod = self._format_ipod
+        try:
+            refreshed = ipod_device.read_ipod(ipod.mountpoint, ipod.device, ipod.filesystem)
+        except OSError:
+            refreshed = ipod
+        self._ipods[ipod.key] = refreshed
+        from luxtunes.ui import formatting
+        freed = formatting.format_size(report.bytes_freed) or "no space"
+        text = (f"“{self._device_name(refreshed)}” is formatted: {report.files_removed:,} "
+                f"files erased, {freed} freed.")
+        if report.problems:
+            text += ("\n\nSome files couldn't be erased:\n" + "\n".join(report.problems[:8]))
+        self.statusBar().showMessage(text.split("\n")[0], 8000)
+        QApplication.restoreOverrideCursor()
+        self._format_cursor_restored = True
+        QMessageBox.information(self, "Format iPod", text)
+
+    def _format_failed(self, message: str):
+        QApplication.restoreOverrideCursor()
+        self._format_cursor_restored = True
+        self.statusBar().clearMessage()
+        QMessageBox.warning(self, "Format iPod", f"The iPod couldn't be formatted.\n\n{message}")
+
+    def _format_thread_done(self):
+        if not getattr(self, "_format_cursor_restored", False):
+            QApplication.restoreOverrideCursor()
+        self._format_cursor_restored = False
+        key = self._format_ipod.key if self._format_ipod is not None else None
+        if self._format_worker is not None:
+            self._format_worker.deleteLater()
+        self._format_worker = self._format_ipod = None
+        self.device_page.set_formatting(None)
+        self.reload_library()
+        if key is not None and self._current_source == ("device", key):
+            self._show_device(key)                      # its counts and capacity, fresh
+        self._update_device_actions()
+
+    def _restore_from_firmware(self):
+        """Restore from Firmware…: which file this iPod takes, and a check of the one you got."""
+        ipod = self._current_device()
+        if ipod is None or ipod.key.startswith("android:"):
+            return
+        from luxtunes.ui.firmware_dialog import FirmwareDialog
+        FirmwareDialog(ipod, self._device_name(ipod), self).exec()
+
     # ---- Songs on an iPod that aren't in the library ----------------------------------------
 
     def _ipod_offer_key(self, key: str) -> str:
         return f"ipod_import_declined:{key}"
+
+    def _cant_sync_ipod_here(self, ipod) -> str | None:
+        """Why this iPod can't be synced on this computer, or None if it can.
+        LuxTunes' own engine writes most iPods, with or without libgpod (there's
+        none on Windows); only the models it can't write yet need libgpod."""
+        from luxtunes.core.ipod import gpod
+        from luxtunes.core.paths import WINDOWS
+        engine = ipod_settings.engine_for(self.conn, ipod.identity.family_key,
+                                          ipod.identity.family.signature)
+        if engine == "itdb" or gpod.available():
+            return None
+        if WINDOWS:
+            return f"LuxTunes can't sync the {ipod.identity.name} on Windows yet."
+        return (f"Syncing the {ipod.identity.name} needs libgpod, which isn't installed.\n\n"
+                "Install it from a terminal with:\n    sudo apt install libgpod-common")
 
     def _check_ipod_songs(self, ipod, asked: bool = False):
         """Read the iPod's songs in the background; then offer to add those that
         aren't in the library (an iPod synced with another computer). asked:
         chosen from the menu (always answers), rather than on plugging in."""
         from luxtunes.core.db import get_setting
-        from luxtunes.core.ipod import gpod
         if ipod is None:
-            return
-        if not gpod.available():
-            if asked:
-                QMessageBox.warning(self, "Add Songs to Library",
-                                    "Reading an iPod needs libgpod, which isn't installed.\n\n"
-                                    "Install it from a terminal with:\n    sudo apt install libgpod-common")
             return
         if not asked and get_setting(self.conn, self._ipod_offer_key(ipod.key)) == "1":
             return
@@ -4320,6 +4425,10 @@ class MainWindow(QMainWindow):
             return
         ipod = self._players.get(key)
         if ipod is None:
+            return
+        if self._formatting(ipod):
+            QMessageBox.information(self, "Eject", f"“{self._device_name(ipod)}” is being "
+                                    "formatted. Eject it once that's finished.")
             return
         if self._sync_worker is not None and self._sync_ipod.key == key:
             QMessageBox.information(self, "Eject", f"“{self._device_name(ipod)}” is syncing. "
@@ -6059,6 +6168,11 @@ class MainWindow(QMainWindow):
         self._set_view_mode(self._remembered_view("music"), remember=False)
 
     def closeEvent(self, event):
+        if self._format_worker is not None:
+            event.ignore()                      # half-formatted is worse than either
+            QMessageBox.information(self, "Formatting", "An iPod is being formatted. "
+                                    "LuxTunes can close once that's finished.")
+            return
         if self._sync_worker is not None:
             # Never close in the middle of a sync: ask, then stop it safely and
             # close once it has (see _sync_thread_done).
