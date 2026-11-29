@@ -395,6 +395,7 @@ class ITunesDB:
         present = {id(t) for t in self.tracks}
         for playlist in self.playlists[1:]:
             playlist.items = [t for t in playlist.items if id(t) in present]
+        self._one_sort_name_each()
         id24 = rd64(self.header, 0x24)
         albums: dict = {}
         artists: dict = {}
@@ -409,6 +410,48 @@ class ITunesDB:
                 if t.composer else 0
             wr64(t.hdr, 0x124, id24)
             wr32(t.hdr, 0x12C, t.size)
+
+    # (sort field, the field it sorts): each artist, album, album artist and
+    # composer gets one sort name for all of its songs.
+    SORT_PAIRS = ((MHOD_SORT_ARTIST, MHOD_ARTIST), (MHOD_SORT_ALBUM, MHOD_ALBUM),
+                  (MHOD_SORT_ALBUM_ARTIST, MHOD_ALBUM_ARTIST),
+                  (MHOD_SORT_COMPOSER, MHOD_COMPOSER))
+
+    def _one_sort_name_each(self) -> None:
+        """Every song of an artist gets the same sort name (and likewise for
+        albums, album artists and composers): the sort name most of its songs
+        have, leaving out the songs that have none. If none of its songs has
+        one, none of them gets one.
+
+        The iPod's Artists menu walks the artist index (mhod 52) and starts a
+        new entry wherever a song's sort name differs from the song before it.
+        So an artist whose songs had a sort name on some and none on others
+        ("Paper Lanterns" on some, nothing on the rest of "The Paper
+        Lanterns") was listed once for each run of songs with the same sort
+        name: twice when the two kinds were sorted apart, and three or more
+        times when they were sorted together by album (each entry then shows
+        all of the artist's albums). The library's own sort names are not
+        changed: only what is written to the iPod."""
+        for sort_kind, kind in self.SORT_PAIRS:
+            counts: dict[str, dict[str, int]] = {}
+            for t in self.tracks:
+                name = (t.strings.get(kind) or "").casefold()
+                if name:
+                    sorts = counts.setdefault(name, {})
+                    sort = t.strings.get(sort_kind) or ""
+                    sorts[sort] = sorts.get(sort, 0) + 1
+            chosen = {}
+            for name, sorts in counts.items():
+                named = {sort: n for sort, n in sorts.items() if sort}
+                chosen[name] = max(named, key=lambda sort: (named[sort], sort)) if named else ""
+            for t in self.tracks:
+                name = (t.strings.get(kind) or "").casefold()
+                if not name:
+                    continue
+                if chosen[name]:
+                    t.strings[sort_kind] = chosen[name]
+                else:
+                    t.strings.pop(sort_kind, None)
 
     def _write_tracks(self) -> bytes:
         out = bytearray(_list_header(b"mhlt", len(self.tracks)))
@@ -493,35 +536,15 @@ class ITunesDB:
         def pick(t, sort_kind, kind):
             return t.strings.get(sort_kind) or t.strings.get(kind) or ""
 
-        # One sort name per artist (and album, and composer): the iPod lists an
-        # artist once for each run of songs with that name in the sorted index,
-        # so an artist whose songs had a sort name on some songs and not on others
-        # ("Paper Lanterns" on some, nothing on the rest of "The Paper Lanterns")
-        # showed up twice, each entry with the same albums.
-        def one_sort_name(sort_kind, kind):
-            counts: dict[str, dict[str, int]] = {}
-            for t in self.tracks:
-                name = (t.strings.get(kind) or "").casefold()
-                sort = t.strings.get(sort_kind) or ""
-                counts.setdefault(name, {})
-                counts[name][sort] = counts[name].get(sort, 0) + 1
-            chosen = {}
-            for name, sorts in counts.items():
-                named = {sort: n for sort, n in sorts.items() if sort}
-                chosen[name] = max(named, key=lambda sort: (named[sort], sort)) if named else ""
-            return lambda t: (chosen[(t.strings.get(kind) or "").casefold()]
-                              or t.strings.get(kind) or "")
-
-        artist_of = one_sort_name(MHOD_SORT_ARTIST, MHOD_ARTIST)
-        album_of = one_sort_name(MHOD_SORT_ALBUM, MHOD_ALBUM)
-        composer_of = one_sort_name(MHOD_SORT_COMPOSER, MHOD_COMPOSER)
+        # (Every song of an artist, album or composer has the same sort name by
+        # now: _one_sort_name_each, called by _prepare.)
         keys = []
         for t in self.tracks:
             keys.append((pick(t, MHOD_SORT_TITLE, MHOD_TITLE),
-                         artist_of(t),
-                         album_of(t),
+                         pick(t, MHOD_SORT_ARTIST, MHOD_ARTIST),
+                         pick(t, MHOD_SORT_ALBUM, MHOD_ALBUM),
                          t.strings.get(MHOD_GENRE) or "",
-                         composer_of(t),
+                         pick(t, MHOD_SORT_COMPOSER, MHOD_COMPOSER),
                          t.cd_nr, t.track_nr))
         folded = [tuple(s.lower() for s in k[:5]) for k in keys]
         specs = ((0x03, (0,), 0), (0x05, (1, 2), 1), (0x04, (2,), 2), (0x07, (3, 1, 2), 3),

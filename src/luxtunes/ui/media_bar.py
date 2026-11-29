@@ -9,6 +9,11 @@
   ArtCorner    keeps the opened album art in the bottom-left corner: over
                the media bar's corner and up into the sidebar, as wide as
                the sidebar, with room kept under the sidebar's list for it;
+  TopBarSizer  fits the top bar into the window: in a narrow window the tabs
+               and view buttons get narrower (icons only), and the search box
+               becomes a button that opens it (SearchPopup);
+  MediaBarSizer  narrows the playback buttons' column (and the position bar
+               in it) when the window is too narrow for all of the media bar;
   ElidedLabel  the library stats under the volume: cut short with "…" when
                there isn't room (the whole text is in its tooltip);
   Follow       shows a page's buttons in the media bar only while the page is
@@ -17,9 +22,17 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLabel, QMenu, QToolButton
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+)
 
 from luxtunes.ui.track_model import TRACK_IDS_MIME, track_ids_from_mime
 
@@ -100,6 +113,7 @@ class ArtCorner(QObject):
         self.room, self.media_bar, self.corner_spacer = room, media_bar, corner_spacer
         self.margin = margin
         self.open = False
+        self.after_place = None                  # called when the corner's room changes
         for widget in (central, left_panel, media_bar):
             widget.installEventFilter(self)
 
@@ -139,32 +153,220 @@ class ArtCorner(QObject):
         if corner is not None and corner.layout() is not None:
             corner.layout().invalidate()
             corner.setMinimumWidth(corner.layout().minimumSize().width())
+        if self.after_place is not None:
+            self.after_place()
 
 
 class TopBarSizer(QObject):
-    """Keeps the top bar's two sides the same width: as wide as the views and
-    a full-size search need, less when the window is narrow (the search box
-    shrinks first). The display between them takes the rest, so it reaches
-    out to the views and stays in the middle."""
+    """Keeps the top bar's two sides the same width, so the display between them
+    stays in the middle: as wide as the view buttons and a full-size search
+    need, less when the window is narrow. Then what is on each side is fitted
+    into it:
+      - the library tabs (left) get narrower, down to their icons only;
+      - on the right the search box shrinks first, then becomes a round
+        button that opens it in a small box below (SearchPopup), and then the
+        view buttons get narrower, down to their icons only.
+    So every tab, view, and the search can still be reached in the narrowest
+    window LuxTunes allows."""
 
-    def __init__(self, bar, left, right, layout, views_width: int = 4 * 54 + 3 * 2,
-                 search_max: int = 240, search_min: int = 130, display_min: int = 260):
+    TAB_FULL, TAB_LEAST, TAB_GAP, TAB_HEIGHT = 66, 38, 2, 50
+    TAB_TEXT = 62                       # narrower than this: the icon only
+    VIEW_FULL, VIEW_LEAST, VIEW_GAP, VIEW_HEIGHT = 54, 34, 2, 46
+    VIEW_TEXT = 50
+    SEARCH_MAX, SEARCH_MIN, SEARCH_BUTTON, GAP = 240, 130, 34, 10
+
+    def __init__(self, bar, left, right, layout, tabs, views, search, search_button,
+                 display_min: int = 260):
         super().__init__(bar)
         self.bar, self.left, self.right, self.layout = bar, left, right, layout
-        self.full = views_width + 10 + search_max
-        self.least = views_width + 10 + search_min
+        self.tabs, self.views = list(tabs), list(views)
+        self.search, self.search_button = search, search_button
         self.display_min = display_min
+        self.compact_search = False
+        views_full = 4 * self.VIEW_FULL + 3 * self.VIEW_GAP
+        self.full = views_full + self.GAP + self.SEARCH_MAX
+        self.least_with_box = views_full + self.GAP + self.SEARCH_MIN
         bar.installEventFilter(self)
+        search.installEventFilter(self)          # shown or hidden: the button follows
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if obj is self.bar and kind == QEvent.Type.Resize:
+            self.fit()
+        elif obj is self.search and kind in (QEvent.Type.Show, QEvent.Type.Hide,
+                                             QEvent.Type.EnabledChange):
+            self._follow_search()
+        return False
+
+    def side_width(self) -> int:
+        margins = self.layout.contentsMargins()
+        room = self.bar.width() - margins.left() - margins.right() - 2 * self.layout.spacing()
+        return max(0, min(self.full, (room - self.display_min) // 2))
+
+    def fit(self):
+        """Fit both sides to the bar's width (also after a tab is shown or hidden)."""
+        side = self.side_width()
+        for widget in (self.left, self.right):
+            if widget.width() != side or widget.maximumWidth() != side:
+                widget.setFixedWidth(side)
+        self._fit_tabs(side)
+        self._fit_right(side)
+
+    def _fit_tabs(self, side: int):
+        shown = [tab for tab in self.tabs if not tab.isHidden()] or self.tabs
+        n = len(shown)
+        width = (side - self.TAB_GAP * (n - 1)) // max(n, 1)
+        width = max(self.TAB_LEAST, min(self.TAB_FULL, width))
+        style = (Qt.ToolButtonStyle.ToolButtonTextUnderIcon if width >= self.TAB_TEXT
+                 else Qt.ToolButtonStyle.ToolButtonIconOnly)
+        for tab in self.tabs:
+            if tab.width() != width or tab.minimumWidth() != width:
+                tab.setFixedSize(width, self.TAB_HEIGHT)
+            if tab.toolButtonStyle() != style:
+                tab.setToolButtonStyle(style)
+
+    def _fit_right(self, side: int):
+        self.compact_search = side < self.least_with_box
+        if self.compact_search:
+            # The search box takes no room (it stays in the bar, so the code that
+            # shows and hides it is unchanged); a button opens it instead.
+            if self.search.hasFocus():
+                self.search.clearFocus()
+            self.search.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.search.setMinimumWidth(0)
+            self.search.setMaximumWidth(0)
+            rest = side - 2 * self.GAP - self.SEARCH_BUTTON
+        else:
+            self.search.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.search.setMinimumWidth(self.SEARCH_MIN)
+            self.search.setMaximumWidth(self.SEARCH_MAX)
+            rest = side - self.GAP - self.SEARCH_MIN
+        width = (rest - self.VIEW_GAP * 3) // 4
+        width = max(self.VIEW_LEAST, min(self.VIEW_FULL, width))
+        style = (Qt.ToolButtonStyle.ToolButtonTextUnderIcon if width >= self.VIEW_TEXT
+                 else Qt.ToolButtonStyle.ToolButtonIconOnly)
+        for view in self.views:
+            if view.width() != width or view.minimumWidth() != width:
+                view.setFixedSize(width, self.VIEW_HEIGHT)
+            if view.toolButtonStyle() != style:
+                view.setToolButtonStyle(style)
+        self._follow_search()
+
+    def _follow_search(self):
+        """The search button: there only in a narrow window, and only while the
+        search box is (it is hidden on a device's page)."""
+        button = self.search_button
+        policy = button.sizePolicy()
+        policy.setRetainSizeWhenHidden(self.compact_search)   # (no gap in a wide window)
+        button.setSizePolicy(policy)
+        button.setVisible(self.compact_search and not self.search.isHidden())
+        button.setEnabled(self.search.isEnabled())
+        if not self.compact_search and button.popup is not None:
+            button.popup.hide()
+
+
+class SearchButton(QToolButton):
+    """The search, as a round button, in a narrow window (see TopBarSizer):
+    click it to search in a small box below it. What is typed there goes into
+    the search box itself, so searching works exactly as in a wide window."""
+
+    def __init__(self, search: QLineEdit, menu: QMenu, scope, parent=None):
+        """scope: the search box's own magnifier (its menu: All, Artist…)."""
+        super().__init__(parent)
+        self.setObjectName("searchButton")
+        self.setToolTip("Search")
+        self.setAccessibleName("Search")
+        self.setCheckable(True)                  # (checked: something is searched for)
+        self.setFixedSize(TopBarSizer.SEARCH_BUTTON, TopBarSizer.SEARCH_BUTTON)
+        self.setIconSize(QSize(16, 16))
+        self.search, self.menu, self.scope = search, menu, scope
+        self.popup: SearchPopup | None = None
+        self.clicked.connect(self.open_popup)
+        search.textChanged.connect(lambda text: self.setChecked(bool(text)))
+
+    def open_popup(self):
+        self.setChecked(bool(self.search.text()))
+        if self.popup is None:
+            self.popup = SearchPopup(self.search, self.menu, self.scope, self.window())
+        self.popup.open_below(self)
+
+
+class SearchPopup(QFrame):
+    """A small box below the search button with a search field in it (see
+    SearchButton). Escape, or a click anywhere else, closes it."""
+
+    WIDTH = 260
+
+    def __init__(self, search: QLineEdit, menu: QMenu, scope, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup)
+        self.setObjectName("searchPopup")
+        self.search, self.menu, self.search_scope = search, menu, scope
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.field = QLineEdit()
+        self.field.setObjectName("search")
+        self.field.setClearButtonEnabled(True)
+        self.field.setFixedHeight(34)
+        self.field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.scope = self.field.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
+        self.scope.triggered.connect(
+            lambda: self.menu.exec(self.field.mapToGlobal(QPoint(0, self.field.height()))))
+        layout.addWidget(self.field)
+        self.setFixedWidth(self.WIDTH)
+        self.field.textChanged.connect(self._typed)
+
+    def _typed(self, text: str):
+        if self.search.text() != text:
+            self.search.setText(text)
+
+    def open_below(self, button):
+        self.field.setPlaceholderText(self.search.placeholderText())
+        self.scope.setIcon(self.search_scope.icon())
+        self.scope.setToolTip(self.search_scope.toolTip())
+        self.field.setText(self.search.text())
+        self.adjustSize()
+        place = button.mapToGlobal(QPoint(button.width() - self.width(), button.height() + 4))
+        screen = button.screen().availableGeometry() if button.screen() is not None else None
+        if screen is not None:
+            place.setX(max(screen.left(), min(place.x(), screen.right() - self.width())))
+        self.move(place)
+        self.show()
+        self.field.setFocus()
+        self.field.selectAll()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.hide()
+            return
+        super().keyPressEvent(event)
+
+
+class MediaBarSizer(QObject):
+    """The media bar's middle column (the playback buttons over the position
+    bar) is 520 wide, less in a window too narrow for it beside the art and
+    the moon: then it narrows (the position bar with it) so that all of it,
+    to the time left at its right end, stays in the window. The volume and
+    library stats at the right may go out of sight; nothing else does."""
+
+    def __init__(self, media_bar, corner, center, full: int = 520, least: int = 300):
+        super().__init__(media_bar)
+        self.media_bar, self.corner, self.center = media_bar, corner, center
+        self.full, self.least = full, least
+        media_bar.installEventFilter(self)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Resize:
-            margins = self.layout.contentsMargins()
-            room = self.bar.width() - margins.left() - margins.right() - 2 * self.layout.spacing()
-            side = max(self.least, min(self.full, (room - self.display_min) // 2))
-            for widget in (self.left, self.right):
-                if widget.width() != side:
-                    widget.setFixedWidth(side)
+            self.fit()
         return False
+
+    def fit(self):
+        layout = self.media_bar.layout()
+        margins = layout.contentsMargins()
+        room = (self.media_bar.width() - margins.left() - margins.right()
+                - 2 * layout.spacing() - self.corner.minimumWidth())
+        width = max(self.least, min(self.full, room))
+        if self.center.width() != width or self.center.maximumWidth() != width:
+            self.center.setFixedWidth(width)
 
 
 class ElidedLabel(QLabel):

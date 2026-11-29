@@ -125,18 +125,35 @@ def test_library_indexes_sort_songs_for_the_ipod_menus():
 
 def test_an_artist_is_listed_once_when_only_some_songs_have_a_sort_name():
     """Some of an artist's songs with a sort name ("Example Band") and some
-    without ("The Example Band"): the iPod listed the artist twice. One sort
-    name for all of them keeps their songs together in the index."""
+    without ("The Example Band"): the iPod listed the artist once for each run
+    of songs with the same sort name, twice and then three times. Every song of
+    the artist is written with the same sort name, and they are together in
+    the index."""
     database = sample_db()
     database.tracks[0].sort_artist = "Example Band"          # only the first song has one
-    extra = itunesdb.Track(dbid=database.new_dbid())
-    extra.title, extra.artist, extra.album = "Middle Way", "Fern Middleton", "Open Country"
-    extra.ipod_path = ":iPod_Control:Music:F00:EFGH.mp3"
-    database.tracks.append(extra)
+    for title, album in (("Middle Way", "Open Country"), ("Last Light", "Another Album")):
+        extra = itunesdb.Track(dbid=database.new_dbid())
+        extra.title, extra.artist, extra.album = title, "The Example Band", album
+        extra.ipod_path = ":iPod_Control:Music:F00:EFGH.mp3"
+        database.tracks.append(extra)
+    data = database.serialize()
+    band = [t for t in database.tracks if t.artist == "The Example Band"]
+    assert [t.sort_artist for t in band] == ["Example Band"] * len(band)
     indexes = {kind: order for kind, order, _ in database._library_indices()}
-    artists = [database.tracks[i].artist for i in indexes[0x05]]
-    assert artists == ["Ann Placeholder", "The Example Band", "The Example Band",
-                       "Fern Middleton"]                      # together, under "Example Band"
+    names = [database.tracks[i].sort_artist or database.tracks[i].artist
+             for i in indexes[0x05]]
+    runs = [name for n, name in enumerate(names) if n == 0 or names[n - 1] != name]
+    assert sorted(runs) == sorted(set(names))                # each artist once
+    again = itunesdb.ITunesDB.parse(data)
+    assert {t.sort_artist for t in again.tracks if t.artist == "The Example Band"} == \
+        {"Example Band"}
+
+
+def test_no_sort_name_is_made_up():
+    """An artist none of whose songs has a sort name gets none."""
+    database = sample_db()
+    database.serialize()
+    assert all(t.sort_artist is None for t in database.tracks)
 
 
 def test_damaged_song_lists_are_refused():

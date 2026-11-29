@@ -512,6 +512,14 @@ QLineEdit#search {
     color: $text;
     font-size: 14px;
 }
+QToolButton#searchButton {
+    border: 1px solid $button_border; border-radius: 17px; background: $base;
+}
+QToolButton#searchButton:hover { background: $button_top; }
+QToolButton#searchButton:checked { border: 2px solid $highlight; }
+QFrame#searchPopup {
+    background: $toolbar_top; border: 1px solid $button_border; border-radius: 8px;
+}
 
 QTreeWidget#sidebar {
     background: $sidebar;

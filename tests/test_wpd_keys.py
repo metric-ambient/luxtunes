@@ -107,3 +107,25 @@ def test_an_ejected_phone_stays_out_until_it_is_unplugged(monkeypatch):
     assert wpd._not_ejected(["phone", "drive"]) == ["drive"]      # still plugged in: left out
     assert wpd._not_ejected(["drive"]) == ["drive"]               # unplugged: forgotten
     assert wpd._not_ejected(["phone", "drive"]) == ["phone", "drive"]   # plugged in again
+
+
+def test_a_slow_answer_is_told_while_it_is_awaited(monkeypatch, caplog):
+    """A request the phone is slow to answer is passed on (to the sync's status
+    line) while it waits, and logged with how long after a change it came."""
+    import logging
+    import threading
+    import time
+    from luxtunes.core.android import phonepath
+    monkeypatch.setattr(wpd, "WAIT_NOTICE", 0.5)
+    monkeypatch.setattr(wpd, "SLOW", 1.0)
+    heard = []
+    phonepath.on_waiting(lambda what, seconds: heard.append(what))
+    try:
+        wpd._patiently(lambda: None, what="remove 3 items")
+        with caplog.at_level(logging.INFO, logger="luxtunes.core.android.wpd"):
+            wpd._patiently(lambda: time.sleep(1.8), what="new folder")
+    finally:
+        phonepath._waiting_listeners.clear()
+    assert heard and heard[0] == "new folder"
+    assert "after the last change on the phone (remove 3 items)" in caplog.text
+    assert not wpd._asking.get(threading.get_ident())

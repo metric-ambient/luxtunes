@@ -87,7 +87,16 @@ from luxtunes.ui.radio_ui import OpinionDelegate, RadioBar
 from luxtunes.ui.genre_completer import FIELDS as SUGGESTED, FieldDelegate
 from luxtunes.ui.grid_view import GridView
 from luxtunes.ui import line_icons
-from luxtunes.ui.media_bar import ArtCorner, ArtThumb, ElidedLabel, Follow, LibraryTab, TopBarSizer
+from luxtunes.ui.media_bar import (
+    ArtCorner,
+    ArtThumb,
+    ElidedLabel,
+    Follow,
+    LibraryTab,
+    MediaBarSizer,
+    SearchButton,
+    TopBarSizer,
+)
 from luxtunes.ui.playlist_window import PlaylistWindow
 from luxtunes.ui import album_view
 from luxtunes.ui.preferences import PreferencesDialog, appearance
@@ -431,10 +440,18 @@ class MainWindow(QMainWindow):
         policy.setRetainSizeWhenHidden(True)
         self.search.setSizePolicy(policy)
         right_row.addWidget(self.search, 1)
+        # In a narrow window the search box becomes this button (TopBarSizer).
+        self.search_button = SearchButton(self.search, self._search_menu, self._search_icon)
+        self.search_button.hide()
+        right_row.addWidget(self.search_button)
         bar.addWidget(top_right, 1)
         # Both sides as wide as the views and search need: the display fills the
-        # rest, out to the views, and stays centered (the search shrinks first).
-        self.top_sizer = TopBarSizer(toolbar, top_left, top_right, bar)
+        # rest, out to the views, and stays centered. In a narrow window the
+        # search shrinks first, then becomes a button, and the tabs and views get
+        # narrower (icons only), so all of them stay in the window.
+        self.top_sizer = TopBarSizer(toolbar, top_left, top_right, bar,
+                                     self.library_tabs.values(), self.view_buttons,
+                                     self.search, self.search_button)
 
         # ---- Media bar along the bottom: art, sleep · playback and position · the
         # screen's buttons (Sync, Display All…), volume and stats ---------------
@@ -488,7 +505,7 @@ class MainWindow(QMainWindow):
         media.addWidget(corner, 1)
 
         center = QWidget()
-        center.setFixedWidth(520)
+        center.setFixedWidth(520)                # (narrower in a narrow window: MediaBarSizer)
         center_column = QVBoxLayout(center)
         center_column.setContentsMargins(0, 4, 0, 6)
         center_column.setSpacing(0)
@@ -567,6 +584,7 @@ class MainWindow(QMainWindow):
         volume_column.addStretch(1)
         sound_row.addLayout(volume_column)
         media.addWidget(sound, 1)
+        self.media_sizer = MediaBarSizer(self.media_bar, corner, center)
 
         # ---- Left panel: the sidebar, and room for the opened album art ----
         left = QWidget()
@@ -739,6 +757,7 @@ class MainWindow(QMainWindow):
         self.art_corner = ArtCorner(self.art, central, left, self.art_room, self.media_bar,
                                     self.art_corner_spacer, MEDIA_MARGIN)
         self.splitter.splitterMoved.connect(lambda *_: self.art_corner.place())
+        self.art_corner.after_place = self.media_sizer.fit
 
         # No status bar: its short messages show for a moment where the library stats are.
         self.statusBar().hide()
@@ -1011,6 +1030,7 @@ class MainWindow(QMainWindow):
                               (SOURCE_PODCASTS, look["show_podcasts"]),
                               (SOURCE_AUDIOBOOKS, look["show_audiobooks"])):
             self.library_tabs[source].setVisible(shown)
+        self.top_sizer.fit()                        # (the tabs share the room shown)
         self.sidebar.populate(playlists, has_movies, theme.section_color(),
                               len(self.player.up_next), devices, has_tv,
                               look["show_podcasts"], look["show_audiobooks"])
@@ -1699,6 +1719,7 @@ class MainWindow(QMainWindow):
         for tab in self.library_tabs.values():
             tab.setIcon(line_icons.tab_icon(tab.property("shape"), dim, chosen, 20))
         self._search_icon.setIcon(self._magnifier_icon(QColor(color)))
+        self.search_button.setIcon(self._magnifier_icon(QColor(color), menu=False))
         accent = colors["highlight"]
         self.shuffle_button.setIcon(line_icons.toggle_icon("shuffle", dim, accent, 24,
                                                            on_width=2.4))
@@ -1722,9 +1743,10 @@ class MainWindow(QMainWindow):
         self._update_play_button()
 
     @staticmethod
-    def _magnifier_icon(color: QColor) -> QIcon:
+    def _magnifier_icon(color: QColor, menu: bool = True) -> QIcon:
         """A magnifying glass with a small down arrow beside it: the
-        search box's menu. Square, so it's never stretched to fit."""
+        search box's menu (menu=False: without the arrow, for the search
+        button). Square, so it's never stretched to fit."""
         icon = QIcon()
         for ratio in (1, 2):                     # sharp on normal and high-DPI screens
             pixmap = QPixmap(16 * ratio, 16 * ratio)
@@ -1739,9 +1761,10 @@ class MainWindow(QMainWindow):
             painter.setPen(pen)
             painter.drawEllipse(QPointF(5.75, 6), 3.9, 3.9)
             painter.drawLine(QPointF(8.6, 8.9), QPointF(11, 11.3))
-            painter.setBrush(color)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawPolygon([QPointF(12, 7), QPointF(16, 7), QPointF(14, 9.5)])
+            if menu:
+                painter.setBrush(color)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawPolygon([QPointF(12, 7), QPointF(16, 7), QPointF(14, 9.5)])
             painter.end()
             icon.addPixmap(pixmap)
         return icon

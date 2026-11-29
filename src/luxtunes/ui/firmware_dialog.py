@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import tempfile
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
@@ -27,11 +27,13 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QFrame,
     QLabel,
-    QLayout,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
+    QWidget,
 )
 
 from luxtunes.core.ipod import firmware, restore
@@ -69,10 +71,20 @@ class FirmwareDialog(QDialog):
         self.found, self.path, self.worker = None, None, None
         self.setWindowTitle("Restore from Firmware")
         self.setMinimumWidth(560)
-        layout = QVBoxLayout(self)
-        # The window grows with its text (the result of a check can be long),
-        # instead of squeezing the steps above it out of sight.
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        # Everything but Close is in a scrolling area, and the window is made as
+        # tall as its text needs (_fit) whenever the text changes. A window
+        # does not grow by itself for wrapped text: it squeezed the lines
+        # together, one over another, and nothing could be read.
+        outer = QVBoxLayout(self)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body = QWidget()
+        layout = QVBoxLayout(self.body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.scroll.setWidget(self.body)
+        outer.addWidget(self.scroll, 1)
         wanted = firmware.all_firmware_for(ipod)
         offered = firmware.firmware_for(ipod)
         if not wanted:
@@ -147,13 +159,40 @@ class FirmwareDialog(QDialog):
         self.result.setWordWrap(True)
         layout.addWidget(self.result)
 
+        layout.addStretch(1)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
+        outer.addWidget(self.buttons)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._fit)
+
+    def _fit(self):
+        """As tall as the text needs at the window's width, up to what fits on
+        the screen (beyond that, the text scrolls)."""
+        width = self.scroll.viewport().width()
+        if width <= 0:
+            return
+        needed = self.body.layout().totalHeightForWidth(width) \
+            if self.body.layout().hasHeightForWidth() else self.body.sizeHint().height()
+        extra = self.height() - self.scroll.viewport().height()
+        screen = self.screen().availableGeometry() if self.screen() is not None else None
+        tallest = screen.height() - 80 if screen is not None else needed + extra
+        height = min(needed + extra, tallest)
+        if height > self.height():
+            self.resize(self.width(), height)
+            if screen is not None and self.geometry().bottom() > screen.bottom():
+                self.move(self.x(), max(screen.top(), screen.bottom() - self.frameGeometry().height()))
+
+    def _say(self, text: str):
+        self.result.setText(text)
+        QTimer.singleShot(0, self._fit)
 
     def _copy_link(self, url: str):
         QGuiApplication.clipboard().setText(url)
         self.copied.setText("The link is copied. Paste it into your web browser's address bar.")
+        QTimer.singleShot(0, self._fit)
 
     def _choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose Firmware File", "",
@@ -168,12 +207,12 @@ class FirmwareDialog(QDialog):
         self.found, self.path = found, path
         self.restore_button.setEnabled(found is not None and restore.can_restore(found))
         if found is None:
-            self.result.setText(why)
+            self._say(why)
         elif restore.can_restore(found):
-            self.result.setText(f"This file is the genuine {found.label} firmware for this "
+            self._say(f"This file is the genuine {found.label} firmware for this "
                                 "iPod. Click Restore iPod to install it.")
         else:
-            self.result.setText(f"This file is the genuine {found.label} firmware for this "
+            self._say(f"This file is the genuine {found.label} firmware for this "
                                 "iPod. LuxTunes cannot install it on this iPod: use iTunes "
                                 "(on Windows) or Finder (on a Mac).")
 
@@ -195,7 +234,7 @@ class FirmwareDialog(QDialog):
         if box.clickedButton() is not go:
             return
         self._set_busy(True)
-        self.result.setText("Writing the firmware to the iPod. Do not unplug the iPod.")
+        self._say("Writing the firmware to the iPod. Do not unplug the iPod.")
         self.worker = RestoreWorker(self.ipod, self.path, self.found, self)
         self.worker.succeeded.connect(self._restored)
         self.worker.failed.connect(self._not_restored)
@@ -203,15 +242,16 @@ class FirmwareDialog(QDialog):
         self.worker.start()
 
     def _restored(self):
-        self.result.setText(
+        self._say(
             f"{self.found.label} is written to the iPod. Next:\n"
             "1. Eject the iPod in LuxTunes, then unplug it.\n"
             "2. The iPod restarts and installs the firmware. If it shows a picture of a "
-            "power adapter, connect it to a power adapter or to your computer and wait.\n"
+            "cable, connect it to your computer or to a power adapter and wait while it "
+            "shows a progress bar.\n"
             "Your songs and other files are still on the iPod.")
 
     def _not_restored(self, message: str):
-        self.result.setText(message)
+        self._say(message)
 
     def _set_busy(self, busy: bool):
         self.choose.setEnabled(not busy)

@@ -92,3 +92,25 @@ def test_removals_go_to_the_phone_in_one_request(tmp_path, monkeypatch):
     assert [p.name for p in (root / "LuxTunes Media").rglob("*.mp3")] == ["00 Song.mp3"]
     music = root / "LuxTunes Media" / "Music"
     assert sorted(p.name for p in music.iterdir()) == ["Ghost"]     # the emptied folders: gone
+
+
+def test_a_sync_with_nothing_new_changes_nothing_on_the_phone(tmp_path, monkeypatch):
+    """Nothing is removed or written when nothing changed: on Windows, the first
+    request after a removal has kept a phone busy for minutes."""
+    phone = through_backend(tmp_path)
+    conn = test_android.small_library(tmp_path)
+    test_android.run(conn, phone)
+    changes = []
+    for name in ("remove", "write", "make_folder"):
+        real = getattr(phonepath.FolderBackend, name)
+        monkeypatch.setattr(phonepath.FolderBackend, name,
+                            lambda self, *a, real=real, name=name, **k:
+                            (changes.append((name, a[0])), real(self, *a, **k))[1])
+    report = test_android.run(conn, phone)
+    assert not report.problems and report.added == 0
+    assert changes == []
+
+
+def test_waiting_for_the_phone_is_said():
+    assert sync.waiting_text(12.4) == "Waiting for the phone to answer (12 s)…"
+    assert sync.waiting_text(150) == "Waiting for the phone to answer (2 min)…"

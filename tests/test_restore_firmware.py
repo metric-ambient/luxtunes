@@ -112,3 +112,49 @@ def test_which_ipods_luxtunes_restores():
     for later in (19, 24, 26, 35, 130, 132):              # restore mode over USB only
         assert not restore.can_restore(by_family[later])
     assert restore.RESTORABLE <= set(by_family)
+
+
+def test_the_packaged_app_runs_the_writer_and_it_leaves_notes(tmp_path):
+    """LuxTunes.exe started with the writer's flag (run_writer) writes, reports,
+    and notes how far it got, for LuxTunes' log."""
+    path = disk(tmp_path)
+    new = image(b"new firmware")
+    image_path = tmp_path / "Firmware-new"
+    image_path.write_bytes(new)
+    report = tmp_path / "report.json"
+    code = restore.run_writer(["--disk", str(path), "--image", str(image_path),
+                               "--sha256", hashlib.sha256(new).hexdigest(),
+                               "--report", str(report)])
+    assert code == 0 and json.loads(report.read_text())["ok"]
+    notes = (tmp_path / "notes.txt").read_text()
+    assert notes.startswith("started") and "firmware partition at byte" in notes
+    assert notes.rstrip().endswith("report written")
+
+
+def test_the_whole_restore_with_the_writer_run_here(tmp_path, monkeypatch, caplog):
+    """write_firmware as LuxTunes calls it, with the writer run without asking
+    for permission: the result is read, and the writer's notes reach the log."""
+    import logging
+    path = disk(tmp_path)
+    new = tmp_path / "Firmware-new"
+    new.write_bytes(image(b"new firmware"))
+    monkeypatch.setattr(restore, "disk_of", lambda mountpoint: str(path))
+    monkeypatch.setattr(restore, "_run_as_administrator",
+                        lambda args, folder: restore.run_writer(args) and None)
+    with caplog.at_level(logging.INFO, logger="luxtunes.core.ipod.restore"):
+        assert restore.write_firmware("/media/ipod", new) == "The firmware was written."
+    assert "firmware writer: report written" in caplog.text
+
+
+def test_no_report_is_told_plainly(tmp_path, monkeypatch):
+    path = disk(tmp_path)
+    new = tmp_path / "Firmware-new"
+    new.write_bytes(image(b"new firmware"))
+    monkeypatch.setattr(restore, "disk_of", lambda mountpoint: str(path))
+    monkeypatch.setattr(restore, "_read_report", lambda report, seconds=5: None)
+    monkeypatch.setattr(restore, "_run_as_administrator", lambda args, folder: None)
+    with pytest.raises(restore.RestoreError, match="could not tell whether"):
+        restore.write_firmware("/media/ipod", new)
+    monkeypatch.setattr(restore, "_run_as_administrator", lambda args, folder: "declined")
+    with pytest.raises(restore.RestoreError, match="permission was not given"):
+        restore.write_firmware("/media/ipod", new)

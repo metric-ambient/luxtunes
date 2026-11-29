@@ -137,10 +137,22 @@ def _delete(root: Path, relative) -> None:
         pass
 
 
+def _same_file(path, data: bytes) -> bool:
+    """The file is there already, with exactly these bytes."""
+    try:
+        return path.stat().st_size == len(data) and path.read_bytes() == data
+    except OSError:
+        return False
+
+
 def _write(root: Path, relative, data: bytes) -> None:
     """Write a file in the LuxTunes folder. Phones can't change a file in
-    place, so an old one is removed first."""
+    place, so an old one is removed first. One that is the same already is
+    left as it is: on Windows, the first request after a removal has kept a
+    phone busy for minutes."""
     path = contained(root, relative)
+    if _same_file(path, data):
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     _delete(root, relative)
     path.write_bytes(data)
@@ -765,6 +777,22 @@ def _write_references(out, conn, playlists: list[dict], placed: dict) -> None:
                          if by_id.get(t) in placed])
 
 
+def database_fingerprint(path: str) -> str:
+    """A fingerprint of everything in a library database for the phone except
+    the time it was made (info synced_at): equal for the same songs,
+    playlists, and details."""
+    digest = hashlib.sha256()
+    con = sqlite3.connect(path)
+    try:
+        for line in con.iterdump():
+            if line.startswith('INSERT INTO "info"') and "'synced_at'" in line:
+                continue
+            digest.update(line.encode("utf-8", "surrogatepass") + b"\n")
+    finally:
+        con.close()
+    return digest.hexdigest()
+
+
 def build_database(path: str, conn: sqlite3.Connection, placed: dict, covers: dict,
                    playlists: list[dict], lists_files: dict,
                    declined_name: str | None = None) -> None:
@@ -831,9 +859,35 @@ def playlist_text(entry: dict, tracks: list[dict], placed: dict) -> str:
 
 # ---- The sync ---------------------------------------------------------------------------
 
+def waiting_text(seconds: float) -> str:
+    """The status line while the phone has not answered one request for a while
+    (after songs are removed, Windows has kept a phone busy for minutes)."""
+    minutes = int(seconds // 60)
+    so_far = f"{minutes} min" if minutes else f"{int(seconds)} s"
+    return f"Waiting for the phone to answer ({so_far})…"
+
+
 def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRecord,
          progress=None, confirm=None, confirm_playlists=None, stop=None,
          confirm_rename=None) -> SyncReport:
+    """See _sync. While it runs, a request the phone is slow to answer shows
+    as "Waiting for the phone to answer" instead of the sync seeming to hang."""
+    def waiting(what, seconds):
+        log.info("still waiting for the phone (%s, %.0f s so far)", what, seconds)
+        if progress is not None:
+            progress(waiting_text(seconds), 0, 0)
+
+    phonepath.on_waiting(waiting)
+    try:
+        return _sync(conn, phone, record, progress, confirm, confirm_playlists, stop,
+                     confirm_rename)
+    finally:
+        phonepath.not_waiting(waiting)
+
+
+def _sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRecord,
+          progress=None, confirm=None, confirm_playlists=None, stop=None,
+          confirm_rename=None) -> SyncReport:
     """Sync this phone. progress(text, done, total) may return False to stop
     copying; confirm(adding, removing, removals) is asked before anything on the
     phone changes; confirm_playlists(names) before deleting playlists the phone
@@ -1284,18 +1338,25 @@ def _finish(conn, root: Path, phone: Phone, record, report: SyncReport, manifest
         local = os.path.join(folder, DATABASE)
         build_database(local, conn, placed, covers, the_plan.playlists, lists_files,
                        manifest.get("declined_library_name"))
-        # Through the helper (see copier.py), so a phone that stopped answering
-        # can't hang LuxTunes here. Not stoppable: it's quick, and a player needs it.
-        copier = Copier()
-        try:
-            _copy(local, root, DATABASE, None, copier)
-        except OSError as error:            # a stalled phone, or the copy didn't work
-            log.error("couldn't write the library database to the phone: %s", error)
-            report.problems.append(f"The library database couldn't be written to the phone: "
-                                   f"{error}. Sync again to update it.")
-            return
-        finally:
-            copier.close()
+        # The same as on the phone already (all but its time of writing): left
+        # as it is (see _write: a removal can keep a phone busy for minutes).
+        content = database_fingerprint(local)
+        if content == manifest.get("database_content") and (root / DATABASE).is_file():
+            log.info("the library database on the phone is up to date: not written again")
+        else:
+            # Through the helper (see copier.py), so a phone that stopped answering
+            # can't hang LuxTunes here. Not stoppable: it's quick, and a player needs it.
+            copier = Copier()
+            try:
+                _copy(local, root, DATABASE, None, copier)
+            except OSError as error:            # a stalled phone, or the copy didn't work
+                log.error("couldn't write the library database to the phone: %s", error)
+                report.problems.append(f"The library database couldn't be written to the "
+                                       f"phone: {error}. Sync again to update it.")
+                return
+            finally:
+                copier.close()
+            manifest["database_content"] = content
     try:
         _save_manifest(root, manifest, conn)
     except OSError as error:            # the phone stopped answering at the very end

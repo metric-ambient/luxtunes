@@ -337,7 +337,9 @@ iPod, with a Download link to the Internet Archive's copy. Choose the downloaded
 LuxTunes checks that it is genuine and made for your iPod (an older version works too). On the iPod (1st to 5.5th
 generation), iPod photo, iPod mini, and iPod nano (1st generation), <b>Restore iPod</b> then
 writes it to the iPod, after your computer asks for an administrator password. Songs and
-other files stay on the iPod. Later iPods take firmware only through Apple's own restore mode,
+other files stay on the iPod. Eject the iPod and unplug it: it shows a picture of a cable
+when it wants power to install the firmware, so plug it in again and it shows a progress
+bar while it installs. Later iPods take firmware only through Apple's own restore mode,
 so for those use iTunes or Finder.</li>
 <li><b>Rockbox or RepriseOS on the iPod too?</b> The iPod's Summary shows them under
 <b>Also Runs</b>. One sync serves all of them. RepriseOS reads Apple's song list like the

@@ -238,28 +238,79 @@ def device_lock(pnp_id: str) -> threading.RLock:
         return _device_locks.setdefault(pnp_id, threading.RLock())
 
 
+# Requests that change what is on the phone, and the last one made (for the
+# log: a slow answer is logged with how long after a change it came).
+CHANGES = ("remove", "new file", "new folder")
+_last_change: tuple[str, float] | None = None
+
+# Requests under way, for the watchdog: thread id -> [[what, started, when to
+# tell], ...], innermost last (a read finds its file first, itself a request).
+WAIT_NOTICE = 8.0                       # seconds before the sync says it is waiting
+SLOW = 3.0                              # an answer this slow, or slower, is logged
+_asking: dict[int, list] = {}
+_watchdog: threading.Thread | None = None
+
+
+def _watch() -> None:
+    """Tells phonepath's listeners (the sync's status line) about a request the
+    phone has not answered for a while, and again every half minute."""
+    import time
+    while True:
+        time.sleep(1.0)
+        now = time.monotonic()
+        with _lock:
+            slow = [entries[-1] for entries in _asking.values()
+                    if entries and now - entries[-1][1] >= entries[-1][2]]
+            for entry in slow:
+                entry[2] += 30.0
+            slow = [(what, now - started) for what, started, _ in slow]
+        for what, seconds in slow:
+            phonepath.waiting(what, seconds)
+
+
 def _patiently(job, *args, what: str | None = None):
     """job(*args), asked again a few times while the phone says it is busy
     (as it does for a moment after a folder is made, or while it is still
     indexing new files)."""
     import time
+    global _last_change, _watchdog
+    what = what or getattr(job, "__name__", "a request")
     started = time.monotonic()
-    for wait in (*BUSY_WAITS, None):
-        try:
-            result = job(*args)
-            took = time.monotonic() - started
-            if took > 3:
-                log.info("the phone took %.1f s to answer (%s)",
-                         took, what or getattr(job, "__name__", "a request"))
-            return result
-        except Exception as error:
-            code = (getattr(error, "hresult", None) or 0) & 0xFFFFFFFF
-            if code == NOT_RESPONDING:
-                raise _error("The phone did not answer", error) from error
-            if code not in BUSY or wait is None:
-                raise
-            log.info("the phone is busy (0x%08X); asking again in %.1f s", code, wait)
-            time.sleep(wait)
+    me = threading.get_ident()
+    entry = [what, started, WAIT_NOTICE]
+    with _lock:
+        _asking.setdefault(me, []).append(entry)
+        if _watchdog is None:
+            _watchdog = threading.Thread(target=_watch, name="phone watchdog", daemon=True)
+            _watchdog.start()
+    try:
+        for wait in (*BUSY_WAITS, None):
+            try:
+                result = job(*args)
+                took = time.monotonic() - started
+                if took >= SLOW:
+                    before = ""
+                    if _last_change is not None:
+                        before = "; %.1f s after the last change on the phone (%s)" % (
+                            started - _last_change[1], _last_change[0])
+                    log.info("the phone took %.1f s to answer (%s)%s", took, what, before)
+                if what.startswith(CHANGES):
+                    _last_change = (what, time.monotonic())
+                return result
+            except Exception as error:
+                code = (getattr(error, "hresult", None) or 0) & 0xFFFFFFFF
+                if code == NOT_RESPONDING:
+                    raise _error("The phone did not answer", error) from error
+                if code not in BUSY or wait is None:
+                    raise
+                log.info("the phone is busy (0x%08X); asking again in %.1f s", code, wait)
+                time.sleep(wait)
+    finally:
+        with _lock:
+            entries = [e for e in _asking.get(me, []) if e is not entry]
+            _asking[me] = entries
+            if not entries:
+                _asking.pop(me, None)
 
 
 def _properties(pnp_id: str, object_id: str):

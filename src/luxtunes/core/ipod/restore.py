@@ -33,15 +33,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
 from luxtunes.core.ipod.firmware import Firmware
+
+log = logging.getLogger(__name__)
 
 # iPods whose firmware is a partition image (their UpdaterFamilyID): 1st and 2nd
 # generation, 3rd, 4th (and Rev A), photo, color display, 5th (and Rev A), 5.5th,
@@ -155,21 +159,49 @@ def write_firmware(mountpoint: str, image: Path) -> str:
         report = Path(folder) / "report.json"
         args = ["--disk", disk, "--image", str(image), "--sha256", sha256,
                 "--report", str(report)]
+        log.info("writing firmware %s (%d bytes) to %s", image.name, image.stat().st_size, disk)
         outcome = _run_as_administrator(args, Path(folder))
-        try:
-            result = json.loads(report.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        result = _read_report(report)
+        _log_writer_notes(report)
+        if result is None:
             if outcome == "declined":
                 raise RestoreError("The firmware was not written: the administrator's "
-                                   "permission was not given.") from None
+                                   "permission was not given.")
+            log.warning("the firmware writer left no report (%s)", outcome or "no details")
             raise RestoreError(
-                "LuxTunes could not tell whether the firmware was written: the writer ended "
-                f"without a report ({outcome or 'no details'}). Eject the iPod and unplug it. If "
-                "it shows a progress bar while it restarts, it is installing the firmware. If "
-                "not, try Restore iPod again.") from None
+                "LuxTunes could not tell whether the firmware was written, because the "
+                f"writer ended without a report ({outcome or 'no details'}). Eject the iPod "
+                "and unplug it. If it shows a picture of a cable and then a progress bar, it "
+                "is installing the firmware. If it starts as usual, try Restore iPod again.")
+    log.info("the firmware writer reported: %s", result)
     if not result.get("ok"):
         raise RestoreError(result.get("message") or "The firmware was not written.")
     return result.get("message", "")
+
+
+def _read_report(report: Path, seconds: float = 5) -> dict | None:
+    """The writer's report, given a few seconds to appear (a file the
+    administrator's program just wrote can take a moment to show)."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
+
+
+def _log_writer_notes(report: Path) -> None:
+    """What the writer noted as it went (in "notes.txt" beside the report), into
+    LuxTunes' log: if a restore goes wrong, the log says how far it got."""
+    try:
+        notes = (report.parent / "notes.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        log.info("the firmware writer left no notes (it may not have started)")
+        return
+    for line in notes.splitlines():
+        log.info("firmware writer: %s", line)
 
 
 def _writer_file(folder: Path) -> Path:
@@ -226,23 +258,38 @@ def _windows_runas(program: str, args: list[str]) -> str | None:
     info.lpFile = program
     info.lpParameters = subprocess.list2cmdline(args)
     info.nShow = 0                                         # SW_HIDE
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(ShellExecuteInfo)]
     shell32.ShellExecuteExW.restype = wintypes.BOOL
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    started = time.monotonic()
+    log.info("asking for the administrator's permission to run %s %s", program,
+             info.lpParameters)
     if not shell32.ShellExecuteExW(ctypes.byref(info)):
         error = ctypes.get_last_error()
+        log.info("the writer was not started (Windows error %d)", error)
         return "declined" if error == 1223 else f"Windows error {error}"   # 1223: cancelled
     if not info.hProcess:
+        log.warning("Windows started the writer without a handle to wait on")
         return "Windows did not say when the writer ended"
     try:
-        kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)          # INFINITE
+        waited = kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)       # INFINITE
+        wait_error = ctypes.get_last_error() if waited == 0xFFFFFFFF else 0
         code = wintypes.DWORD()
-        kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        if not kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code)):
+            code_error = ctypes.get_last_error()
+            log.warning("the writer's exit code could not be read (Windows error %d)",
+                        code_error)
+            return f"its exit code could not be read: Windows error {code_error}"
+        log.info("the writer ended after %.1f s: wait result %d (error %d), exit code %d",
+                 time.monotonic() - started, waited, wait_error, code.value)
+        if waited != 0:                                    # WAIT_OBJECT_0: it ended
+            return f"Windows could not wait for it: wait result {waited}, error {wait_error}"
         return None if code.value == 0 else f"the writer's exit code was {code.value}"
     finally:
         kernel32.CloseHandle(info.hProcess)
@@ -251,8 +298,9 @@ def _windows_runas(program: str, args: list[str]) -> str | None:
 def run_writer(argv: list[str]) -> int:
     """The packaged Windows app started with WRITER_FLAG (see __main__.py)."""
     sys.argv = ["luxtunes_firmware_writer", *argv]
-    exec(compile(WRITER, "luxtunes_firmware_writer", "exec"), {"__name__": "__main__"})
-    return 0
+    names = {"__name__": "luxtunes_firmware_writer"}
+    exec(compile(WRITER, "luxtunes_firmware_writer", "exec"), names)
+    return names["main"]()
 
 
 # The writer, run as an administrator. Standard-library Python only.
@@ -299,6 +347,7 @@ def write(args):
         return "That is not an iPod firmware image. Nothing was written."
     with open(args.disk, "r+b", buffering=0) as f:
         sector = sector_size(args.disk, f)
+        note("opened the disk; sector size %d" % sector)
         mbr = read_at(f, 0, 512, sector)
         if mbr[:2] == b"ER":
             return ("This iPod is formatted for Mac. LuxTunes can restore only iPods "
@@ -322,6 +371,8 @@ def write(args):
             return ("The iPod's firmware partition does not hold Apple's firmware header, "
                     "so LuxTunes does not write to it. Nothing was written.")
         offset, room = place
+        note("firmware partition at byte %d, %d bytes long; the image is %d bytes"
+             % (offset, room, len(image)))
         padded = image + b"\0" * (-len(image) % sector)
         if len(padded) > room:
             return "The firmware is larger than the iPod's firmware partition. Nothing was written."
@@ -329,28 +380,59 @@ def write(args):
         for at in range(0, len(padded), CHUNK):
             f.write(padded[at:at + CHUNK])
         os.fsync(f.fileno())
+        note("written; reading it back")
         if read_at(f, offset, len(image), sector) != image:
             return ("The firmware was written, but reading it back gave something different. "
                     "Try again before you unplug the iPod.")
     return None
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    for name in ("--disk", "--image", "--sha256", "--report"):
-        parser.add_argument(name, required=True)
-    args = parser.parse_args()
+NOTES = None
+
+
+def note(text):
+    """A line in notes.txt beside the report: LuxTunes copies it into its log."""
+    if NOTES is None:
+        return
     try:
+        with open(NOTES, "a", encoding="utf-8") as out:
+            out.write(text + "\n")
+    except OSError:
+        pass
+
+
+def main():
+    global NOTES
+    argv = sys.argv[1:]
+    report = argv[argv.index("--report") + 1] if "--report" in argv[:-1] else None
+    if report:
+        NOTES = os.path.join(os.path.dirname(report), "notes.txt")
+    note("started (process %d, Python %s)" % (os.getpid(), sys.version.split()[0]))
+    try:
+        parser = argparse.ArgumentParser()
+        for name in ("--disk", "--image", "--sha256", "--report"):
+            parser.add_argument(name, required=True)
+        args = parser.parse_args(argv)
+        note("writing to %s" % args.disk)
         problem = write(args)
     except OSError as error:
         problem = "The firmware could not be written (%s)." % (error.strerror or error)
     except BaseException as error:                   # (always leave a report)
         problem = "The firmware writer failed (%s: %s)." % (type(error).__name__, error)
+    note("finished: %s" % (problem or "written and read back"))
     result = {"ok": problem is None, "message": problem or "The firmware was written."}
-    with open(args.report, "w", encoding="utf-8") as out:
-        json.dump(result, out)
+    if not report:
+        return 2
+    try:
+        with open(report, "w", encoding="utf-8") as out:
+            json.dump(result, out)
+    except OSError as error:
+        note("the report could not be written: %s" % error)
+        return 3
+    note("report written")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
 '''

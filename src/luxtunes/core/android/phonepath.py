@@ -189,6 +189,29 @@ class PhonePath(PurePosixPath):
             backend.write(parts, f, size, stop, progress)
 
 
+# Told when the phone is slow to answer one request (a backend calls
+# waiting()), so the sync can say what it is waiting for instead of seeming to
+# hang. A listener takes (what was asked, seconds waited so far).
+_waiting_listeners: list = []
+
+
+def on_waiting(listener) -> None:
+    _waiting_listeners.append(listener)
+
+
+def not_waiting(listener) -> None:
+    if listener in _waiting_listeners:
+        _waiting_listeners.remove(listener)
+
+
+def waiting(what: str, seconds: float) -> None:
+    for listener in list(_waiting_listeners):
+        try:
+            listener(what, seconds)
+        except Exception:                       # (a listener's problem is not the phone's)
+            pass
+
+
 def is_phone(path) -> bool:
     return isinstance(path, PhonePath) or str(path).replace("\\", "/").startswith(PREFIX)
 
