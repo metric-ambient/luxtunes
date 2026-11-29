@@ -157,6 +157,14 @@ def write_firmware(mountpoint: str, image: Path) -> str:
     sha256 = hashlib.sha256(image.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix="luxtunes-restore-") as folder:
         report = Path(folder) / "report.json"
+        # Made here, empty, for the writer to fill in. A file the administrator's
+        # program makes itself belongs to the Administrators group on Windows,
+        # and this folder is open only to its owner (tempfile makes it so), so
+        # LuxTunes could not read the writer's report or notes: every restore
+        # said it could not tell whether the firmware was written, even though
+        # it was. A file made here stays LuxTunes' own when the writer fills it.
+        report.write_text("", encoding="utf-8")
+        (Path(folder) / "notes.txt").write_text("", encoding="utf-8")
         args = ["--disk", disk, "--image", str(image), "--sha256", sha256,
                 "--report", str(report)]
         log.info("writing firmware %s (%d bytes) to %s", image.name, image.stat().st_size, disk)
@@ -186,8 +194,9 @@ def _read_report(report: Path, seconds: float = 5) -> dict | None:
     while True:
         try:
             return json.loads(report.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             if time.monotonic() >= deadline:
+                log.info("the writer's report could not be read: %s", error)
                 return None
             time.sleep(0.25)
 
@@ -197,9 +206,11 @@ def _log_writer_notes(report: Path) -> None:
     LuxTunes' log: if a restore goes wrong, the log says how far it got."""
     try:
         notes = (report.parent / "notes.txt").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        log.info("the firmware writer left no notes (it may not have started)")
+    except OSError as error:
+        log.info("the firmware writer's notes could not be read: %s", error)
         return
+    if not notes.strip():
+        log.info("the firmware writer left no notes (it may not have started)")
     for line in notes.splitlines():
         log.info("firmware writer: %s", line)
 

@@ -590,6 +590,61 @@ def test_sync_page_lists_tick_anywhere_and_follow_the_search(window, tmp_path):
     assert window.search.isEnabled() and window.model.rowCount() > 0
 
 
+def test_sync_page_lists_tick_all_and_show_selected(window, tmp_path):
+    """The box beside a list's title ticks all of it, then unticks all of it;
+    "Show selected" shows only the ticked rows, and "Show all" all of them."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from luxtunes.core.ipod import device
+    from luxtunes.ui.device_page import TABS
+    from test_ipod_core import make_ipod
+
+    mount, mounts = make_ipod(tmp_path)
+    [ipod] = device.find_ipods(mounts)
+    window._ipods[ipod.key] = ipod
+    window.reload_library()
+    window.sidebar.select_source(("device", ipod.key))
+    QApplication.instance().processEvents()
+    page = window.device_page
+    page._show_tab(TABS.index("Music"))
+    artists = page.artist_list
+    header = page._list_headers[artists]
+    assert artists.count() >= 2
+
+    def ticked():
+        return [artists.item(i).checkState() == Qt.CheckState.Checked
+                for i in range(artists.count())]
+
+    header.box.click()
+    assert all(ticked()) and header.box.checkState() == Qt.CheckState.Checked
+    assert page.dirty                                    # the settings changed
+    header.box.click()
+    assert not any(ticked()) and header.box.checkState() == Qt.CheckState.Unchecked
+
+    artists.itemClicked.emit(artists.item(0))            # one ticked: "some"
+    QApplication.instance().processEvents()
+    assert header.box.checkState() == Qt.CheckState.PartiallyChecked
+    header.link.linkActivated.emit("toggle")             # Show selected
+    shown = [artists.item(i).text() for i in range(artists.count())
+             if not artists.item(i).isHidden()]
+    assert shown == [artists.item(0).text()] and "Show all" in header.link.text()
+    header.link.linkActivated.emit("toggle")             # Show all
+    assert not any(artists.item(i).isHidden() for i in range(artists.count()))
+
+    # With a search, the box ticks only what the search leaves showing.
+    artists.itemClicked.emit(artists.item(0))            # (none ticked again)
+    name = artists.item(1).text()
+    window.search.setText(name)
+    left = [artists.item(i).text() for i in range(artists.count())
+            if not artists.item(i).isHidden()]
+    assert name in left and len(left) < artists.count()
+    header.box.click()
+    assert [artists.item(i).text() for i in range(artists.count())
+            if artists.item(i).checkState() == Qt.CheckState.Checked] == left
+    window.search.clear()
+
+
 def test_background_work_never_touches_qt_from_its_thread(window):
     import threading
     import time

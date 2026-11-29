@@ -15,7 +15,7 @@ import copy
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -186,6 +186,126 @@ class ArtIcons(QObject):
             except RuntimeError:                  # the list was refilled meanwhile
                 pass
         self._waiting = still
+
+
+class ListHeader(QWidget):
+    """Above a list of things to sync, on one line: a box that ticks
+    everything in the list (and unticks everything once all of it is ticked),
+    the list's title just right of it, and at the right "Show selected", which
+    shows only the ticked rows ("Show all" shows them all again).
+
+    The box shows whether all, some, or none of the rows are ticked. It counts
+    the rows the search box leaves in the list, and ticks only those. The
+    header is shown, hidden, and greyed out along with its list."""
+
+    def __init__(self, title: str, widget: QListWidget, in_search, apply_filter,
+                 after_bulk, size: float = 1.3, parent=None):
+        """in_search(item): the search leaves the row in the list.
+        apply_filter(): hide and show the rows again. after_bulk(widget): what
+        to do once rows were ticked or unticked all at once (the lists' own
+        signals are quiet meanwhile, so this is said once, not for each row)."""
+        super().__init__(parent)
+        self.widget, self.in_search = widget, in_search
+        self.apply_filter, self.after_bulk = apply_filter, after_bulk
+        self.showing_selected = False
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.box = QCheckBox()
+        self.box.setTristate(True)
+        self.box.setToolTip(f"Tick or untick everything in {title}")
+        self.box.setAccessibleName(f"All {title}")
+        self.box.clicked.connect(self._tick_all)
+        self.title = heading(title, size)
+        self.link = QLabel()
+        self.link.setObjectName("deviceLink")
+        self.link.setTextFormat(Qt.TextFormat.RichText)
+        self.link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                          | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.link.linkActivated.connect(self._toggle_selected)
+        row.addWidget(self.box, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.title, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch(1)
+        row.addWidget(self.link, 0, Qt.AlignmentFlag.AlignVCenter)
+        keep_space(self)
+        self._set_link()
+        self._pending = QTimer(self)
+        self._pending.setSingleShot(True)
+        self._pending.timeout.connect(self.refresh)
+        widget.itemChanged.connect(lambda *_: self._pending.start(0))
+        model = widget.model()
+        for signal in (model.rowsInserted, model.rowsRemoved, model.modelReset):
+            signal.connect(lambda *_: self._pending.start(0))
+        widget.installEventFilter(self)
+        self._follow()
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.EnabledChange):
+            self._follow()
+        return False
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ParentChange:
+            self._follow()                       # (put on the page: now it can follow)
+        return super().event(event)
+
+    def _follow(self):
+        """Shown, hidden, and greyed out with the list. (Not before it is on the
+        page: shown then, it would open as a window of its own.)"""
+        if self.parentWidget() is None:
+            return
+        shown = not self.widget.isHidden()
+        if self.isHidden() == shown:
+            self.setVisible(shown)
+        if self.isEnabled() != self.widget.isEnabled():
+            self.setEnabled(self.widget.isEnabled())
+
+    def _rows(self) -> list[QListWidgetItem]:
+        """The rows the box acts on: those the search leaves, that can be ticked."""
+        rows = (self.widget.item(i) for i in range(self.widget.count()))
+        return [item for item in rows if item.flags() & Qt.ItemFlag.ItemIsEnabled
+                and self.in_search(item)]
+
+    def refresh(self):
+        rows = self._rows()
+        ticked = sum(item.checkState() == Qt.CheckState.Checked for item in rows)
+        state = (Qt.CheckState.Unchecked if not ticked else
+                 Qt.CheckState.Checked if ticked == len(rows) else
+                 Qt.CheckState.PartiallyChecked)
+        self.box.blockSignals(True)
+        self.box.setCheckState(state)
+        self.box.blockSignals(False)
+        self.box.setEnabled(bool(rows))
+
+    def _tick_all(self, *_):
+        rows = self._rows()
+        everything = bool(rows) and all(item.checkState() == Qt.CheckState.Checked
+                                        for item in rows)
+        state = Qt.CheckState.Unchecked if everything else Qt.CheckState.Checked
+        self.widget.blockSignals(True)
+        try:
+            for item in rows:
+                item.setCheckState(state)
+        finally:
+            self.widget.blockSignals(False)
+        self.widget.viewport().update()
+        self.after_bulk(self.widget)
+        self.refresh()
+
+    def _toggle_selected(self, *_):
+        self.showing_selected = not self.showing_selected
+        self._set_link()
+        self.apply_filter()
+
+    def _set_link(self):
+        text = "Show all" if self.showing_selected else "Show selected"
+        self.link.setText(f'<a href="toggle" style="text-decoration: none;">{text}</a>')
+        self.link.setToolTip("Show every row of the list again" if self.showing_selected
+                             else "Show only the rows ticked to sync")
+
+    def hides(self, item: QListWidgetItem) -> bool:
+        """While "Show selected" is on, the unticked rows are hidden."""
+        return self.showing_selected and item.checkState() != Qt.CheckState.Checked
 
 
 def matches_filter(item: QListWidgetItem, words: list[str]) -> bool:
@@ -419,6 +539,7 @@ class DevicePage(QWidget):
         self._refresh_timer.setInterval(150)
         self._refresh_timer.timeout.connect(self._refresh_plan)
         self._filter_words: list[str] = []
+        self._list_headers: dict[QListWidget, ListHeader] = {}
         self.book_art = ArtIcons(self)
         self.movie_art = ArtIcons(self)
 
@@ -729,7 +850,34 @@ class DevicePage(QWidget):
         for widget in lists:
             for i in range(widget.count()):
                 item = widget.item(i)
-                item.setHidden(not matches_filter(item, self._filter_words))
+                item.setHidden(self._filtered_out(widget, item))
+            header = self._list_headers.get(widget)
+            if header is not None:
+                header.refresh()
+
+    def _filtered_out(self, widget: QListWidget, item: QListWidgetItem) -> bool:
+        """Hidden by the search, or by the list's "Show selected"."""
+        header = self._list_headers.get(widget)
+        return not matches_filter(item, self._filter_words) or \
+            (header is not None and header.hides(item))
+
+    def _header(self, title: str, widget: QListWidget, after_bulk=None) -> ListHeader:
+        """The box, title, and "Show selected" above one of the lists."""
+        header = ListHeader(title, widget, lambda item: matches_filter(item, self._filter_words),
+                            self._apply_filter, after_bulk or (lambda _widget: self._changed()))
+        self._list_headers[widget] = header
+        return header
+
+    @staticmethod
+    def _picked_from(widget: QListWidget, picked: set):
+        """After every row was ticked or unticked at once: the episodes picked."""
+        for i in range(widget.count()):
+            item = widget.item(i)
+            key = item.data(Qt.ItemDataRole.UserRole)
+            if item.checkState() == Qt.CheckState.Checked:
+                picked.add(key)
+            else:
+                picked.discard(key)
 
     # ---- Summary -----------------------------------------------------------------------------
 
@@ -1001,7 +1149,7 @@ class DevicePage(QWidget):
                                              ("Artists", self.artist_list),
                                              ("Genres", self.genre_list),
                                              ("Albums", self.album_list))):
-            label = heading(title, 1.3)
+            label = self._header(title, widget)
             self._music_list_titles[widget] = label
             grid.addWidget(label, (i // 2) * 2, i % 2)
             grid.addWidget(widget, (i // 2) * 2 + 1, i % 2)
@@ -1046,9 +1194,9 @@ class DevicePage(QWidget):
         policy = self.movie_area.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.movie_area.setSizePolicy(policy)
-        self.movies_heading = heading("Movies", 1.3)
-        area.addWidget(self.movies_heading)
         self.movie_list = tile_list()
+        self.movies_heading = self._header("Movies", self.movie_list)
+        area.addWidget(self.movies_heading)
         self.movie_list.itemChanged.connect(self._changed)
         area.addWidget(self.movie_list, 1)
         column.addWidget(self.movie_area, 1)
@@ -1089,13 +1237,15 @@ class DevicePage(QWidget):
         # Left: the shows (ticked = "selected shows"). Right: the episodes of
         # the show highlighted on the left; ticked ones always go.
         grid = QGridLayout()
-        grid.addWidget(heading("Shows", 1.3), 0, 0)
-        grid.addWidget(heading("Episodes", 1.3), 0, 1)
         grid.setRowStretch(1, 1)
         # A click on a show lists its episodes, so only its box ticks it.
         self.tv_shows = checklist(click_anywhere=False)
         self.tv_shows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tv_episodes = checklist()
+        self._picked_tv: set[str] = set()
+        grid.addWidget(self._header("Shows", self.tv_shows), 0, 0)
+        grid.addWidget(self._header("Episodes", self.tv_episodes, lambda widget: (
+            self._picked_from(widget, self._picked_tv), self._changed())), 0, 1)
         grid.addWidget(self.tv_shows, 1, 0)
         grid.addWidget(self.tv_episodes, 1, 1)
         column.addLayout(grid, 1)
@@ -1105,7 +1255,6 @@ class DevicePage(QWidget):
         self.tv_note.setWordWrap(True)
         column.addWidget(self.tv_note)
         self._tv_list: list[dict] = []
-        self._picked_tv: set[str] = set()
         self.tv_shows.currentRowChanged.connect(lambda _: self._fill_tv_episodes())
         self.tv_shows.itemChanged.connect(self._changed)
         self.tv_episodes.itemChanged.connect(self._tv_episode_ticked)
@@ -1131,7 +1280,7 @@ class DevicePage(QWidget):
             label = f"{unwatched}{where + ' · ' if where else ''}{e.get('name') or 'Untitled'}"
             item = add_check(self.tv_episodes, label, e["persistent_id"],
                              e["persistent_id"] in self._picked_tv)
-            item.setHidden(not matches_filter(item, self._filter_words))
+            item.setHidden(self._filtered_out(self.tv_episodes, item))
         self.tv_episodes.blockSignals(False)
 
     def _tv_episode_ticked(self, item):
@@ -1172,13 +1321,15 @@ class DevicePage(QWidget):
         # Left: the shows (ticked = "selected podcasts"). Right: the episodes of
         # the show highlighted on the left; ticked ones always go to the iPod.
         grid = QGridLayout()
-        grid.addWidget(heading("Podcasts", 1.3), 0, 0)
-        grid.addWidget(heading("Episodes", 1.3), 0, 1)
         grid.setRowStretch(1, 1)
         # A click on a podcast shows its episodes, so only its box ticks it.
         self.podcast_shows = checklist(click_anywhere=False)
         self.podcast_shows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.podcast_episodes = checklist()
+        self._picked_episodes: set[str] = set()
+        grid.addWidget(self._header("Podcasts", self.podcast_shows), 0, 0)
+        grid.addWidget(self._header("Episodes", self.podcast_episodes, lambda widget: (
+            self._picked_from(widget, self._picked_episodes), self._changed())), 0, 1)
         grid.addWidget(self.podcast_shows, 1, 0)
         grid.addWidget(self.podcast_episodes, 1, 1)
         column.addLayout(grid, 1)
@@ -1188,7 +1339,6 @@ class DevicePage(QWidget):
         self.podcasts_empty.setWordWrap(True)
         column.addWidget(self.podcasts_empty)
         self._episodes: list[dict] = []
-        self._picked_episodes: set[str] = set()
         self.podcast_shows.currentRowChanged.connect(lambda _: self._fill_episodes())
         self.podcast_shows.itemChanged.connect(self._changed)
         self.podcast_episodes.itemChanged.connect(self._episode_ticked)
@@ -1209,7 +1359,7 @@ class DevicePage(QWidget):
                 unplayed = "" if e.get("play_count") else "●  "
                 item = add_check(self.podcast_episodes, f"{unplayed}{e.get('name') or 'Untitled'}",
                                  e["persistent_id"], e["persistent_id"] in self._picked_episodes)
-                item.setHidden(not matches_filter(item, self._filter_words))
+                item.setHidden(self._filtered_out(self.podcast_episodes, item))
         self.podcast_episodes.blockSignals(False)
 
     def _episode_ticked(self, item):
@@ -1240,6 +1390,7 @@ class DevicePage(QWidget):
         inner.addWidget(self.books_selected)
         column.addWidget(frame)
         self.book_list = keep_space(tile_list())
+        column.addWidget(self._header("Audiobooks", self.book_list))
         column.addWidget(self.book_list, 1)
         self.books_empty = QLabel("Your library has no audiobooks yet. To make a song one, "
                                   "choose Get Info → Options → Media Kind → Audiobook.")
@@ -1313,6 +1464,7 @@ class DevicePage(QWidget):
         column.addWidget(frame)
         self.photo_folder_list = keep_space(checklist())
         self.photo_folder_list.itemChanged.connect(self._changed)
+        column.addWidget(self._header("Folders", self.photo_folder_list))
         column.addWidget(self.photo_folder_list, 1)
         hint = QLabel("Photos go one way: from this folder to the iPod. Each folder inside it "
                       "becomes a photo album on the iPod.")
@@ -1406,6 +1558,9 @@ class DevicePage(QWidget):
     def _fill_lists(self):
         choices = ipod_plan.library_choices(self.conn, phone=self.is_android)
         s = self.settings
+        for header in self._list_headers.values():       # (another device: all rows again)
+            if header.showing_selected:
+                header._toggle_selected()
         lists = (self.playlist_list, self.artist_list, self.genre_list, self.album_list,
                  self.movie_list, self.podcast_shows, self.book_list, self.tv_shows)
         for widget in lists:

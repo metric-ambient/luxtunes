@@ -307,6 +307,9 @@ TV Shows and Podcasts tabs, clicking a show lists its episodes, so tick its box 
 Ticked shows are used with "episodes of selected shows"; ticked episodes always go.</li>
 <li>The search box filters the lists on the tab you're looking at, so a long list of
 artists or albums is quick to go through. Ticked rows stay ticked while hidden.</li>
+<li>The box beside each list's title ticks everything in that list (only what the search
+leaves showing), and unticks everything once it's all ticked. <b>Show selected</b>, at the
+right of the title, shows just the ticked rows; <b>Show all</b> brings the rest back.</li>
 <li>Works with iPod classic, mini, shuffle, and nano 1st–7th generation, and the
 original iPods. iPod touch can't be synced.</li>
 <li>LuxTunes writes the iPod's song list, album artwork, photos, and signatures itself

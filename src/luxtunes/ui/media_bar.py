@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QToolButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from luxtunes.ui.track_model import TRACK_IDS_MIME, track_ids_from_mime
@@ -114,6 +115,7 @@ class ArtCorner(QObject):
         self.margin = margin
         self.open = False
         self.after_place = None                  # called when the corner's room changes
+        self._room_for = None                    # what the room was last worked out for
         for widget in (central, left_panel, media_bar):
             widget.installEventFilter(self)
 
@@ -129,7 +131,8 @@ class ArtCorner(QObject):
     def place(self):
         shown = self.open and self.media_bar.isVisible() and self.left_panel.isVisible()
         if not shown:
-            self.art.hide()
+            if not self.art.isHidden():
+                self.art.hide()
             self.room.setFixedHeight(0)
             self.corner_spacer.setFixedWidth(0)
             self._keep_room()
@@ -138,8 +141,11 @@ class ArtCorner(QObject):
         height = self.art.header.sizeHint().height() + min(width, self.art.max_side())
         bar = self.media_bar.geometry()
         self.art.setGeometry(0, bar.bottom() + 1 - height, width, height)
-        self.art.show()
-        self.art.raise_()
+        if self.art.isHidden():
+            self.art.show()
+        siblings = self.art.parentWidget().children() if self.art.parentWidget() else []
+        if siblings and siblings[-1] is not self.art:
+            self.art.raise_()                    # (only when something covers it)
         self.room.setFixedHeight(max(0, height - bar.height()))
         # The arrow sits just right of the art.
         self.corner_spacer.setFixedWidth(max(0, width - self.margin))
@@ -148,11 +154,22 @@ class ArtCorner(QObject):
     def _keep_room(self):
         """The media bar's left part never gets narrower than the art (or
         thumbnail), its arrow and the moon: when the window is narrow the
-        playback buttons move right instead of the art covering them."""
+        playback buttons move right instead of the art covering them.
+        Worked out again only when the art's width changed: this runs on every
+        step of resizing the window, and working it out makes the whole window
+        lay itself out again (resizing stuttered)."""
         corner = self.corner_spacer.parentWidget()
-        if corner is not None and corner.layout() is not None:
-            corner.layout().invalidate()
-            corner.setMinimumWidth(corner.layout().minimumSize().width())
+        if corner is None or corner.layout() is None:
+            return
+        # (what the room depends on: the art's width, and which parts are shown)
+        key = (self.corner_spacer.maximumWidth(),
+               tuple(child.isHidden() for child in corner.findChildren(QWidget)
+                     if child.parentWidget() is corner))
+        if key == self._room_for:
+            return
+        self._room_for = key
+        corner.layout().invalidate()
+        corner.setMinimumWidth(corner.layout().minimumSize().width())
         if self.after_place is not None:
             self.after_place()
 
@@ -183,6 +200,8 @@ class TopBarSizer(QObject):
         self.search, self.search_button = search, search_button
         self.display_min = display_min
         self.compact_search = False
+        self._fitted_right = None
+        self._fitted = None                      # what fit() last fitted to
         views_full = 4 * self.VIEW_FULL + 3 * self.VIEW_GAP
         self.full = views_full + self.GAP + self.SEARCH_MAX
         self.least_with_box = views_full + self.GAP + self.SEARCH_MIN
@@ -204,8 +223,15 @@ class TopBarSizer(QObject):
         return max(0, min(self.full, (room - self.display_min) // 2))
 
     def fit(self):
-        """Fit both sides to the bar's width (also after a tab is shown or hidden)."""
+        """Fit both sides to the bar's width (also after a tab is shown or hidden).
+        This runs on every step of resizing the window, so it does nothing
+        unless the room or the tabs shown changed (each change makes the bar
+        lay itself out again, and doing that needlessly made resizing stutter)."""
         side = self.side_width()
+        state = (side, tuple(tab.isHidden() for tab in self.tabs))
+        if state == self._fitted:
+            return
+        self._fitted = state
         for widget in (self.left, self.right):
             if widget.width() != side or widget.maximumWidth() != side:
                 widget.setFixedWidth(side)
@@ -226,20 +252,25 @@ class TopBarSizer(QObject):
                 tab.setToolButtonStyle(style)
 
     def _fit_right(self, side: int):
-        self.compact_search = side < self.least_with_box
-        if self.compact_search:
-            # The search box takes no room (it stays in the bar, so the code that
-            # shows and hides it is unchanged); a button opens it instead.
-            if self.search.hasFocus():
-                self.search.clearFocus()
-            self.search.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.search.setMinimumWidth(0)
-            self.search.setMaximumWidth(0)
+        compact = side < self.least_with_box
+        if compact != self.compact_search or self._fitted_right is None:
+            self._fitted_right = True
+            self.compact_search = compact
+            if compact:
+                # The search box takes no room (it stays in the bar, so the code
+                # that shows and hides it is unchanged); a button opens it instead.
+                if self.search.hasFocus():
+                    self.search.clearFocus()
+                self.search.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.search.setMinimumWidth(0)
+                self.search.setMaximumWidth(0)
+            else:
+                self.search.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                self.search.setMinimumWidth(self.SEARCH_MIN)
+                self.search.setMaximumWidth(self.SEARCH_MAX)
+        if compact:
             rest = side - 2 * self.GAP - self.SEARCH_BUTTON
         else:
-            self.search.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            self.search.setMinimumWidth(self.SEARCH_MIN)
-            self.search.setMaximumWidth(self.SEARCH_MAX)
             rest = side - self.GAP - self.SEARCH_MIN
         width = (rest - self.VIEW_GAP * 3) // 4
         width = max(self.VIEW_LEAST, min(self.VIEW_FULL, width))
@@ -257,10 +288,14 @@ class TopBarSizer(QObject):
         search box is (it is hidden on a device's page)."""
         button = self.search_button
         policy = button.sizePolicy()
-        policy.setRetainSizeWhenHidden(self.compact_search)   # (no gap in a wide window)
-        button.setSizePolicy(policy)
-        button.setVisible(self.compact_search and not self.search.isHidden())
-        button.setEnabled(self.search.isEnabled())
+        if policy.retainSizeWhenHidden() != self.compact_search:   # (no gap in a wide window)
+            policy.setRetainSizeWhenHidden(self.compact_search)
+            button.setSizePolicy(policy)
+        visible = self.compact_search and not self.search.isHidden()
+        if button.isHidden() == visible:
+            button.setVisible(visible)
+        if button.isEnabled() != self.search.isEnabled():
+            button.setEnabled(self.search.isEnabled())
         if not self.compact_search and button.popup is not None:
             button.popup.hide()
 

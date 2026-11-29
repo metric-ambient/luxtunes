@@ -90,8 +90,9 @@ def test_a_busy_phone_is_asked_again(monkeypatch):
     try:
         wpd._patiently(job)
         raise AssertionError("still busy after every wait: the error should come through")
-    except Busy:
-        pass
+    except wpd.WpdError as error:                   # said once, and not waited for again
+        assert "in use by another program" in str(error)
+        assert getattr(error, "hresult", None) is None
 
     def broken():
         raise ValueError("not about being busy")

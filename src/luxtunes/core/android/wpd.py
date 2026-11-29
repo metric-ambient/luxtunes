@@ -149,6 +149,10 @@ def _error(what: str, error: Exception) -> WpdError:
     if code is not None and code & 0xFFFFFFFF == NOT_RESPONDING:
         return WpdError(5, f"{what}: the phone stopped answering. Unplug it, plug it in again, "
                            "unlock it, and sync again.")
+    if code is not None and code & 0xFFFFFFFF in BUSY:
+        return WpdError(5, f"{what}: the phone stayed in use by another program for two "
+                           "minutes. Close File Explorer and the Photos app if they show the "
+                           "phone, then sync again.")
     text = getattr(error, "text", None) or str(error)
     if code is not None:
         text = f"{text} (0x{code & 0xFFFFFFFF:08X})"
@@ -225,7 +229,10 @@ def close(pnp_id: str) -> None:
 
 
 BUSY = {0x800700AA, 0x8007009E, 0x80042009}   # "in use", "busy", WPD_E_DEVICE_BUSY
-BUSY_WAITS = (0.2, 0.4, 0.8, 1.5, 2.5, 4.0)       # about 9 s in all
+# About two minutes in all: just after a phone is plugged in, Windows itself
+# (File Explorer, the Photos app looking for pictures to import) can keep it
+# "in use" for longer than a few seconds. The sync says it is waiting meanwhile.
+BUSY_WAITS = (0.2, 0.4, 0.8, 1.5, 2.5, 4.0, 6.0, 8.0) + (10.0,) * 10
 _device_locks: dict[str, threading.RLock] = {}
 
 
@@ -301,7 +308,11 @@ def _patiently(job, *args, what: str | None = None):
                 code = (getattr(error, "hresult", None) or 0) & 0xFFFFFFFF
                 if code == NOT_RESPONDING:
                     raise _error("The phone did not answer", error) from error
-                if code not in BUSY or wait is None:
+                if code in BUSY and wait is None:
+                    # Given up: said once, as a WpdError, so a request around
+                    # this one does not wait all over again.
+                    raise _error("The phone stayed busy", error) from error
+                if code not in BUSY:
                     raise
                 log.info("the phone is busy (0x%08X); asking again in %.1f s", code, wait)
                 time.sleep(wait)
