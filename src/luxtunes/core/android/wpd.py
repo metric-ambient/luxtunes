@@ -141,8 +141,14 @@ def _values():
     return _create(types.PortableDeviceValues, types.IPortableDeviceValues)
 
 
+NOT_RESPONDING = 0x802A0006         # WPD_E_DEVICE_NOT_RESPONDING
+
+
 def _error(what: str, error: Exception) -> WpdError:
     code = getattr(error, "hresult", None)
+    if code is not None and code & 0xFFFFFFFF == NOT_RESPONDING:
+        return WpdError(5, f"{what}: the phone stopped answering. Unplug it, plug it in again, "
+                           "unlock it, and sync again.")
     text = getattr(error, "text", None) or str(error)
     if code is not None:
         text = f"{text} (0x{code & 0xFFFFFFFF:08X})"
@@ -248,6 +254,8 @@ def _patiently(job, *args, what: str | None = None):
             return result
         except Exception as error:
             code = (getattr(error, "hresult", None) or 0) & 0xFFFFFFFF
+            if code == NOT_RESPONDING:
+                raise _error("The phone did not answer", error) from error
             if code not in BUSY or wait is None:
                 raise
             log.info("the phone is busy (0x%08X); asking again in %.1f s", code, wait)
@@ -512,12 +520,9 @@ class WpdBackend(phonepath.Backend):
         wrote = 0
         try:
             while True:
-                if stop is not None and stop.is_set():
-                    try:
-                        stream.Revert()
-                    except Exception:
-                        pass
-                    raise SyncCancelled()
+                # Stop is not acted on in the middle of a file: abandoning a file
+                # half sent left the phone answering nothing for minutes (until it
+                # was unplugged). The file is finished; the sync stops after it.
                 piece = source.read(block)
                 if not piece:
                     break
@@ -601,9 +606,10 @@ class WpdBackend(phonepath.Backend):
             self._listings.pop(object_id, None)
 
     def remove_many(self, many):
-        """Several files, removed in one request to the phone (each request can
-        keep the phone busy for minutes: see sync's removal step). Returns
-        {parts: error} for those that could not be removed."""
+        """Several files, and then empty folders, removed in one request to the
+        phone (a request can keep it busy for minutes: see sync's removal
+        step). Folders come after what is in them. Returns {parts: error} for
+        those that could not be removed."""
         errors = {}
         with self._lock:
             found = []
@@ -612,9 +618,6 @@ class WpdBackend(phonepath.Backend):
                     object_id, folder, *_ = self._find(parts)
                 except FileNotFoundError:
                     continue                          # gone already
-                if folder:
-                    errors[parts] = IsADirectoryError(21, "is a folder", "/".join(parts))
-                    continue
                 found.append((parts, object_id))
             if not found:
                 return errors
@@ -631,14 +634,13 @@ class WpdBackend(phonepath.Backend):
                     ids.Add(ctypes.byref(value))
             try:
                 _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None,
-                           what=f"remove {len(found)} files")
+                           what=f"remove {len(found)} items")
             except Exception:
-                log.info("removing %d files at once failed; removing them one at a time",
+                log.info("removing %d items at once failed; removing them one at a time",
                          len(found), exc_info=True)
+                self._listings.clear()            # (some may be gone: read again)
                 for parts, _ in found:
-                    folder_parts = tuple(parts[:-1])
                     try:
-                        self._changed(self._find(folder_parts)[0])
                         self.remove(parts)
                     except FileNotFoundError:
                         pass
@@ -646,7 +648,10 @@ class WpdBackend(phonepath.Backend):
                         errors[parts] = error
                 return errors
             for parts, object_id in found:
-                parent = self._find(tuple(parts[:-1]))[0]
+                try:
+                    parent = self._find(tuple(parts[:-1]))[0]
+                except FileNotFoundError:
+                    continue
                 self._listing(parent).pop(parts[-1].casefold(), None)
                 self._listings.pop(object_id, None)
         return errors

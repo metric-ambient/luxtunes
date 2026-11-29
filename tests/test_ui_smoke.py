@@ -496,11 +496,13 @@ def test_format_and_restore_on_the_ipods_summary(window, tmp_path):
     page = window.device_page
     assert page.format_button.text() == "Format iPod…" and page.format_button.isEnabled()
     assert page.restore_button.isEnabled()
+    assert page.eject_button.text() == "Eject" and page.eject_button.isEnabled()
     page.set_formatting(ipod.key)                       # while it's formatted: nothing else
     assert not (page.format_button.isEnabled() or page.restore_button.isEnabled()
-                or page.sync_button.isEnabled())
+                or page.sync_button.isEnabled() or page.eject_button.isEnabled())
     page.set_formatting(None)
     assert page.format_button.isEnabled() and page.sync_button.isEnabled()
+    assert page.eject_button.isEnabled()
     # A 2009 or 2012 classic that doesn't say which: the newest of each.
     dialog = FirmwareDialog(ipod, "IPOD", window)
     shown = [label.text() for label in dialog.findChildren(QLabel)]

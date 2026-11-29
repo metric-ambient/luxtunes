@@ -87,7 +87,7 @@ Audiobooks), the song playing in the middle, then the views (List, Album, Grid, 
 and the search box.</li>
 <li><b>Along the bottom:</b> the album art (click it for the Pop-Out Player), the sleep
 timer's moon, shuffle, previous, play, next, and repeat with the song's position, then the
-buttons for what's on screen (an iPod's <b>Sync</b>, a CD's <b>Import CD</b>, <b>Display
+buttons for what's on screen (an iPod's or phone's <b>Sync</b> and <b>Eject</b>, a CD's <b>Import CD</b>, <b>Display
 All</b>, and the Radio Mix's and podcasts' buttons), and the volume with your library's totals
 under it. Short messages show there for a moment.</li>
 <li>The <b>up arrow</b> beside the art opens it big, over the bottom-left corner; the
@@ -325,7 +325,8 @@ Store with copy protection can't be played here, so they're left out.</li>
 sync.</li>
 <li>While it syncs, the iPod's <b>Sync</b> button (in the bottom bar) becomes <b>Stop Sync</b>: it stops after
 the song being copied, and what's already copied stays.</li>
-<li>Click the eject button next to the iPod before unplugging it.</li>
+<li>Before unplugging it, click <b>Eject</b> in the bottom bar (beside <b>Sync</b>), or the
+eject button next to the iPod in the sidebar.</li>
 <li><b>Format iPod…</b> (on the iPod's Summary) erases the songs, videos, podcasts,
 audiobooks, playlists, artwork, photos, and play counts on the iPod and leaves it with an empty
 song list, as if it had just been restored. Your library doesn't change, so the next sync puts

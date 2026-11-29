@@ -474,7 +474,8 @@ class IthmbFiles:
     def flush(self) -> None:
         for path in self.written:
             try:
-                fd = os.open(path, os.O_RDONLY)
+                # (Windows can only flush a file opened for writing: "Bad file descriptor")
+                fd = os.open(path, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
                 try:
                     os.fsync(fd)
                 finally:

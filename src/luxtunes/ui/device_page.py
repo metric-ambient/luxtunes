@@ -397,6 +397,7 @@ class DevicePage(QWidget):
     stop_requested = Signal()          # Stop Sync (the Sync button while this device syncs)
     format_requested = Signal()        # Format iPod…
     restore_requested = Signal()       # Restore from Firmware…
+    eject_requested = Signal()         # Eject (beside Sync)
     settings_saved = Signal()
     # What the search box searches on the tab shown ("Search Audiobooks"), or ""
     # when the tab has nothing to search (Summary, Games).
@@ -464,7 +465,7 @@ class DevicePage(QWidget):
         bar_column.addWidget(self.capacity_bar)
         bar_column.addWidget(self.warning)
         bottom_row.addLayout(bar_column, 1)
-        # Revert / Apply / Sync live in the window's media bar, beside the
+        # Revert / Apply / Sync / Eject live in the window's media bar, beside the
         # playback buttons, while this page is shown (main_window puts them there).
         self.actions = QWidget()
         self.actions.setObjectName("barGroup")
@@ -474,12 +475,15 @@ class DevicePage(QWidget):
         self.revert_button = QPushButton("Revert")
         self.apply_button = QPushButton("Apply")
         self.sync_button = QPushButton("Sync")
-        for button in (self.revert_button, self.apply_button, self.sync_button):
+        self.eject_button = QPushButton("Eject")
+        for button in (self.revert_button, self.apply_button, self.sync_button,
+                       self.eject_button):
             button.setMinimumWidth(80)
             buttons.addWidget(button)
         self.revert_button.clicked.connect(self.revert)
         self.apply_button.clicked.connect(self.apply)
         self.sync_button.clicked.connect(self._on_sync_button)
+        self.eject_button.clicked.connect(self.eject_requested)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -683,6 +687,10 @@ class DevicePage(QWidget):
             self.format_button.setEnabled(not syncing and not formatting and not why_not)
             self.format_button.setToolTip(why_not or "")
             self.restore_button.setEnabled(not syncing and not formatting and not unsupported)
+        self.eject_button.setEnabled(not syncing and not formatting)
+        self.eject_button.setToolTip("Wait for the sync to finish first" if syncing else
+                                     "Wait for the format to finish first" if formatting else
+                                     "Let go of the device, so it can be unplugged")
         self.revert_button.setVisible(dirty)
         self.apply_button.setVisible(dirty)
         self.sync_button.setVisible(not dirty)

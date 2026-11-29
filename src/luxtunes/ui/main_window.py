@@ -976,6 +976,9 @@ class MainWindow(QMainWindow):
         self.sidebar.device_renamed.connect(self._on_device_renamed)
         self.sidebar.eject_requested.connect(self._eject_device)
         self.device_page.sync_requested.connect(self._sync_device)
+        self.device_page.eject_requested.connect(
+            lambda: self.device_page.ipod is not None
+            and self._eject_device(self.device_page.ipod.key))
         self.device_page.stop_requested.connect(self._stop_sync)
         self.device_page.format_requested.connect(self._format_device)
         self.device_page.restore_requested.connect(self._restore_from_firmware)

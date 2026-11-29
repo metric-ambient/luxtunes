@@ -123,6 +123,22 @@ def test_library_indexes_sort_songs_for_the_ipod_menus():
     assert artists == ["Ann Placeholder", "The Example Band", "The Example Band"]
 
 
+def test_an_artist_is_listed_once_when_only_some_songs_have_a_sort_name():
+    """Some of an artist's songs with a sort name ("Example Band") and some
+    without ("The Example Band"): the iPod listed the artist twice. One sort
+    name for all of them keeps their songs together in the index."""
+    database = sample_db()
+    database.tracks[0].sort_artist = "Example Band"          # only the first song has one
+    extra = itunesdb.Track(dbid=database.new_dbid())
+    extra.title, extra.artist, extra.album = "Middle Way", "Fern Middleton", "Open Country"
+    extra.ipod_path = ":iPod_Control:Music:F00:EFGH.mp3"
+    database.tracks.append(extra)
+    indexes = {kind: order for kind, order, _ in database._library_indices()}
+    artists = [database.tracks[i].artist for i in indexes[0x05]]
+    assert artists == ["Ann Placeholder", "The Example Band", "The Example Band",
+                       "Fern Middleton"]                      # together, under "Example Band"
+
+
 def test_damaged_song_lists_are_refused():
     data = bytearray(sample_db().serialize())
     with pytest.raises(itunesdb.Corrupt):

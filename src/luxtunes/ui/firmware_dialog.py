@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -69,6 +70,9 @@ class FirmwareDialog(QDialog):
         self.setWindowTitle("Restore from Firmware")
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
+        # The window grows with its text (the result of a check can be long),
+        # instead of squeezing the steps above it out of sight.
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         wanted = firmware.all_firmware_for(ipod)
         offered = firmware.firmware_for(ipod)
         if not wanted:

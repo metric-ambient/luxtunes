@@ -57,10 +57,11 @@ def test_the_phone_is_really_reached_through_the_backend(tmp_path):
     assert sync.ipod_plan_space(phone.storage(), 0) > 0
 
 
-def test_removals_go_to_the_phone_in_batches(tmp_path, monkeypatch):
-    """Each request to a phone reached through Windows can keep it busy for
-    minutes, so files are removed many at a time; one the phone refuses is
-    reported, and the rest are removed and recorded."""
+def test_removals_go_to_the_phone_in_one_request(tmp_path, monkeypatch):
+    """A request to a phone reached through Windows can keep it busy for
+    minutes, so every file goes in one request, followed by the folders they
+    leave empty; one the phone refuses is reported, and the rest are removed
+    and recorded."""
     phone = through_backend(tmp_path)
     root = tmp_path / "phone" / "Internal shared storage" / "LuxTunes"
     conn = test_android.small_library(tmp_path)
@@ -83,8 +84,11 @@ def test_removals_go_to_the_phone_in_batches(tmp_path, monkeypatch):
 
     monkeypatch.setattr(phonepath.FolderBackend, "remove_many", remove_many)
     report = test_android.run(conn, phone)
-    assert calls == [7]                                # 3 songs and 4 leftovers: one request
+    [count] = calls                     # one request: 3 songs, 4 leftovers, then the
+    assert count > 7                    # album and artist folders they leave empty
     assert report.removed == 6
     [problem] = report.problems
     assert problem.startswith("1 leftover file") and "00 Song.mp3" in problem
     assert [p.name for p in (root / "LuxTunes Media").rglob("*.mp3")] == ["00 Song.mp3"]
+    music = root / "LuxTunes Media" / "Music"
+    assert sorted(p.name for p in music.iterdir()) == ["Ghost"]     # the emptied folders: gone

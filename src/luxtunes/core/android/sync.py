@@ -68,7 +68,6 @@ PLAYLISTS = "Playlists"
 DATABASE = "library.db"
 MANIFEST = ".luxtunes-sync.json"
 SAVE_EVERY = 100            # songs between saves of the record during a sync
-REMOVE_BATCH = 50           # files removed in one request (a phone reached through Windows)
 FORMAT_VERSION = 2          # 2: smart rules, reference playlists, playlists back
 
 
@@ -236,6 +235,30 @@ def _within(job, seconds: float) -> bool:
             done.set()
     threading.Thread(target=run, daemon=True, name="phone-job").start()
     return done.wait(seconds)
+
+
+def _folders_left_empty(root, removing: list) -> list:
+    """The folders in the media folder that the files in `removing` leave
+    empty, deepest first (so each is empty when its turn comes). Worked out from
+    what is known of the phone's folders, without asking the phone again."""
+    media = root / MEDIA
+    going = set(removing)
+    candidates = set()
+    for path in removing:
+        folder = path.parent
+        while folder != media and media in folder.parents:
+            candidates.add(folder)
+            folder = folder.parent
+    empties = []
+    for folder in sorted(candidates, key=lambda p: len(p.parts), reverse=True):
+        try:
+            inside = [folder / name for name in phonepath.listdir(folder)]
+        except OSError:
+            continue
+        if all(path in going for path in inside):
+            going.add(folder)
+            empties.append(folder)
+    return empties
 
 
 def _remove_empty_folders(root: Path, relative: str, stop: str = MEDIA) -> None:
@@ -946,11 +969,13 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
         else:
             report.problems.append(f"{name}: {getattr(error, 'strerror', None) or error}")
 
-    # A phone reached through Windows Portable Devices takes removals in batches:
-    # each request to it can keep it busy for minutes (on one phone, one request
-    # in a sync took about 260 s however many files it named), so as few
-    # requests as possible. A phone folder (Linux) takes them one at a time.
-    batch = REMOVE_BATCH if isinstance(root, PhonePath) else 1
+    # A phone reached through Windows Portable Devices gets ONE removal request:
+    # every file, then the folders they leave empty. A later request there can
+    # keep it busy for minutes (on one phone the second request of a sync took
+    # about 4 minutes, every time, whatever it named), and so can listing a
+    # folder something was just removed from. A phone folder (Linux) takes
+    # removals one at a time.
+    batch = max(len(gone), 1) if isinstance(root, PhonePath) else 1
     i = 0
     while i < len(gone):
         # Stop works here too: what's removed so far is recorded below, and the
@@ -987,15 +1012,18 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
                         del files[pid]
             for _, relative, _, _ in targets:
                 log.debug("removing %s", relative)
+            emptied = _folders_left_empty(root, [t[0] for t in targets])
             try:
-                failed = phonepath.remove_files([t[0] for t in targets])
+                failed = phonepath.remove_files([t[0] for t in targets] + emptied)
             except OSError as error:
                 failed = {t[0]: error for t in targets}
             for path, relative, pid, name in targets:
                 if path in failed:
                     not_removed(relative, pid, name, failed[path])
                 else:
-                    removed(relative, pid)
+                    if pid is not None:
+                        del files[pid]
+                    report.removed += 1
         if time.monotonic() - began > 2:
             log.info("removing %d file(s) took %.1f s", len(chunk), time.monotonic() - began)
     if stuck:

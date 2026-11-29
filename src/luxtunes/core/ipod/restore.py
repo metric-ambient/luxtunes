@@ -155,12 +155,18 @@ def write_firmware(mountpoint: str, image: Path) -> str:
         report = Path(folder) / "report.json"
         args = ["--disk", disk, "--image", str(image), "--sha256", sha256,
                 "--report", str(report)]
-        _run_as_administrator(args, Path(folder))
+        outcome = _run_as_administrator(args, Path(folder))
         try:
             result = json.loads(report.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            raise RestoreError("The firmware was not written: the administrator's permission "
-                               "was not given, or the writer stopped before it began.")
+            if outcome == "declined":
+                raise RestoreError("The firmware was not written: the administrator's "
+                                   "permission was not given.") from None
+            raise RestoreError(
+                "LuxTunes could not tell whether the firmware was written: the writer ended "
+                f"without a report ({outcome or 'no details'}). Eject the iPod and unplug it. If "
+                "it shows a progress bar while it restarts, it is installing the firmware. If "
+                "not, try Restore iPod again.") from None
     if not result.get("ok"):
         raise RestoreError(result.get("message") or "The firmware was not written.")
     return result.get("message", "")
@@ -172,29 +178,34 @@ def _writer_file(folder: Path) -> Path:
     return path
 
 
-def _run_as_administrator(args: list[str], folder: Path) -> None:
+def _run_as_administrator(args: list[str], folder: Path) -> str | None:
+    """Run the writer as an administrator and wait for it. "declined" if the
+    permission was not given; otherwise None or a note for the message."""
     if sys.platform == "win32":
         if getattr(sys, "frozen", False):
-            _windows_runas(sys.executable, [WRITER_FLAG, *args])
-        else:
-            _windows_runas(sys.executable, ["-I", str(_writer_file(folder)), *args])
-        return
+            return _windows_runas(sys.executable, [WRITER_FLAG, *args])
+        return _windows_runas(sys.executable, ["-I", str(_writer_file(folder)), *args])
     python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
     command = [python, "-I", str(_writer_file(folder)), *args]
     if sys.platform == "darwin":
         shell = " ".join(shlex.quote(part) for part in command)
         script = 'do shell script "{}" with administrator privileges'.format(
             shell.replace("\\", "\\\\").replace('"', '\\"'))
-        subprocess.run(["osascript", "-e", script], capture_output=True)
-        return
+        done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        return "declined" if "-128" in (done.stderr or "") else None
     try:
-        subprocess.run(["pkexec", *command], capture_output=True)
+        done = subprocess.run(["pkexec", *command], capture_output=True)
+        return "declined" if done.returncode in (126, 127) else None
     except FileNotFoundError:
         raise RestoreError("LuxTunes asks for the administrator's permission with pkexec, "
                            "which is not installed on this computer.") from None
 
 
-def _windows_runas(program: str, args: list[str]) -> None:
+def _windows_runas(program: str, args: list[str]) -> str | None:
+    """Start the program elevated (the Windows administrator prompt) and wait
+    for it to end. Every Windows function here gets its argument types: a
+    64-bit handle passed without them is cut to 32 bits, and the wait then
+    ended at once, before the writer had written its report."""
     import ctypes
     from ctypes import wintypes
 
@@ -215,11 +226,26 @@ def _windows_runas(program: str, args: list[str]) -> None:
     info.lpFile = program
     info.lpParameters = subprocess.list2cmdline(args)
     info.nShow = 0                                         # SW_HIDE
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
-        return                          # permission not given: there is no report
-    kernel32 = ctypes.windll.kernel32
-    kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
-    kernel32.CloseHandle(info.hProcess)
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(ShellExecuteInfo)]
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        error = ctypes.get_last_error()
+        return "declined" if error == 1223 else f"Windows error {error}"   # 1223: cancelled
+    if not info.hProcess:
+        return "Windows did not say when the writer ended"
+    try:
+        kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)          # INFINITE
+        code = wintypes.DWORD()
+        kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        return None if code.value == 0 else f"the writer's exit code was {code.value}"
+    finally:
+        kernel32.CloseHandle(info.hProcess)
 
 
 def run_writer(argv: list[str]) -> int:
@@ -318,6 +344,8 @@ def main():
         problem = write(args)
     except OSError as error:
         problem = "The firmware could not be written (%s)." % (error.strerror or error)
+    except BaseException as error:                   # (always leave a report)
+        problem = "The firmware writer failed (%s: %s)." % (type(error).__name__, error)
     result = {"ok": problem is None, "message": problem or "The firmware was written."}
     with open(args.report, "w", encoding="utf-8") as out:
         json.dump(result, out)

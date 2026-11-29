@@ -492,13 +492,36 @@ class ITunesDB:
         what the iPod's Songs, Artists, Albums, Genres and Composers menus use."""
         def pick(t, sort_kind, kind):
             return t.strings.get(sort_kind) or t.strings.get(kind) or ""
+
+        # One sort name per artist (and album, and composer): the iPod lists an
+        # artist once for each run of songs with that name in the sorted index,
+        # so an artist whose songs had a sort name on some songs and not on others
+        # ("Paper Lanterns" on some, nothing on the rest of "The Paper Lanterns")
+        # showed up twice, each entry with the same albums.
+        def one_sort_name(sort_kind, kind):
+            counts: dict[str, dict[str, int]] = {}
+            for t in self.tracks:
+                name = (t.strings.get(kind) or "").casefold()
+                sort = t.strings.get(sort_kind) or ""
+                counts.setdefault(name, {})
+                counts[name][sort] = counts[name].get(sort, 0) + 1
+            chosen = {}
+            for name, sorts in counts.items():
+                named = {sort: n for sort, n in sorts.items() if sort}
+                chosen[name] = max(named, key=lambda sort: (named[sort], sort)) if named else ""
+            return lambda t: (chosen[(t.strings.get(kind) or "").casefold()]
+                              or t.strings.get(kind) or "")
+
+        artist_of = one_sort_name(MHOD_SORT_ARTIST, MHOD_ARTIST)
+        album_of = one_sort_name(MHOD_SORT_ALBUM, MHOD_ALBUM)
+        composer_of = one_sort_name(MHOD_SORT_COMPOSER, MHOD_COMPOSER)
         keys = []
         for t in self.tracks:
             keys.append((pick(t, MHOD_SORT_TITLE, MHOD_TITLE),
-                         pick(t, MHOD_SORT_ARTIST, MHOD_ARTIST),
-                         pick(t, MHOD_SORT_ALBUM, MHOD_ALBUM),
+                         artist_of(t),
+                         album_of(t),
                          t.strings.get(MHOD_GENRE) or "",
-                         pick(t, MHOD_SORT_COMPOSER, MHOD_COMPOSER),
+                         composer_of(t),
                          t.cd_nr, t.track_nr))
         folded = [tuple(s.lower() for s in k[:5]) for k in keys]
         specs = ((0x03, (0,), 0), (0x05, (1, 2), 1), (0x04, (2,), 2), (0x07, (3, 1, 2), 3),
