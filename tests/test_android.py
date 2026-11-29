@@ -1347,3 +1347,27 @@ def test_a_rename_made_while_the_file_was_read_stays_for_next_time():
     same = json.dumps({"version": 2, "tracks": [], "playlists": [], "library_name": "Harbor Lights",
                        "extra": 1})
     assert "library_name" not in changes.emptied(merged, same)
+
+
+def test_the_same_songs_from_another_library_stay_on_the_phone(tmp_path):
+    """A phone synced from another computer's library with the same files: the
+    songs are known by other ids here, but they are the same songs, so they
+    stay on the phone rather than being removed and copied again."""
+    conn = small_library(tmp_path)
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    assert run(conn, phone).added == 3
+    before = sorted(p.name for p in (root / "LuxTunes Media").rglob("*.mp3"))
+    # The other computer's library: the same files, every song with a new id.
+    for (track_id,) in conn.execute("SELECT id FROM tracks").fetchall():
+        conn.execute("UPDATE tracks SET persistent_id = ? WHERE id = ?",
+                     (f"{0xABC000 + track_id:016X}", track_id))
+    conn.commit()
+    report = run(conn, phone)
+    assert (report.added, report.removed) == (0, 0) and not report.problems, report.problems
+    assert sorted(p.name for p in (root / "LuxTunes Media").rglob("*.mp3")) == before
+    manifest = json.loads((root / ".luxtunes-sync.json").read_text(encoding="utf-8"))
+    assert all(pid.startswith("0000000000ABC") for pid in manifest["files"])
+    with _db(root) as out:                                    # the phone's database: new ids
+        ids = {r[0] for r in out.execute("SELECT id FROM tracks")}
+    assert ids == set(manifest["files"])

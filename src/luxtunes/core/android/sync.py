@@ -456,6 +456,50 @@ class _on_computer:
             self.folder.cleanup()
 
 
+def _song_key(name, artist, album, size) -> tuple:
+    return (str(name or "").strip().casefold(), str(artist or "").strip().casefold(),
+            str(album or "").strip().casefold(), size)
+
+
+def adopt_same_songs(files: dict, wanted: dict, present: set[str]) -> int:
+    """Songs already on the phone that this library knows by other ids: the
+    phone was synced from another computer's library (or this library was
+    made again) with the same music files. Each wanted song that has no
+    record here, but whose name, artist, album, and file size match a song
+    recorded on the phone that is not wanted under its old id, takes over that
+    record: the file stays, and is neither removed nor copied again. Returns
+    how many were taken over."""
+    spare: dict[tuple, list[str]] = {}
+    for pid, entry in files.items():
+        if pid in wanted or entry.get("path") not in present or not entry.get("source_size"):
+            continue
+        key = _song_key(entry.get("name"), entry.get("artist"), entry.get("album"),
+                        entry.get("source_size"))
+        spare.setdefault(key, []).append(pid)
+    if not spare:
+        return 0
+    taken = 0
+    for pid, track in wanted.items():
+        if pid in files:
+            continue
+        source = find_file(track.get("location"))
+        try:
+            st = os.stat(source) if source else None
+        except OSError:
+            st = None
+        if st is None:
+            continue
+        old_ids = spare.get(_song_key(track.get("name"), track.get("artist"), track.get("album"),
+                                      st.st_size))
+        if not old_ids:
+            continue
+        entry = files.pop(old_ids.pop())
+        entry["source_mtime"] = st.st_mtime_ns          # this computer's copy of the file
+        files[pid] = entry
+        taken += 1
+    return taken
+
+
 def _same_size(location: str | None, source: Path) -> bool:
     try:
         return bool(location) and os.path.getsize(location) == source.stat().st_size
@@ -838,6 +882,10 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
     present = existing_files(root)
     log.info("plan: %d items wanted (%d already recorded on the phone), %d files found in the "
              "media folder, delete unselected: %s", len(wanted), len(files), len(present), clean)
+    adopted = adopt_same_songs(files, wanted, present)
+    if adopted:
+        log.info("%d songs already on the phone (synced from another library with the same "
+                 "files) are kept, not copied again", adopted)
 
     def changed(pid: str, track: dict) -> bool:
         entry = files.get(pid)
@@ -892,8 +940,11 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
             report.cancelled = True
             break
         log.debug("removing %s", relative)
+        began = time.monotonic()
         try:
             _delete(root, relative)
+            if time.monotonic() - began > 2:
+                log.info("removing %s took %.1f s", relative, time.monotonic() - began)
         except OutsideFolder as error:
             report.problems.append(f"{name}: {error}")
             if pid is not None:

@@ -237,9 +237,15 @@ def _patiently(job, *args):
     (as it does for a moment after a folder is made, or while it is still
     indexing new files)."""
     import time
+    started = time.monotonic()
     for wait in (*BUSY_WAITS, None):
         try:
-            return job(*args)
+            result = job(*args)
+            took = time.monotonic() - started
+            if took > 3:
+                log.info("the phone took %.1f s to answer (%s)",
+                         took, getattr(job, "__name__", "a request"))
+            return result
         except Exception as error:
             code = (getattr(error, "hresult", None) or 0) & 0xFFFFFFFF
             if code not in BUSY or wait is None:
