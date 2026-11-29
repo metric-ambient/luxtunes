@@ -74,7 +74,16 @@ jobs:
       - name: Test the iPod engine on Windows
         run: |
           python -m pip install -q -c packaging/build-constraints.txt . pyinstaller pytest
+          python -m pip show comtypes
           python -m pytest -q tests/test_itdb.py tests/test_windows.py
+
+      # The Windows parts that cannot be tried here for real (phones, CDs,
+      # firmware), with stand-ins. A failure shows in the log but does not stop
+      # the installer from being built.
+      - name: Test phones, CDs, and firmware on Windows
+        continue-on-error: true
+        run: |
+          python -m pytest -q tests/test_wpd_windows.py tests/test_android_phonepath.py tests/test_android.py tests/test_cd_windows.py tests/test_restore_firmware.py tests/test_firmware.py tests/test_trash.py
 
       - name: Build the installer
         run: python packaging/windows/build.py build/ffmpeg-windows

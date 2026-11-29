@@ -1,5 +1,9 @@
 """Finding Android phones plugged in over USB.
 
+On Windows the phones come from Windows Portable Devices instead (wpd.py),
+and their storages are PhonePaths (phonepath.py); the functions below that
+deal with the desktop's phone folders (gvfs) have Windows versions.
+
 A phone set to "File transfer" in its USB notification appears in the file
 manager. The desktop (gvfs) also makes it available as an ordinary folder,
 /run/user/<your user id>/gvfs/mtp:host=<Maker>_<Model>_<serial>, with one
@@ -10,13 +14,16 @@ settings on the phone. No Qt in here.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 PREFIX = "mtp:host="
+WINDOWS = sys.platform == "win32"
 
 
 def gvfs_folder() -> Path:
@@ -92,6 +99,13 @@ def parse_host(name: str) -> tuple[str, str, str]:
 def find_phones(folder: Path | None = None) -> list[Phone]:
     """Every Android device the desktop shows right now (unlocked, in File
     transfer mode). A phone whose storage can't be seen yet has no storages."""
+    if WINDOWS and folder is None:
+        try:
+            from luxtunes.core.android import wpd
+            return wpd.find_phones()
+        except Exception as error:            # (no comtypes, WPD not there...)
+            logging.getLogger(__name__).warning("could not look for phones: %s", error)
+            return []
     folder = folder or gvfs_folder()
     phones = []
     try:
@@ -115,6 +129,13 @@ def find_phones(folder: Path | None = None) -> list[Phone]:
 
 def mounted_names(folder: Path | None = None) -> set[str]:
     """The phones' folder names only (cheap: no question to the phones)."""
+    if WINDOWS and folder is None:
+        try:
+            from luxtunes.core.android import wpd
+            return wpd.phone_ids()
+        except Exception as error:
+            logging.getLogger(__name__).warning("could not look for phones: %s", error)
+            return set()
     try:
         return {n for n in os.listdir(folder or gvfs_folder()) if n.startswith(PREFIX)}
     except OSError:
@@ -136,15 +157,21 @@ class Space:
 def space(storage: str | None, media_bytes: int = 0) -> Space:
     if not storage:
         return Space(0, 0, 0)
+    from luxtunes.core.android import phonepath
     try:
-        usage = shutil.disk_usage(storage)
+        total, free = phonepath.disk_usage(storage)
     except OSError:
         return Space(0, 0, media_bytes)
-    return Space(usage.total, usage.free, media_bytes)
+    return Space(total, free, media_bytes)
 
 
 def eject(phone: Phone) -> str | None:
     """Let go of the phone (it can then be unplugged). Returns an error or None."""
+    from luxtunes.core.android import phonepath
+    if phonepath.is_phone(phone.folder):
+        from luxtunes.core.android import wpd
+        wpd.eject(phone)
+        return None
     if not shutil.which("gio"):
         return "the gio program is missing"
     result = subprocess.run(["gio", "mount", "-u", phone.uri], capture_output=True, text=True,
@@ -183,6 +210,8 @@ def mtp_usb_connected(usb: str = "/sys/bus/usb/devices") -> bool:
 def unmounted_phones() -> list[str]:
     """mtp:// addresses of phones the desktop knows about but hasn't opened
     yet (as when it isn't set to open devices by itself)."""
+    if WINDOWS:
+        return []                     # Windows opens phones itself
     if not mtp_usb_connected() or not shutil.which("gio"):
         return []
     try:

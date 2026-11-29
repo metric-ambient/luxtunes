@@ -115,7 +115,7 @@ encoders=(
 )
 demuxers=(
     mp3 aac mov flac ogg wav w64 aiff caf ape wv asf matroska avi mpegps mpegts
-    ac3 eac3 s16le s16be                                        # (s16le/s16be: CD audio)
+    ac3 eac3 pcm_s16le pcm_s16be                                # raw CD audio (-f s16le/s16be)
     image2 image_jpeg_pipe image_png_pipe image_bmp_pipe image_gif_pipe image_tiff_pipe
     image_webp_pipe mjpeg
 )
@@ -124,11 +124,29 @@ parsers=(mpegaudio aac flac vorbis opus ac3 h264 hevc mpeg4video mpegvideo vp8 v
 filters=(
     aresample aformat anull ebur128 highpass                    # audio
     scale format null fps setsar                                # pictures and video
-    abuffer abuffersink buffer buffersink
-)
+)                         # (abuffer, buffersink and the like are always built in)
 bsfs=(aac_adtstoasc h264_mp4toannexb extract_extradata vp9_superframe_split)
 
 join() { local IFS=,; echo "$*"; }
+
+# configure quietly skips a name it doesn't know (as "s16le" for the pcm_s16le
+# demuxer once did, which broke Import CD), so every name is checked first.
+check_names() {                       # kind (decoders, demuxers...), then the names
+    local kind="$1" known
+    shift
+    known=" $(cd "$work/ffmpeg-$FFMPEG_VERSION" && ./configure --list-"$kind" | tr -s ' \t\n' '   ') "
+    for name in "$@"; do
+        [[ "$known" == *" $name "* ]] \
+            || stop "FFmpeg $FFMPEG_VERSION has no ${kind%s} named \"$name\": fix the list in this script."
+    done
+}
+check_names decoders "${decoders[@]}"
+check_names encoders "${encoders[@]}"
+check_names demuxers "${demuxers[@]}"
+check_names muxers "${muxers[@]}"
+check_names parsers "${parsers[@]}"
+check_names filters "${filters[@]}"
+check_names bsfs "${bsfs[@]}"
 (cd "$work/ffmpeg-$FFMPEG_VERSION" &&
     PKG_CONFIG_PATH="$deps/lib/pkgconfig" ./configure "${ffmpeg_target[@]}" \
         --prefix="$work/ffmpeg-out" \

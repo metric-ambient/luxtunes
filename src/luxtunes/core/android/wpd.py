@@ -1,0 +1,524 @@
+"""Android phones on Windows, through Windows Portable Devices (WPD).
+
+Windows does not show a phone as a folder with a path; Explorer and other
+programs reach it through WPD, a set of COM objects in Windows itself
+(PortableDeviceApi.dll). LuxTunes uses them through comtypes, which reads
+their type library at the first use and makes Python classes for them.
+
+- find_phones(): every phone plugged in over USB in File transfer mode (an
+  MTP device), with its maker, model, serial number, and storages. A locked
+  phone shows no storages yet, as on Linux.
+- WpdBackend: a phonepath.Backend for one phone. Its files and folders are
+  objects with ids; a path is followed one name at a time from the storage,
+  and each folder's contents are read once and remembered until something
+  in it changes.
+
+COM objects belong to the thread that made them, and LuxTunes uses the phone
+from more than one thread (finding phones in the background, syncing in
+another), so each thread opens the phone for itself.
+
+Only imported on Windows.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import logging
+import threading
+
+from luxtunes.core.android import phonepath
+
+log = logging.getLogger(__name__)
+
+CLIENT_NAME = "LuxTunes"
+ROOT = "DEVICE"
+STGM_READ = 0
+BLOCK = 256 * 1024
+
+# Property keys: (format id, property id).
+OBJECT = "{EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C}"
+OBJECT_ID, OBJECT_PARENT_ID, OBJECT_NAME = (OBJECT, 2), (OBJECT, 3), (OBJECT, 4)
+OBJECT_FORMAT, OBJECT_CONTENT_TYPE, OBJECT_SIZE = (OBJECT, 6), (OBJECT, 7), (OBJECT, 11)
+OBJECT_ORIGINAL_FILE_NAME, OBJECT_DATE_MODIFIED = (OBJECT, 12), (OBJECT, 19)
+DEVICE = "{26D4979A-E643-4626-9E2B-736DC0C92FDC}"
+DEVICE_PROTOCOL, DEVICE_MANUFACTURER = (DEVICE, 6), (DEVICE, 7)
+DEVICE_MODEL, DEVICE_SERIAL_NUMBER, DEVICE_FRIENDLY_NAME = (DEVICE, 8), (DEVICE, 9), (DEVICE, 12)
+STORAGE = "{01A3057A-74D6-4E80-BEA7-DC4C212CE50A}"
+STORAGE_CAPACITY, STORAGE_FREE_SPACE = (STORAGE, 4), (STORAGE, 5)
+CLIENT = "{204D9F0C-2292-4080-9F42-40664E70F859}"
+CLIENT_NAME_KEY, CLIENT_MAJOR, CLIENT_MINOR, CLIENT_REVISION = ((CLIENT, 2), (CLIENT, 3),
+                                                               (CLIENT, 4), (CLIENT, 5))
+FUNCTIONAL_OBJECT_CATEGORY = ("{8F052D93-ABCA-4FC5-A5AC-B01DF4DBE598}", 2)
+RESOURCE_DEFAULT = ("{E81E79BE-34F0-41BF-B53F-F1A06AE87842}", 0)
+
+CONTENT_TYPE_FOLDER = "{27E2E392-A111-48E0-AB0C-E17705A05F85}"
+CONTENT_TYPE_FUNCTIONAL_OBJECT = "{99ED0160-17FF-4C44-9D98-1D7A6F941921}"
+FUNCTIONAL_CATEGORY_STORAGE = "{23F05BBC-15DE-4C2A-A55B-A9AF5CE412EF}"
+FORMAT_PROPERTIES_ONLY = "{30010000-AE6C-4804-98BA-C57B46965FE7}"
+FORMAT_UNSPECIFIED = "{30000000-AE6C-4804-98BA-C57B46965FE7}"
+
+_libs = None
+_lock = threading.Lock()
+_local = threading.local()
+_protocols: dict[str, str] = {}          # pnp id -> protocol ("MTP: 1.00"), read once
+
+
+class WpdError(OSError):
+    pass
+
+
+def _modules():
+    """comtypes and the two WPD type libraries (made into Python modules once)."""
+    global _libs
+    with _lock:
+        if _libs is None:
+            import comtypes
+            import comtypes.client
+            comtypes.client.GetModule("portabledeviceapi.dll")
+            comtypes.client.GetModule("portabledevicetypes.dll")
+            import comtypes.gen.PortableDeviceApiLib as port
+            import comtypes.gen.PortableDeviceTypesLib as types
+            _libs = (comtypes, comtypes.client, port, types)
+    return _libs
+
+
+def _com_ready():
+    """COM, once in each thread that uses a phone."""
+    if getattr(_local, "com", False):
+        return
+    comtypes = _modules()[0]
+    try:
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+    except OSError:
+        pass                              # this thread already has COM (the window's thread)
+    _local.com = True
+
+
+def _key(lib, which):
+    """A PROPERTYKEY for the type library `lib`."""
+    comtypes = _modules()[0]
+    key = lib._tagpropertykey()
+    key.fmtid = comtypes.GUID(which[0])
+    key.pid = which[1]
+    return ctypes.pointer(key)
+
+
+def _create(clsid, interface):
+    comtypes, client, *_ = _modules()
+    return client.CreateObject(clsid, clsctx=comtypes.CLSCTX_INPROC_SERVER, interface=interface)
+
+
+def _values():
+    *_, types = _modules()
+    return _create(types.PortableDeviceValues, types.IPortableDeviceValues)
+
+
+def _error(what: str, error: Exception) -> WpdError:
+    code = getattr(error, "hresult", None)
+    text = getattr(error, "text", None) or str(error)
+    if code is not None:
+        text = f"{text} (0x{code & 0xFFFFFFFF:08X})"
+    return WpdError(5, f"{what}: {text}")
+
+
+def device_ids() -> list[str]:
+    """The Plug and Play ids of every portable device Windows knows right now."""
+    _com_ready()
+    _, _, port, _ = _modules()
+    manager = getattr(_local, "manager", None)
+    if manager is None:
+        manager = _local.manager = _create(port.PortableDeviceManager,
+                                           port.IPortableDeviceManager)
+    try:
+        manager.RefreshDeviceList()
+    except Exception:
+        pass
+    count = ctypes.pointer(ctypes.c_ulong(0))
+    manager.GetDevices(ctypes.POINTER(ctypes.c_wchar_p)(), count)
+    if not count.contents.value:
+        return []
+    ids = (ctypes.c_wchar_p * count.contents.value)()
+    manager.GetDevices(ctypes.cast(ids, ctypes.POINTER(ctypes.c_wchar_p)), count)
+    return [ids[i] for i in range(count.contents.value) if ids[i]]
+
+
+def _open(pnp_id: str):
+    """This thread's open connection to the device (opened the first time)."""
+    _com_ready()
+    opened = getattr(_local, "devices", None)
+    if opened is None:
+        opened = _local.devices = {}
+    if pnp_id in opened:
+        return opened[pnp_id]
+    _, _, port, types = _modules()
+    client = _values()
+    client.SetStringValue(_key(types, CLIENT_NAME_KEY), CLIENT_NAME)
+    client.SetUnsignedIntegerValue(_key(types, CLIENT_MAJOR), 1)
+    client.SetUnsignedIntegerValue(_key(types, CLIENT_MINOR), 0)
+    client.SetUnsignedIntegerValue(_key(types, CLIENT_REVISION), 0)
+    device = _create(port.PortableDevice, port.IPortableDevice)
+    try:
+        device.Open(pnp_id, client)
+    except Exception as error:
+        raise _error("The phone could not be opened", error) from error
+    opened[pnp_id] = device
+    return device
+
+
+def close(pnp_id: str) -> None:
+    """Let go of the device in this thread (as when it is ejected)."""
+    opened = getattr(_local, "devices", {}) or {}
+    device = opened.pop(pnp_id, None)
+    if device is not None:
+        try:
+            device.Close()
+        except Exception:
+            pass
+
+
+def _properties(pnp_id: str, object_id: str):
+    content = _open(pnp_id).Content()
+    return content.Properties().GetValues(object_id, None)
+
+
+def _string(values, which) -> str:
+    try:
+        return values.GetStringValue(_key(_modules()[3], which)) or ""
+    except Exception:
+        return ""
+
+
+def _number(values, which) -> int:
+    try:
+        return int(values.GetUnsignedLargeIntegerValue(_key(_modules()[3], which)))
+    except Exception:
+        return 0
+
+
+def _guid(values, which) -> str:
+    try:
+        return str(values.GetGuidValue(_key(_modules()[3], which))).upper()
+    except Exception:
+        return ""
+
+
+def _children(pnp_id: str, object_id: str) -> list[str]:
+    content = _open(pnp_id).Content()
+    found = []
+    listing = content.EnumObjects(ctypes.c_ulong(0), object_id, None)
+    while True:
+        wanted = ctypes.c_ulong(64)
+        ids = (ctypes.c_wchar_p * wanted.value)()
+        fetched = ctypes.pointer(ctypes.c_ulong(0))
+        listing.Next(wanted, ctypes.cast(ids, ctypes.POINTER(ctypes.c_wchar_p)), fetched)
+        if not fetched.contents.value:
+            break
+        found += [ids[i] for i in range(fetched.contents.value)]
+    return found
+
+
+def is_phone(pnp_id: str) -> bool:
+    """An MTP device (a phone or player in File transfer mode), not a camera
+    (PTP) or a drive Windows also lists."""
+    if pnp_id not in _protocols:
+        try:
+            _protocols[pnp_id] = _string(_properties(pnp_id, ROOT), DEVICE_PROTOCOL)
+        except Exception as error:
+            log.info("could not ask %s what it is: %s", pnp_id, error)
+            return False
+    return _protocols[pnp_id].upper().startswith("MTP")
+
+
+def device_key(pnp_id: str) -> str:
+    """A short name for the device, used in its PhonePaths."""
+    return hashlib.sha1(pnp_id.encode("utf-8")).hexdigest()[:12]
+
+
+class WpdBackend(phonepath.Backend):
+    def __init__(self, pnp_id: str):
+        self.pnp_id = pnp_id
+        self._listings: dict[str, dict[str, tuple[str, bool, int, float]]] = {}
+        self._storages: dict[str, str] | None = None
+        self._lock = threading.RLock()
+
+    # -- storages and object ids --
+    def storages(self) -> dict[str, str]:
+        """Storage name -> object id. Read again until there is one (a locked phone has none)."""
+        with self._lock:
+            if self._storages:
+                return self._storages
+            found = {}
+            for object_id in _children(self.pnp_id, ROOT):
+                values = _properties(self.pnp_id, object_id)
+                if _guid(values, OBJECT_CONTENT_TYPE) != CONTENT_TYPE_FUNCTIONAL_OBJECT:
+                    continue
+                if _guid(values, FUNCTIONAL_OBJECT_CATEGORY) not in ("",
+                                                                     FUNCTIONAL_CATEGORY_STORAGE):
+                    continue
+                name = _string(values, OBJECT_NAME) or object_id
+                found[name] = object_id
+            self._storages = found
+            return found
+
+    def _listing(self, object_id: str) -> dict[str, tuple[str, bool, int, float]]:
+        """name (casefolded) -> (object id, is a folder, size, modified) in a folder."""
+        if object_id not in self._listings:
+            found = {}
+            for child in _children(self.pnp_id, object_id):
+                values = _properties(self.pnp_id, child)
+                name = _string(values, OBJECT_ORIGINAL_FILE_NAME) or _string(values, OBJECT_NAME)
+                if not name:
+                    continue
+                kind = _guid(values, OBJECT_CONTENT_TYPE)
+                folder = kind in (CONTENT_TYPE_FOLDER, CONTENT_TYPE_FUNCTIONAL_OBJECT)
+                found[name.casefold()] = (child, folder, _number(values, OBJECT_SIZE), 0.0, name)
+            self._listings[object_id] = found
+        return self._listings[object_id]
+
+    def _find(self, parts: tuple[str, ...]) -> tuple[str, bool, int, float]:
+        """(object id, is a folder, size, modified) for a path; FileNotFoundError if not there."""
+        storages = self.storages()
+        if not parts or parts[0] not in storages:
+            raise FileNotFoundError(2, "no such storage on the phone", "/".join(parts))
+        object_id, folder, size, modified = storages[parts[0]], True, 0, 0.0
+        for name in parts[1:]:
+            if not folder:
+                raise FileNotFoundError(2, "not a folder", "/".join(parts))
+            entry = self._listing(object_id).get(name.casefold())
+            if entry is None:
+                raise FileNotFoundError(2, "not on the phone", "/".join(parts))
+            object_id, folder, size, modified = entry[:4]
+        return object_id, folder, size, modified
+
+    def _changed(self, folder_id: str) -> None:
+        self._listings.pop(folder_id, None)
+
+    # -- phonepath.Backend --
+    def entries(self, parts):
+        with self._lock:
+            object_id, folder, *_ = self._find(parts)
+            if not folder:
+                raise NotADirectoryError(20, "not a folder", "/".join(parts))
+            try:
+                listing = self._listing(object_id)
+            except Exception as error:
+                raise _error("The phone's folder could not be read", error) from error
+            return [(e[4], e[1], e[2], e[3]) for e in listing.values()]
+
+    def info(self, parts):
+        with self._lock:
+            _, folder, size, modified = self._find(parts)
+            return folder, size, modified
+
+    def read(self, parts):
+        with self._lock:
+            object_id, folder, *_ = self._find(parts)
+        if folder:
+            raise IsADirectoryError(21, "is a folder", "/".join(parts))
+        _, _, port, _ = _modules()
+        try:
+            resources = _open(self.pnp_id).Content().Transfer()
+            optimal = ctypes.pointer(ctypes.c_ulong(0))
+            stream = ctypes.POINTER(port.IStream)()
+            stream, optimal = _ordered(resources.GetStream(object_id,
+                                                           _key(port, RESOURCE_DEFAULT),
+                                                           STGM_READ, optimal, stream))
+            size = optimal.contents.value or BLOCK
+            stream = stream.value if hasattr(stream, "value") else stream
+            data = bytearray()
+            buffer = (ctypes.c_ubyte * size)()
+            while True:
+                buffer, length = stream.RemoteRead(buffer, ctypes.c_ulong(size))
+                if not length:
+                    break
+                data += bytes(buffer[:length])
+            return bytes(data)
+        except Exception as error:
+            raise _error(f"{parts[-1]} could not be read from the phone", error) from error
+
+    def write(self, parts, source, size, stop=None, progress=None):
+        from luxtunes.core.ipod.sync import SyncCancelled
+        *folder_parts, name = parts
+        with self._lock:
+            parent, folder, *_ = self._find(tuple(folder_parts))
+            if not folder:
+                raise NotADirectoryError(20, "not a folder", "/".join(folder_parts))
+            if name.casefold() in self._listing(parent):
+                raise FileExistsError(17, "already on the phone", "/".join(parts))
+        _, _, port, types = _modules()
+        values = _values()
+        values.SetStringValue(_key(types, OBJECT_PARENT_ID), parent)
+        values.SetUnsignedLargeIntegerValue(_key(types, OBJECT_SIZE), size)
+        values.SetStringValue(_key(types, OBJECT_ORIGINAL_FILE_NAME), name)
+        values.SetStringValue(_key(types, OBJECT_NAME), name)
+        values.SetGuidValue(_key(types, OBJECT_FORMAT), _modules()[0].GUID(FORMAT_UNSPECIFIED))
+        try:
+            content = _open(self.pnp_id).Content()
+            optimal = ctypes.pointer(ctypes.c_ulong(0))
+            stream = ctypes.POINTER(port.IStream)()
+            stream, optimal = _ordered(content.CreateObjectWithPropertiesAndData(
+                values, stream, optimal, ctypes.POINTER(ctypes.c_wchar_p)()))
+            block = optimal.contents.value or BLOCK
+            stream = stream.value if hasattr(stream, "value") else stream
+        except Exception as error:
+            raise _error(f"{name} could not be started on the phone", error) from error
+        wrote = 0
+        try:
+            while True:
+                if stop is not None and stop.is_set():
+                    try:
+                        stream.Revert()
+                    except Exception:
+                        pass
+                    raise SyncCancelled()
+                piece = source.read(block)
+                if not piece:
+                    break
+                buffer = (ctypes.c_ubyte * len(piece)).from_buffer_copy(piece)
+                stream.RemoteWrite(buffer, ctypes.c_ulong(len(piece)))
+                wrote += len(piece)
+                if progress is not None:
+                    progress(wrote, size, False)
+            if progress is not None:
+                progress(wrote, size, True)              # the phone finishes the file now
+            stream.Commit(0)
+        except SyncCancelled:
+            raise
+        except Exception as error:
+            raise _error(f"{name} could not be written to the phone", error) from error
+        finally:
+            with self._lock:
+                self._changed(parent)
+
+    def make_folder(self, parts):
+        *folder_parts, name = parts
+        with self._lock:
+            parent, folder, *_ = self._find(tuple(folder_parts))
+            if not folder:
+                raise NotADirectoryError(20, "not a folder", "/".join(folder_parts))
+            if name.casefold() in self._listing(parent):
+                raise FileExistsError(17, "already on the phone", "/".join(parts))
+            _, _, _, types = _modules()
+            values = _values()
+            values.SetStringValue(_key(types, OBJECT_PARENT_ID), parent)
+            values.SetStringValue(_key(types, OBJECT_NAME), name)
+            values.SetStringValue(_key(types, OBJECT_ORIGINAL_FILE_NAME), name)
+            values.SetGuidValue(_key(types, OBJECT_CONTENT_TYPE),
+                                _modules()[0].GUID(CONTENT_TYPE_FOLDER))
+            values.SetGuidValue(_key(types, OBJECT_FORMAT),
+                                _modules()[0].GUID(FORMAT_PROPERTIES_ONLY))
+            try:
+                _call(_open(self.pnp_id).Content().CreateObjectWithPropertiesOnly,
+                      values, ctypes.POINTER(ctypes.c_wchar_p)())
+            except Exception as error:
+                raise _error(f"The folder {name} could not be made on the phone", error) \
+                    from error
+            finally:
+                self._changed(parent)
+
+    def remove(self, parts):
+        with self._lock:
+            object_id, folder, *_ = self._find(parts)
+            *folder_parts, _ = parts
+            parent = self._find(tuple(folder_parts))[0]
+            if folder and self._listing(object_id):
+                raise OSError(39, "the folder is not empty", "/".join(parts))
+            _, _, _, types = _modules()
+            # The id goes in a list of PROPVARIANTs: made by a values object, so
+            # no PROPVARIANT has to be built by hand.
+            holder = _values()
+            holder.SetStringValue(_key(types, OBJECT_ID), object_id)
+            ids = _create(types.PortableDevicePropVariantCollection,
+                          types.IPortableDevicePropVariantCollection)
+            value = holder.GetValue(_key(types, OBJECT_ID))
+            try:
+                ids.Add(value)
+            except TypeError:
+                ids.Add(ctypes.byref(value))
+            try:
+                _call(_open(self.pnp_id).Content().Delete, 0, ids, None)
+            except Exception as error:
+                raise _error(f"{parts[-1]} could not be removed from the phone", error) \
+                    from error
+            finally:
+                self._changed(parent)
+                self._listings.pop(object_id, None)
+
+    def usage(self, storage):
+        with self._lock:
+            object_id = self.storages().get(storage)
+        if object_id is None:
+            raise FileNotFoundError(2, "no such storage on the phone", storage)
+        values = _properties(self.pnp_id, object_id)
+        return _number(values, STORAGE_CAPACITY), _number(values, STORAGE_FREE_SPACE)
+
+
+def _call(method, *args):
+    """Call a WPD method with its last (output) argument given, or, if comtypes
+    hands that output back itself instead, without it."""
+    try:
+        return method(*args)
+    except TypeError:
+        return method(*args[:-1])
+
+
+def _ordered(result):
+    """CreateObjectWithPropertiesAndData's results (the stream, then the best
+    block size), whichever order comtypes gives them in."""
+    first, second = result[0], result[1]
+    if hasattr(first, "contents") and isinstance(first.contents, ctypes.c_ulong):
+        return second, first
+    return first, second
+
+
+_backends: dict[str, WpdBackend] = {}
+
+
+def backend(pnp_id: str) -> WpdBackend:
+    key = device_key(pnp_id)
+    if key not in _backends:
+        _backends[key] = WpdBackend(pnp_id)
+        phonepath.register(key, _backends[key])
+    return _backends[key]
+
+
+def find_phones():
+    """Every phone plugged in, unlocked or not, as device.Phone objects whose
+    storages are PhonePaths."""
+    from luxtunes.core.android.device import Phone
+    phones = []
+    for pnp_id in device_ids():
+        if not is_phone(pnp_id):
+            continue
+        try:
+            values = _properties(pnp_id, ROOT)
+        except Exception as error:
+            log.info("could not read %s: %s", pnp_id, error)
+            continue
+        maker = _string(values, DEVICE_MANUFACTURER)
+        model = _string(values, DEVICE_MODEL) or _string(values, DEVICE_FRIENDLY_NAME)
+        serial = _string(values, DEVICE_SERIAL_NUMBER) or device_key(pnp_id)
+        phone_backend = backend(pnp_id)
+        root = phonepath.PREFIX + device_key(pnp_id)
+        try:
+            storages = phone_backend.storages()
+        except Exception as error:
+            log.info("could not read the storages of %s: %s", pnp_id, error)
+            storages = {}
+        phones.append(Phone(root, maker, model, serial,
+                            {name: f"{root}/{name}" for name in storages}))
+    return phones
+
+
+def phone_ids() -> set[str]:
+    """The phones plugged in (cheap after the first time: the device list only)."""
+    return {device_key(pnp_id) for pnp_id in device_ids() if is_phone(pnp_id)}
+
+
+def eject(phone) -> None:
+    key = phone.folder.rsplit("/", 1)[-1]
+    found = _backends.pop(key, None)
+    if found is not None:
+        close(found.pnp_id)
+        phonepath.unregister(key)

@@ -67,6 +67,27 @@ def listen_for_others(name: str, window):
     return server
 
 
+def _log_to_file(db_path: str | None) -> None:
+    """The same status lines in "LuxTunes log.txt" in the Sync logs folder
+    (Help → Show Sync Logs), as well: on Windows there is no terminal to see
+    them in. Kept small: two files of 1 MB at most."""
+    import logging.handlers
+    if db_path == ":memory:":
+        return
+    from luxtunes.core import sync_log
+    folder = sync_log.folder_for(str(db_path or db.default_db_path()))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(folder / "LuxTunes log.txt",
+                                                       maxBytes=1_000_000, backupCount=1,
+                                                       encoding="utf-8")
+    except OSError:
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setLevel(logging.INFO)
+    logging.getLogger().addHandler(handler)
+
+
 def _record_crashes(db_path: str | None) -> None:
     """If LuxTunes crashes, or freezes and gets `kill -USR1 <its process id>`,
     write where each part of it was to crash.log beside the library, to help
@@ -119,6 +140,7 @@ def run(db_path: str | None = None) -> int:
     # reporting problems. Only a few events are logged, so it stays quiet.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s",
                         datefmt="%H:%M:%S")
+    _log_to_file(db_path)
     _record_crashes(db_path)
     # Qt's note that the desktop portal already knows the app: harmless, and every launch.
     rules = os.environ.get("QT_LOGGING_RULES", "")

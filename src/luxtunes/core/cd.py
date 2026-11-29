@@ -681,9 +681,24 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
         heard = 0                    # bytes of non-silent audio held so far
 
         def start_encoder(order):
-            return subprocess.Popen(
-                encoders.ffmpeg_command(ffmpeg, raw_input_args(order), target, settings),
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=enc_err)
+            command = encoders.ffmpeg_command(ffmpeg, raw_input_args(order), target, settings)
+            log.info("encoding track %d: %s", track.number, subprocess.list2cmdline(command))
+            return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=enc_err)
+
+        def feed(data):
+            """Hand audio to FFmpeg. If FFmpeg has stopped (a "broken pipe"), say
+            why it stopped, from what it wrote, instead of the pipe's error."""
+            try:
+                enc.stdin.write(data)
+            except OSError as error:
+                try:
+                    enc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+                why = _error_text(enc_err) or f"FFmpeg stopped ({error.strerror or error})"
+                log.error("FFmpeg stopped while encoding track %d: %s", track.number, why)
+                raise CdError(f"Couldn't encode track {track.number}: {why}") from error
 
         done, started, last_report = 0, time.monotonic(), 0.0
         try:
@@ -700,10 +715,10 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
                         heard += len(chunk)
                     if heard >= CHECK_BYTES or len(held) >= MAX_CHECK_BYTES:
                         enc = start_encoder(guess_byte_order(bytes(held)) or "little")
-                        enc.stdin.write(held)
+                        feed(held)
                         held = bytearray()
                 else:
-                    enc.stdin.write(chunk)
+                    feed(chunk)
                 now = time.monotonic()
                 if progress is not None and now - last_report > 0.2:
                     last_report = now
@@ -713,8 +728,11 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
                                       rate / BYTES_PER_SECOND))
             if enc is None:          # a short track: decide with what there is
                 enc = start_encoder(guess_byte_order(bytes(held)) or "little")
-                enc.stdin.write(held)
-            enc.stdin.close()
+                feed(held)
+            try:
+                enc.stdin.close()
+            except OSError:
+                pass
             enc.wait()
             rip.wait()
         except BaseException:

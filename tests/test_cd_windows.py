@@ -105,3 +105,22 @@ def test_a_track_is_ripped_and_encoded_on_windows(tmp_path, monkeypatch, drive):
     music = samples[4410:44100 * 2]
     crossings = sum(1 for a, b in zip(music, music[1:]) if (a < 0) != (b < 0))
     assert 800 < crossings / (len(music) / 44100) < 960
+
+
+def test_ffmpeg_stopping_says_why_not_broken_pipe(tmp_path, monkeypatch, drive):
+    """An FFmpeg that stops at once (as one without the raw audio reader did)
+    gives its own message, not "[Errno 32] Broken pipe"."""
+    import sys
+    from luxtunes.core import paths
+    fake = tmp_path / "fake_ffmpeg.py"
+    fake.write_text("import sys\nsys.stderr.write(\"Unknown input format: 's16le'\\n\")\n"
+                    "sys.exit(1)\n")
+    launcher = tmp_path / "ffmpeg"
+    launcher.write_text(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\"\n")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(paths, "find_program", lambda name: str(launcher))
+    monkeypatch.setattr(cd, "WINDOWS", True)
+    track = cd.CdTrack(1, 75 * 60, "Long")
+    with pytest.raises(cd.CdError, match="Unknown input format: 's16le'"):
+        cd.rip_and_encode("D:", track, encoders.ImportSettings(), str(tmp_path / "x.mp3"),
+                          start=150)

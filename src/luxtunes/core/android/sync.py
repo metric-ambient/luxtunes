@@ -23,6 +23,9 @@ media not in this selection" on, media no longer chosen is taken off. The
 same sync settings as an iPod's choose what goes (all music or selected
 playlists/artists/albums/genres, movies, TV shows, podcasts, audiobooks),
 and "Convert higher bit rate songs" works the same.
+On Windows the phone is not a folder on the computer: its paths are
+PhonePaths (phonepath.py), read and written through Windows Portable Devices
+(wpd.py), and the same code below runs on them.
 No Qt in here.
 """
 
@@ -45,6 +48,8 @@ from luxtunes import __version__
 from luxtunes.core import artwork as artwork_reader
 from luxtunes.core import library, organize
 from luxtunes.core.android import changes as phone_changes
+from luxtunes.core.android import phonepath
+from luxtunes.core.android.phonepath import PhonePath
 from luxtunes.core.android.changes import CHANGES
 from luxtunes.core.android.device import Phone, storage_kind
 from luxtunes.core.db import get_setting, set_setting
@@ -109,6 +114,11 @@ def contained(root: Path, relative) -> Path:
     phone goes through here: nothing outside that folder is ever touched."""
     if Path(root).name != FOLDER:
         raise OutsideFolder(f"{root} isn't a LuxTunes folder")
+    if isinstance(root, PhonePath):           # (no links on a phone reached this way)
+        inside = os.path.normpath(str(relative).replace("\\", "/")).replace("\\", "/")
+        if inside in (".", "") or inside.startswith(("/", "../")) or inside == "..":
+            raise OutsideFolder(f"{relative}: not inside the LuxTunes folder, left alone")
+        return root / inside
     base = os.path.realpath(root)
     target = os.path.realpath(os.path.join(root, relative))
     if target == base or os.path.commonpath([base, target]) != base:
@@ -133,8 +143,7 @@ def _write(root: Path, relative, data: bytes) -> None:
     path = contained(root, relative)
     path.parent.mkdir(parents=True, exist_ok=True)
     _delete(root, relative)
-    with open(path, "wb") as out:
-        out.write(data)
+    path.write_bytes(data)
 
 
 CHUNK = 4 * 1024 * 1024
@@ -152,7 +161,9 @@ def _copy(source: str, root: Path, relative, stop=None, copier: Copier | None = 
     target.parent.mkdir(parents=True, exist_ok=True)
     _delete(root, relative)
     try:
-        if copier is not None:
+        if isinstance(target, PhonePath):
+            target.copy_from(source, stop, progress)
+        elif copier is not None:
             try:
                 copier.copy(source, str(target), os.path.getsize(source), stop, progress)
             except CopyStopped:
@@ -205,7 +216,7 @@ def phone_answers(root: Path, seconds: float = 15) -> bool:
     """The phone still lists the LuxTunes folder (an Input/output error can be
     about one file, or mean the whole connection is gone)."""
     ok = []
-    _within(lambda: (os.listdir(root), ok.append(True)), seconds)
+    _within(lambda: (phonepath.listdir(root), ok.append(True)), seconds)
     return bool(ok)
 
 
@@ -242,10 +253,8 @@ def _remove_empty_folders(root: Path, relative: str, stop: str = MEDIA) -> None:
 def existing_files(root: Path) -> set[str]:
     """Paths (relative to the LuxTunes folder) of the files in its media folder."""
     found = set()
-    media = root / MEDIA
-    for folder, _, files in os.walk(media):
-        for name in files:
-            found.add(str((Path(folder) / name).relative_to(root)))
+    for path in phonepath.walk_files(root / MEDIA):
+        found.add(path.relative_to(root).as_posix())
     return found
 
 
@@ -324,9 +333,11 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
             if known is None:
                 known = add_files._known_locations(conn)
             try:
-                track_id = add_files.add_file(
-                    conn, str(source), True, media_root, known, details={"media_kind": "music"},
-                    persistent_id=added.id, fallback=added.details, date_added=added.date_added)
+                with _on_computer(source) as local:
+                    track_id = add_files.add_file(
+                        conn, local, True, media_root, known, details={"media_kind": "music"},
+                        persistent_id=added.id, fallback=added.details,
+                        date_added=added.date_added)
             except add_files.AlreadyAdded:
                 report.problems.append(f"“{label}” added on the phone is already in your "
                                        "library, so it wasn't added again.")
@@ -421,6 +432,27 @@ def _apply_phone_edits(conn, merged, report) -> None:
         if fields and library.update_track_fields(conn, row[0], fields):
             report.edited.append(row[0])
     log.info("song details edited on the phone: %d songs updated", len(report.edited))
+
+
+class _on_computer:
+    """A file on the phone as a path on the computer, for reading: the path
+    itself when the phone is a folder, else a copy in a temporary folder
+    (removed afterwards)."""
+
+    def __init__(self, source):
+        self.source, self.folder = source, None
+
+    def __enter__(self) -> str:
+        if not isinstance(self.source, PhonePath):
+            return str(self.source)
+        self.folder = tempfile.TemporaryDirectory(prefix="luxtunes-from-phone-")
+        local = os.path.join(self.folder.name, self.source.name)
+        phonepath.copy_out(self.source, local)
+        return local
+
+    def __exit__(self, *exc):
+        if self.folder is not None:
+            self.folder.cleanup()
 
 
 def _same_size(location: str | None, source: Path) -> bool:
@@ -527,13 +559,13 @@ class PhoneNames:
     way it already is on the phone (listings are read once and remembered)."""
 
     def __init__(self, root: Path):
-        self.root = Path(root)
+        self.root = root if isinstance(root, PhonePath) else Path(root)
         self._folders: dict[str, dict[str, str]] = {}
 
     def _names(self, parent: str) -> dict[str, str]:
         if parent not in self._folders:
             try:
-                names = os.listdir(self.root / parent) if parent else os.listdir(self.root)
+                names = phonepath.listdir(self.root / parent if parent else self.root)
             except OSError:
                 names = []
             self._folders[parent] = {n.casefold(): n for n in names}
@@ -755,7 +787,7 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
     if storage is None:
         raise OSError("Can't see the phone's storage. Unlock the phone and choose "
                       "“File transfer” in its USB notification.")
-    root = Path(storage) / FOLDER
+    root = phonepath.phone_root(storage) / FOLDER
     # An SD card that's worn out or counterfeit fails partway through big files
     # (Input/output errors, or the phone stops taking data): said as such.
     on_card = device_storage_kind(phone, storage) == "removable"
@@ -979,7 +1011,7 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
                     except OSError:
                         pass
             st = os.stat(source)
-            files[pid] = {"path": relative, "size": os.path.getsize(root / relative)
+            files[pid] = {"path": relative, "size": (root / relative).stat().st_size
                           if kbps is not None else st.st_size,
                           "source_size": st.st_size, "source_mtime": st.st_mtime_ns,
                           "name": track.get("name"), "artist": track.get("artist"),
@@ -1168,14 +1200,14 @@ def media_bytes(storage: str | None) -> int:
     """How much LuxTunes has put on this storage (from its own record there)."""
     if not storage:
         return 0
-    files = read_manifest(Path(storage) / FOLDER)["files"]
+    files = read_manifest(phonepath.phone_root(storage) / FOLDER)["files"]
     return sum(int(f.get("size") or 0) for f in files.values())
 
 
 def ipod_plan_space(storage: str, on_phone: int) -> int | None:
     """Room for songs: free space plus what LuxTunes already put there."""
     try:
-        return shutil.disk_usage(storage).free + on_phone
+        return phonepath.disk_usage(storage)[1] + on_phone
     except OSError:
         return None
 

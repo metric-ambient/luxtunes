@@ -1,0 +1,54 @@
+"""Every Android sync test again, with the phone reached the way Windows
+reaches it: through PhonePath and a Backend (core/android/phonepath.py),
+not as a folder. The backend here keeps the files in the same test folder,
+so the tests' own checks of the files still work."""
+
+import pytest
+
+import test_android
+from luxtunes.core.android import device, phonepath, sync
+
+# Not about this: finding phones on Linux, links leading out of the folder (a
+# phone reached through a Backend has no links), and the copying helper of
+# copier.py, which only the Linux phone folder uses.
+SKIP = {"test_finds_phones_the_desktop_shows", "test_notices_a_file_transfer_device",
+        "test_nothing_outside_the_luxtunes_folder_is_ever_deleted",
+        "test_a_stalled_phone_stops_the_sync_cleanly",
+        "test_a_library_database_that_cant_be_copied_is_a_problem_not_a_crash",
+        "test_a_dropped_connection_stops_the_sync_at_once"}
+globals().update({name: test for name, test in vars(test_android).items()
+                  if name.startswith("test_") and name not in SKIP})
+
+DEVICE = "testphone"
+
+
+def through_backend(tmp_path):
+    folder = tmp_path / "phone"
+    (folder / "Internal shared storage").mkdir(parents=True, exist_ok=True)
+    phonepath.register(DEVICE, phonepath.FolderBackend(str(folder)))
+    storage = f"{phonepath.PREFIX}{DEVICE}/Internal shared storage"
+    return device.Phone(phonepath.PREFIX + DEVICE, "Google", "Pixel 7", "SERIAL1",
+                        {"Internal shared storage": storage})
+
+
+@pytest.fixture(autouse=True)
+def phone_through_backend(monkeypatch):
+    monkeypatch.setattr(test_android, "fake_phone", through_backend)
+    yield
+    phonepath.unregister(DEVICE)
+
+
+def test_the_phone_is_really_reached_through_the_backend(tmp_path):
+    phone = through_backend(tmp_path)
+    root = phonepath.phone_root(phone.storage()) / sync.FOLDER
+    assert isinstance(root, phonepath.PhonePath)
+    conn = test_android.small_library(tmp_path)
+    report = test_android.run(conn, phone)
+    assert report.added == 3 and not report.problems, report.problems
+    media = root / sync.MEDIA / "Music"
+    assert sorted(p.name for p in phonepath.walk_files(media)) == [
+        "Caramel.mp3", "Rovers.mp3", "Westland.mp3"]
+    assert (root / sync.DATABASE).is_file() and not (root / "nothing").exists()
+    with pytest.raises(sync.OutsideFolder):
+        sync.contained(root, "../outside.txt")
+    assert sync.ipod_plan_space(phone.storage(), 0) > 0

@@ -4622,13 +4622,18 @@ class MainWindow(QMainWindow):
                 new.checked = old.checked
             self._discs[key] = disc = found
             if not found.looked_up:
-                problem = "This CD wasn't found in the MusicBrainz database."
+                problem = ("MusicBrainz does not know this CD, so the tracks keep their "
+                           "numbers. You can type the names in the list.")
         if problem:
+            log.info("CD track names for %s: %s", disc.toc.disc_id(), problem)
             self.statusBar().showMessage(f"Track names: {problem}", 8000)
         self.reload_library()                         # the sidebar shows the album's name
         if self._current_source == ("device", key):
             self._show_cd(key)
         self._run_cd_pending(key)
+        if problem and self.cd_page.disc is not None and self.cd_page.disc.key == key \
+                and self._import_key != key:
+            self.cd_page.set_status(f"Track names: {problem}")      # (stays until the next step)
 
     def _run_cd_pending(self, key: str):
         """What "When you insert a CD" says to do, once (after the names lookup)."""

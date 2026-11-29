@@ -14,6 +14,7 @@ dependencies = [
     "PySide6>=6.6",
     "mutagen>=1.47",
     "numpy>=1.26",
+    "comtypes>=1.4; sys_platform == 'win32'",     # Android phones on Windows (core/android/wpd.py)
 ]
 
 [project.optional-dependencies]
