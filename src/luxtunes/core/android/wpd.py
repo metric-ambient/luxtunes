@@ -589,11 +589,14 @@ class WpdBackend(phonepath.Backend):
             try:
                 _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None)
             except Exception as error:
+                self._changed(parent)             # (read again: it may or may not be gone)
                 raise _error(f"{parts[-1]} could not be removed from the phone", error) \
                     from error
-            finally:
-                self._changed(parent)
-                self._listings.pop(object_id, None)
+            # Gone: taken out of the remembered listing, which is not read again.
+            # (Read again straight away, the phone can still list what was just
+            # removed, and asking about it then took over four minutes.)
+            self._listing(parent).pop(parts[-1].casefold(), None)
+            self._listings.pop(object_id, None)
 
     def usage(self, storage):
         with self._lock:
@@ -648,7 +651,7 @@ def find_phones():
     storages are PhonePaths."""
     from luxtunes.core.android.device import Phone
     phones = []
-    for pnp_id in device_ids():
+    for pnp_id in _not_ejected(device_ids()):
         if not is_phone(pnp_id):
             continue
         try:
@@ -677,12 +680,25 @@ def find_phones():
 
 def phone_ids() -> set[str]:
     """The phones plugged in (cheap after the first time: the device list only)."""
-    return {device_key(pnp_id) for pnp_id in device_ids() if is_phone(pnp_id)}
+    return {device_key(pnp_id) for pnp_id in _not_ejected(device_ids()) if is_phone(pnp_id)}
+
+
+_ejected: set[str] = set()       # phones ejected here, left alone until they are unplugged
+
+
+def _not_ejected(found: list[str]) -> list[str]:
+    """Windows has no "eject" for a phone: it stays listed until it is
+    unplugged. So a phone ejected in LuxTunes is let go of and left out of
+    LuxTunes until Windows stops listing it; plugged in again, it is back."""
+    _ejected.intersection_update(found)
+    return [pnp_id for pnp_id in found if pnp_id not in _ejected]
 
 
 def eject(phone) -> None:
     key = phone.folder.rsplit("/", 1)[-1]
     found = _backends.pop(key, None)
     if found is not None:
-        close(found.pnp_id)
+        with found._lock:                     # (not in the middle of something)
+            close(found.pnp_id)
+        _ejected.add(found.pnp_id)
         phonepath.unregister(key)

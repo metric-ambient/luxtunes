@@ -100,3 +100,10 @@ def test_a_busy_phone_is_asked_again(monkeypatch):
         raise AssertionError("other errors are not retried")
     except ValueError:
         pass
+
+
+def test_an_ejected_phone_stays_out_until_it_is_unplugged(monkeypatch):
+    monkeypatch.setattr(wpd, "_ejected", {"phone"})
+    assert wpd._not_ejected(["phone", "drive"]) == ["drive"]      # still plugged in: left out
+    assert wpd._not_ejected(["drive"]) == ["drive"]               # unplugged: forgotten
+    assert wpd._not_ejected(["phone", "drive"]) == ["phone", "drive"]   # plugged in again
