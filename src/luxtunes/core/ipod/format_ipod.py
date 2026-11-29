@@ -11,8 +11,8 @@ mode. Nothing needs an administrator's password: it's only files.
 
 The empty song list is written by LuxTunes' own engine (itdb/), so it's
 signed the way this iPod checks it, and the nano 5th generation keeps its
-HashInfo, so it can still be synced afterwards. The shuffles aren't covered
-yet (their iTunesSD isn't written by that engine).
+HashInfo, so it can still be synced afterwards. A shuffle gets an empty
+iTunesSD (what it plays from) as well.
 
 No Qt in here.
 """
@@ -52,8 +52,6 @@ def can_format(ipod) -> str | None:
     """Why this iPod can't be formatted by LuxTunes, or None if it can."""
     if ipod.unsupported:
         return ipod.unsupported
-    if ipod.identity.family_key.startswith("shuffle"):
-        return "Format iPod isn't available for the iPod shuffle yet."
     return None
 
 

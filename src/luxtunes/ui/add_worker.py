@@ -60,19 +60,17 @@ class IPodCheckWorker(QThread):
     """Reads an iPod's song list and finds the songs that aren't in the library."""
     found = Signal(str, object, int)        # device key, [IPodSong], protected songs left out
 
-    def __init__(self, db_path: str, ipod, model_hint: str | None = None, parent=None):
+    def __init__(self, db_path: str, ipod, parent=None):
         super().__init__(parent)
         self.db_path = db_path
         self.ipod = ipod
-        self.model_hint = model_hint
 
     def run(self):
-        from luxtunes.core.ipod import import_songs, sync
+        from luxtunes.core.ipod import import_songs
         conn = None
         songs, protected = [], 0
         try:
-            extended = sync.database_options(self.ipod)["sysinfo_extended"]   # nano 6G/7G
-            everything = import_songs.read_ipod(self.ipod.mountpoint, self.model_hint, extended)
+            everything = import_songs.read_ipod(self.ipod.mountpoint)
             conn = db.connect(self.db_path)
             songs = import_songs.new_songs(conn, everything)
             protected = import_songs.protected_count(everything)

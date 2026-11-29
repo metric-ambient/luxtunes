@@ -387,7 +387,7 @@ def test_a_new_device_syncs_only_music():
 
 # ---- Models and what they can do -------------------------------------------------------
 
-def test_models_are_told_apart_by_usb_product_without_libgpod():
+def test_models_are_told_apart_by_usb_product():
     from luxtunes.core.ipod import models
     nano1 = models.identify("", "120a")
     assert nano1.name == "iPod nano (1st generation)"
@@ -396,9 +396,7 @@ def test_models_are_told_apart_by_usb_product_without_libgpod():
     assert not models.identify("", "1266").family.unsupported                   # nano 6G: with hashAB
     assert models.identify("", "1266").family.signature == models.HASH_AB
     assert not models.identify("", "1267").family.unsupported                   # nano 7G: with hashAB
-    assert models.stand_in_model_number(family_key="nano_7") == \
-        models.stand_in_model_number(family_key="nano_6")                        # both a nano 5G
-    # libgpod writes a nano 6G as a 5G, so its SysInfo may name one: USB says otherwise.
+    # Older LuxTunes wrote a nano 6G as a 5G, so its SysInfo may name one: USB says otherwise.
     assert models.identify_device("xC525", "1266").family_key == "nano_6"
     assert models.identify_device("", "120a").family_key == "nano_1"
     assert models.identify("", "1300").family.name == "iPod shuffle (1st generation)"
@@ -408,25 +406,16 @@ def test_models_are_told_apart_by_usb_product_without_libgpod():
     # Built in for the classics, so they're named even without libgpod.
     classic = models.identify("xC297", "")
     assert classic.name == "iPod classic (7th generation)" and classic.capacity_label == "160 GB"
-    assert models.stand_in_model_number("1300") is None          # a shuffle: no artwork, no signature
 
 
-def test_libgpod_knows_every_model_number():
-    from luxtunes.core.ipod import gpod, models
-    if not gpod.available():
-        pytest.skip("libgpod isn't installed")
-    models.model_table.cache_clear()
+def test_every_model_number_is_known():
+    from luxtunes.core.ipod import models
     nano = models.identify("MA004", "")
     assert nano.name == "iPod nano (1st generation)" and nano.capacity_label == "2 GB"
-    assert nano.color == "white"
     assert models.identify("M9282", "").name == "iPod (4th generation)"
     assert models.identify("MA079", "").family.photos                           # iPod photo
-    # A nano 3G whose SysInfo doesn't say its model still gets signed.
-    stand_in = models.stand_in_model_number("1262")
-    assert stand_in and models.identify(stand_in, "").family_key == "nano_3"
-    # An iPod 5G/5.5G with an empty SysInfo: libgpod reads its artwork only with a model.
-    stand_in = models.stand_in_model_number("1209", "video")
-    assert stand_in and models.identify(stand_in, "").family_key == "video_1"
+    assert models.identify("xM9724", "").capacity_label == "512 MB"              # a shuffle
+    assert all(key in models.FAMILIES for key, _ in models.MODEL_NUMBERS.values())
 
 
 def test_an_ipod_without_video_gets_no_movies(tmp_path):
@@ -464,23 +453,6 @@ def test_an_ipod_that_doesnt_say_its_model_gets_its_size_from_its_disk():
     assert models.Identity("shuffle_1", models.FAMILIES["shuffle_1"], 0.5).capacity_label == "512 MB"
 
 
-def test_libgpod_is_told_the_model_only_while_reading(tmp_path):
-    from luxtunes.core.ipod import gpod
-    sysinfo = tmp_path / "iPod_Control" / "Device" / "SysInfo"
-    sysinfo.parent.mkdir(parents=True)
-    sysinfo.write_bytes(b"FirewireGuid: 0x000A27001234ABCD\n")
-    with gpod._model_known(str(tmp_path), "xB147"):
-        assert b"ModelNumStr: xB147" in sysinfo.read_bytes()
-    assert sysinfo.read_bytes() == b"FirewireGuid: 0x000A27001234ABCD\n"     # as it was
-    sysinfo.write_bytes(b"ModelNumStr: xC297\n")                          # it says: left alone
-    with gpod._model_known(str(tmp_path), "xB147"):
-        assert sysinfo.read_bytes() == b"ModelNumStr: xC297\n"
-    sysinfo.unlink()                                                     # no SysInfo at all
-    with gpod._model_known(str(tmp_path), "xB147"):
-        assert sysinfo.exists()
-    assert not sysinfo.exists()
-
-
 def test_songs_missing_artwork_on_the_ipod_get_it_back(tmp_path, monkeypatch):
     from luxtunes.core.ipod import sync as ipod_sync
     for name in ("a.mp3", "b.mp3", "c.mp3"):
@@ -511,7 +483,8 @@ def test_songs_missing_artwork_on_the_ipod_get_it_back(tmp_path, monkeypatch):
 def test_photo_space_is_estimated_before_a_sync(tmp_path):
     from luxtunes.core.ipod import photos
     assert photos.thumbnail_bytes("nano_7") == 480 * 864 * 2 + 80 * 80 * 2     # its own sizes
-    assert photos.thumbnail_bytes("classic") == 720 * 480 * 3 // 2 + 320 * 240 * 2 + 64 * 64 * 2
+    # (The 720 × 480 I420 picture takes 2 bytes a pixel, as libgpod writes it.)
+    assert photos.thumbnail_bytes("classic") == 720 * 480 * 2 + 320 * 240 * 2 + 64 * 64 * 2
     assert photos.thumbnail_bytes("touch") == 0                                 # unknown
     (tmp_path / "a.jpg").write_bytes(b"x" * 1000)
     (tmp_path / "b.png").write_bytes(b"x" * 500)

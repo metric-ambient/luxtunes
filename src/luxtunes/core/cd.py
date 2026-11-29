@@ -1,15 +1,17 @@
 """Audio CDs: finding them, reading their track list, looking up the names,
 and ripping tracks into the library (Import CD).
 
-- The drive is asked directly (Linux CD-ROM ioctls on /dev/sr0...) whether a
-  disc is in and for its table of contents (TOC); nothing to install.
+- The drive is asked directly (Linux CD-ROM ioctls on /dev/sr0...; on
+  Windows, Windows' own CD driver: cd_windows.py) whether a disc is in and
+  for its table of contents (TOC); nothing to install.
 - Names come from MusicBrainz (the free, open music database) using the
   disc's MusicBrainz Disc ID, computed from the TOC; the cover from the
   Cover Art Archive. Both need the internet; without it the tracks are
   "Track 01", "Track 02"...
 - Ripping uses cdparanoia (`sudo apt install cdparanoia`), whose audio is
   piped straight into FFmpeg to encode (see encoders.py), so each track is
-  read and encoded in one pass. The file is written into the LuxTunes Media
+  read and encoded in one pass. On Windows the audio is read by cd_windows.py
+  instead, through the same pipe into FFmpeg. The file is written into the LuxTunes Media
   folder where "Keep organized" would put it, tagged, and added to the
   library.
 
@@ -31,8 +33,9 @@ import sys
 
 try:
     import fcntl
-except ImportError:              # Windows: CDs aren't read there yet
+except ImportError:              # Windows: cd_windows.py reads CDs there
     fcntl = None
+WINDOWS = sys.platform == "win32"
 import struct
 import subprocess
 import sys
@@ -120,6 +123,11 @@ def cdparanoia_path() -> str | None:
     return shutil.which("cdparanoia")
 
 
+def ripper_ready() -> bool:
+    """Can CDs be read here? Windows reads them itself; Linux needs cdparanoia."""
+    return WINDOWS or bool(cdparanoia_path())
+
+
 # ---- The disc ------------------------------------------------------------------------
 
 @dataclass
@@ -198,7 +206,10 @@ class Disc:
 
 
 def drives() -> list[str]:
-    """CD/DVD drives on this computer (/dev/sr0, /dev/sr1, ...). None on Windows yet."""
+    """CD/DVD drives on this computer (/dev/sr0, /dev/sr1, ...; "D:" on Windows)."""
+    if WINDOWS:
+        from luxtunes.core import cd_windows
+        return cd_windows.drives()
     if fcntl is None or not sys.platform.startswith("linux"):
         return []
     return sorted(glob.glob("/dev/sr[0-9]*"))
@@ -210,6 +221,9 @@ def _open(device: str) -> int:
 
 def audio_disc_present(device: str) -> bool:
     """A disc with audio tracks is in the drive (closed and ready)."""
+    if WINDOWS:
+        from luxtunes.core import cd_windows
+        return cd_windows.audio_disc_present(device)
     try:
         fd = _open(device)
     except OSError:
@@ -227,6 +241,13 @@ def audio_disc_present(device: str) -> bool:
 def read_toc(device: str) -> Toc:
     """The disc's table of contents. Data tracks are left out (a CD-Extra's
     data session at the end moves the audio's end back, as MusicBrainz expects)."""
+    if WINDOWS:
+        from luxtunes.core import cd_windows
+        try:
+            with cd_windows.Drive(device) as drive:
+                return toc_from_entries(drive.toc_entries())
+        except OSError as error:
+            raise CdError(f"Can't read the CD's track list: {error.strerror}") from error
     try:
         fd = _open(device)
     except OSError as error:
@@ -269,6 +290,9 @@ def blank_disc(device: str, toc: Toc) -> Disc:
 
 def drive_status(device: str) -> int | None:
     """The drive's state (CDS_DISC_OK = closed with a disc in it), or None."""
+    if WINDOWS:
+        from luxtunes.core import cd_windows
+        return CDS_DISC_OK if cd_windows.disc_in(device) else 1      # (1: CDS_NO_DISC)
     try:
         fd = _open(device)
     except OSError:
@@ -310,6 +334,17 @@ def eject(device: str) -> str | None:
     "mounted" by the file manager), it has to let go of it, or it reads the
     drive again straight away, which closes the tray and brings the CD back."""
     problems = []
+    if WINDOWS:
+        from luxtunes.core import cd_windows
+        try:
+            cd_windows.eject(device)
+            if not _still_in(device):
+                return None
+            problems.append("the drive closed again")
+        except OSError as error:
+            problems.append(error.strerror or str(error))
+        return ("Another program may be using the CD. Close it, or press the button on "
+                "the drive. (" + "; ".join(problems) + ")")
     if shutil.which("gio"):
         uri = f"cdda://{os.path.basename(device)}/"
         try:
@@ -615,18 +650,32 @@ def _error_text(stream) -> str:
 
 
 def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSettings, target: str,
-                   progress=None, stop: threading.Event | None = None) -> None:
-    """Read one track and encode it into `target` as it's read."""
+                   progress=None, stop: threading.Event | None = None,
+                   start: int | None = None) -> None:
+    """Read one track and encode it into `target` as it's read. `start` is the
+    track's first sector (as read_toc counts, lead-in included): Windows
+    reads by sector, cdparanoia by track number."""
     from luxtunes.core.paths import find_program
     ffmpeg = find_program("ffmpeg")
     if not ffmpeg:
         raise CdError("Importing needs FFmpeg: sudo apt install ffmpeg")
-    if not cdparanoia_path():
+    if not ripper_ready():
         raise CdError("Importing CDs needs cdparanoia: sudo apt install cdparanoia")
     total = track.sectors * SECTOR_BYTES
     with tempfile.TemporaryFile() as rip_err, tempfile.TemporaryFile() as enc_err:
-        rip = subprocess.Popen(rip_command(device, track.number, settings.error_correction),
-                               stdout=subprocess.PIPE, stderr=rip_err)
+        if WINDOWS:
+            from luxtunes.core import cd_windows
+            if start is None:
+                raise CdError(f"Couldn't find where track {track.number} starts.")
+            try:
+                rip = cd_windows.Rip(device, start - LEAD_IN, track.sectors,
+                                     settings.error_correction)
+            except OSError as error:
+                raise CdError(f"Couldn't read track {track.number}: "
+                              f"{error.strerror or error}") from error
+        else:
+            rip = subprocess.Popen(rip_command(device, track.number, settings.error_correction),
+                                   stdout=subprocess.PIPE, stderr=rip_err)
         enc = None
         held = bytearray()           # the start of the track, until its byte order is known
         heard = 0                    # bytes of non-silent audio held so far
@@ -681,7 +730,8 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
                 except OSError:
                     pass
         if rip.returncode != 0 or done < total * 0.98:
-            message = _error_text(rip_err) or "the drive stopped reading"
+            message = (getattr(rip, "error", "") or _error_text(rip_err)
+                       or "the drive stopped reading")
             raise CdError(f"Couldn't read track {track.number}: {message}")
         if enc.returncode != 0:
             raise CdError(f"Couldn't encode track {track.number}: {_error_text(enc_err) or 'FFmpeg failed'}")
@@ -702,7 +752,8 @@ def import_track(conn: sqlite3.Connection, disc: Disc, track: CdTrack,
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f".{target.stem}.importing{extension}")
     try:
-        rip_and_encode(disc.device, track, settings, str(partial), progress, stop)
+        start = disc.toc.offsets[track.number - disc.toc.first]
+        rip_and_encode(disc.device, track, settings, str(partial), progress, stop, start)
         os.replace(partial, target)
     except BaseException:
         try:

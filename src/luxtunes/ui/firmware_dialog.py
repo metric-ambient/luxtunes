@@ -1,69 +1,128 @@
-"""Restore from Firmware…: which of Apple's firmware files this iPod takes,
-where to get it, and a check that the file you downloaded is the genuine one
-(core/ipod/firmware.py). LuxTunes itself never downloads it: Open Page hands
-the address to your web browser, and Copy Link puts it on the clipboard.
+"""Restore from Firmware…: the newest of Apple's firmware for this iPod, named by
+iPod and version ("iPod (5th generation) 1.3"), where to get it (one file per
+version of the hardware, the same firmware under another hardware ID left out:
+firmware.TWINS), a check that the file you downloaded is the genuine one
+(core/ipod/firmware.py), and writing it to the iPod (core/ipod/restore.py).
 
-Writing the firmware onto the iPod comes later, one iPod family at a time;
-until then the dialog says so after the check.
+Each file has a link to its copy on the Internet Archive. LuxTunes itself never
+downloads it: Download hands the link to your web browser, and Copy Link puts
+it on the clipboard.
+
+LuxTunes writes firmware only to the iPods in restore.RESTORABLE; for the
+others the dialog still checks the file and says how those iPods are restored.
+The text here avoids contractions: these are directions to follow exactly.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QUrl
+import logging
+import tempfile
+
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
 )
 
-from luxtunes.core.ipod import firmware
+from luxtunes.core.ipod import firmware, restore
+
+
+class RestoreWorker(QThread):
+    """Takes the image out of the .ipsw and has it written to the iPod (the
+    administrator's permission is asked for meanwhile)."""
+    succeeded = Signal()
+    failed = Signal(str)
+
+    def __init__(self, ipod, ipsw: str, found, parent=None):
+        super().__init__(parent)
+        self.ipod, self.ipsw, self.found = ipod, ipsw, found
+
+    def run(self):
+        try:
+            with tempfile.TemporaryDirectory(prefix="luxtunes-firmware-") as folder:
+                image = restore.extract_image(self.ipsw, self.found, folder)
+                restore.write_firmware(self.ipod.mountpoint, image)
+        except restore.RestoreError as error:
+            self.failed.emit(str(error))
+            return
+        except Exception as error:
+            logging.getLogger(__name__).exception("writing the firmware failed")
+            self.failed.emit(f"The firmware was not written ({error}).")
+            return
+        self.succeeded.emit()
 
 
 class FirmwareDialog(QDialog):
     def __init__(self, ipod, name: str, parent=None):
         super().__init__(parent)
-        self.ipod = ipod
+        self.ipod, self.name = ipod, name
+        self.found, self.path, self.worker = None, None, None
         self.setWindowTitle("Restore from Firmware")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
-        wanted = firmware.firmware_for(ipod)
+        wanted = firmware.all_firmware_for(ipod)
+        offered = firmware.firmware_for(ipod)
         if not wanted:
-            intro = f"LuxTunes doesn't know which firmware “{name}” takes."
-        elif len(wanted) == 1:
-            f = wanted[0]
-            intro = (f"“{name}” takes this firmware file from Apple:<br><br>"
-                     f"<b>{f.file_name}</b> (iPod software {f.version})")
+            intro = f"LuxTunes does not know which firmware “{name}” takes."
+        elif len(offered) == 1:
+            intro = f"The newest version of Apple's iPod software for “{name}” is:"
         else:
-            rows = "<br>".join(f"<b>{f.file_name}</b>: {f.model}" for f in wanted)
-            intro = (f"“{name}” takes one of these firmware files from Apple, depending on "
-                     f"which version of the {ipod.identity.name} it is:<br><br>{rows}<br><br>"
-                     "Not sure which? Choose any of them: LuxTunes says if it's the wrong one.")
+            intro = (f"LuxTunes cannot tell which version of the {ipod.identity.name} "
+                     f"“{name}” is, so the firmware for each version is listed. If you are "
+                     "not sure which one you have, choose any of them: LuxTunes tells you "
+                     "if the file is not made for this iPod.")
         top = QLabel(intro)
         top.setWordWrap(True)
-        top.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(top)
 
-        where = QLabel("Download it from The Apple Wiki's iPod firmware page, which links to "
-                       "Apple's own copies, then choose it here. LuxTunes checks it's the genuine "
-                       "file for this iPod.")
+        grid = QGridLayout()
+        for row, f in enumerate(offered):
+            label = QLabel(f"<b>{f.label}</b>")
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setToolTip(f.file_name)
+            download = QPushButton("Download")
+            download.setToolTip(f.url)
+            download.clicked.connect(lambda _=False, url=f.url:
+                                     QDesktopServices.openUrl(QUrl(url)))
+            copy_link = QPushButton("Copy Link")
+            copy_link.setToolTip(f.url)
+            copy_link.clicked.connect(lambda _=False, url=f.url: self._copy_link(url))
+            grid.addWidget(label, row, 0)
+            grid.addWidget(download, row, 1)
+            grid.addWidget(copy_link, row, 2)
+        grid.setColumnStretch(0, 1)
+        layout.addLayout(grid)
+
+        self.writable = bool(wanted) and all(restore.can_restore(f) for f in wanted)
+        steps = ("1. Click Download. Your web browser downloads the file from the "
+                 "Internet Archive's copy of Apple's firmware files.\n"
+                 "2. Click Choose Firmware File and select the downloaded file. LuxTunes "
+                 "checks that it is genuine and made for this iPod.")
+        if self.writable:
+            steps += ("\n3. Click Restore iPod. LuxTunes writes the firmware to the iPod. "
+                      "Your computer asks for an administrator password first.")
+        steps += ("\n\nAn older version of this iPod's firmware also works, if you have "
+                  "one: choose it in step 2 and LuxTunes checks it the same way.")
+        where = QLabel(steps)
         where.setWordWrap(True)
         layout.addWidget(where)
-        links = QHBoxLayout()
-        open_page = QPushButton("Open Page")
-        open_page.setToolTip(firmware.FIRMWARE_PAGE)
-        open_page.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(firmware.FIRMWARE_PAGE)))
-        copy_link = QPushButton("Copy Link")
-        copy_link.clicked.connect(self._copy_link)
-        links.addWidget(open_page)
-        links.addWidget(copy_link)
-        links.addStretch(1)
-        layout.addLayout(links)
+        if wanted and not self.writable:
+            note = QLabel("LuxTunes can check the firmware file for this iPod but cannot "
+                          "install it. This iPod receives firmware only through Apple's "
+                          "restore mode over USB, which only iTunes (on Windows) or Finder "
+                          "(on a Mac) can use.")
+            note.setWordWrap(True)
+            note.setObjectName("hintNote")
+            layout.addWidget(note)
         self.copied = QLabel()
         self.copied.setObjectName("hintNote")
         layout.addWidget(self.copied)
@@ -71,21 +130,26 @@ class FirmwareDialog(QDialog):
         self.choose = QPushButton("Choose Firmware File…")
         self.choose.setEnabled(bool(wanted))
         self.choose.clicked.connect(self._choose)
-        row = QHBoxLayout()
-        row.addWidget(self.choose)
-        row.addStretch(1)
-        layout.addLayout(row)
+        self.restore_button = QPushButton("Restore iPod…")
+        self.restore_button.setEnabled(False)
+        self.restore_button.setVisible(self.writable)
+        self.restore_button.clicked.connect(self._restore)
+        actions = QHBoxLayout()
+        actions.addWidget(self.choose)
+        actions.addWidget(self.restore_button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
         self.result = QLabel()
         self.result.setWordWrap(True)
         layout.addWidget(self.result)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
 
-    def _copy_link(self):
-        QGuiApplication.clipboard().setText(firmware.FIRMWARE_PAGE)
-        self.copied.setText("Copied. Paste it into your web browser.")
+    def _copy_link(self, url: str):
+        QGuiApplication.clipboard().setText(url)
+        self.copied.setText("The link is copied. Paste it into your web browser's address bar.")
 
     def _choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose Firmware File", "",
@@ -97,10 +161,67 @@ class FirmwareDialog(QDialog):
             found, why = firmware.check_file(self.ipod, path)
         finally:
             QApplication.restoreOverrideCursor()
+        self.found, self.path = found, path
+        self.restore_button.setEnabled(found is not None and restore.can_restore(found))
         if found is None:
             self.result.setText(why)
+        elif restore.can_restore(found):
+            self.result.setText(f"This file is the genuine {found.label} firmware for this "
+                                "iPod. Click Restore iPod to install it.")
+        else:
+            self.result.setText(f"This file is the genuine {found.label} firmware for this "
+                                "iPod. LuxTunes cannot install it on this iPod: use iTunes "
+                                "(on Windows) or Finder (on a Mac).")
+
+    def _restore(self):
+        if self.found is None:
             return
-        self.result.setText(f"That's the genuine {found.file_name} (iPod software "
-                            f"{found.version}) for this iPod.\n\nLuxTunes can't put firmware "
-                            "on an iPod yet: that part is being built one iPod family at a "
-                            "time. Keep the file; it will be the one to choose.")
+        box = QMessageBox(QMessageBox.Icon.Warning, "Restore from Firmware",
+                          f"Install {self.found.label} on “{self.name}”?", parent=self)
+        box.setInformativeText(
+            "LuxTunes writes this firmware to the iPod's hidden firmware area, replacing the "
+            "firmware there now. Your songs, playlists, and other files on the iPod are not "
+            "changed.\n\nIf Rockbox is installed, its boot loader is replaced too, so the "
+            "iPod starts Apple's software. The Rockbox files stay on the iPod.\n\nDo not "
+            "unplug the iPod until LuxTunes says the firmware is written. Your computer asks "
+            "for an administrator password first.")
+        go = box.addButton("Restore", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is not go:
+            return
+        self._set_busy(True)
+        self.result.setText("Writing the firmware to the iPod. Do not unplug the iPod.")
+        self.worker = RestoreWorker(self.ipod, self.path, self.found, self)
+        self.worker.succeeded.connect(self._restored)
+        self.worker.failed.connect(self._not_restored)
+        self.worker.finished.connect(lambda: self._set_busy(False))
+        self.worker.start()
+
+    def _restored(self):
+        self.result.setText(
+            f"{self.found.label} is written to the iPod. Next:\n"
+            "1. Eject the iPod in LuxTunes, then unplug it.\n"
+            "2. The iPod restarts and installs the firmware. If it shows a picture of a "
+            "power adapter, connect it to a power adapter or to your computer and wait.\n"
+            "Your songs and other files are still on the iPod.")
+
+    def _not_restored(self, message: str):
+        self.result.setText(message)
+
+    def _set_busy(self, busy: bool):
+        self.choose.setEnabled(not busy)
+        self.restore_button.setEnabled(not busy and self.found is not None
+                                       and restore.can_restore(self.found))
+        self.buttons.setEnabled(not busy)
+
+    def reject(self):
+        if self.worker is not None and self.worker.isRunning():
+            return                          # not while the firmware is being written
+        super().reject()
+
+    def closeEvent(self, event):
+        if self.worker is not None and self.worker.isRunning():
+            event.ignore()
+            return
+        super().closeEvent(event)

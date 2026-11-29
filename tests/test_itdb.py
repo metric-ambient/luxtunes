@@ -1,6 +1,6 @@
 """LuxTunes' own iPod engine (core/ipod/itdb): reading and writing the song
 list and album artwork, without libgpod, on a fake iPod in a temporary
-folder. tests/test_gpod.py checks the same files against libgpod itself."""
+folder."""
 
 import struct
 import zlib
@@ -226,7 +226,6 @@ def small_library(tmp_path, with_art=False):
                       str(path), path.stat().st_size, i))
     conn.commit()
     library.add_to_playlist(conn, library.create_playlist(conn, "Road Mix"), [3, 1])
-    settings.set_new_engine(conn, True)
     return conn
 
 
@@ -356,7 +355,7 @@ def test_a_song_list_that_wont_read_is_never_overwritten(tmp_path):
     (mount / "iPod_Control/iTunes").mkdir(parents=True)
     damaged = b"mhbd" + struct.pack("<IIIII", 0xF4, 99999, 1, 0x30, 5) + b"\0" * 0x100
     (mount / "iPod_Control/iTunes/iTunesDB").write_bytes(damaged)
-    with pytest.raises(sync.gpod.GpodError):
+    with pytest.raises(sync.IPodDatabaseError):
         do_sync(conn, mount)
     assert (mount / "iPod_Control/iTunes/iTunesDB").read_bytes() == damaged
 
@@ -383,9 +382,9 @@ def test_compressed_song_lists_of_newer_nanos(tmp_path):
     (itunes / "iTunesDB").write_bytes(b"")
     with Database(str(tmp_path / "NANO"), "nano_7", read_only=True) as ipod_db:
         assert len(ipod_db.tracks()) == 3
-        with pytest.raises(sync.gpod.GpodError):
+        with pytest.raises(sync.IPodDatabaseError):
             ipod_db.write()
-    with pytest.raises(sync.gpod.GpodError):                 # not to write, yet
+    with pytest.raises(sync.IPodDatabaseError):                 # not to write, yet
         Database(str(tmp_path / "NANO"), "nano_7")
 
 
@@ -461,7 +460,7 @@ def test_a_nano_5th_generation_is_signed_with_hash72_and_hash58(tmp_path):
 
 def test_a_nano_5th_generation_never_synced_with_itunes_is_refused(tmp_path):
     mount, conn = fake_ipod(tmp_path, model="xMC031"), small_library(tmp_path)
-    with pytest.raises(sync.gpod.GpodError, match="iTunes once"):
+    with pytest.raises(sync.IPodDatabaseError, match="iTunes once"):
         sync_nano(conn, mount, "nano_5")
     assert not (mount / "iPod_Control/iTunes/iTunesCDB").exists()
 

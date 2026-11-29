@@ -3730,7 +3730,7 @@ class MainWindow(QMainWindow):
             ipod_settings.load_device(self.conn, ipod.key, ipod.name, ipod.model_number, ipod.serial)
             self.statusBar().showMessage(f"“{ipod.name}” is connected.", 5000)
             # Read its songs on its own only if it's an Apple device (its USB says so):
-            # any drive with an iPod_Control folder would otherwise go to libgpod.
+            # any drive with an iPod_Control folder would otherwise be read as one.
             if ipod.key not in self._ipods_checked and ipod.usb_product:
                 self._ipods_checked.add(ipod.key)
                 self._check_ipod_songs(ipod)
@@ -4254,9 +4254,14 @@ class MainWindow(QMainWindow):
         self._update_device_actions()
 
     def _restore_from_firmware(self):
-        """Restore from Firmware…: which file this iPod takes, and a check of the one you got."""
+        """Restore from Firmware…: which file this iPod takes, a check of the one you got,
+        and writing it to the iPod (core/ipod/restore.py)."""
         ipod = self._current_device()
-        if ipod is None or ipod.key.startswith("android:"):
+        if ipod is None or ipod.key.startswith("android:") or self._formatting(ipod):
+            return
+        if self._sync_worker is not None or ipod.key == self._ipod_import_key:
+            QMessageBox.information(self, "Restore from Firmware", "Wait for the sync or the "
+                                    "songs being added to finish, then restore the iPod.")
             return
         from luxtunes.ui.firmware_dialog import FirmwareDialog
         FirmwareDialog(ipod, self._device_name(ipod), self).exec()
@@ -4267,19 +4272,11 @@ class MainWindow(QMainWindow):
         return f"ipod_import_declined:{key}"
 
     def _cant_sync_ipod_here(self, ipod) -> str | None:
-        """Why this iPod can't be synced on this computer, or None if it can.
-        LuxTunes' own engine writes most iPods, with or without libgpod (there's
-        none on Windows); only the models it can't write yet need libgpod."""
-        from luxtunes.core.ipod import gpod
-        from luxtunes.core.paths import WINDOWS
-        engine = ipod_settings.engine_for(self.conn, ipod.identity.family_key,
-                                          ipod.identity.family.signature)
-        if engine == "itdb" or gpod.available():
+        """Why LuxTunes can't sync this iPod, or None if it can."""
+        from luxtunes.core.ipod.itdb import database
+        if database.supports(ipod.identity.family_key, ipod.identity.family.signature):
             return None
-        if WINDOWS:
-            return f"LuxTunes can't sync the {ipod.identity.name} on Windows yet."
-        return (f"Syncing the {ipod.identity.name} needs libgpod, which isn't installed.\n\n"
-                "Install it from a terminal with:\n    sudo apt install libgpod-common")
+        return f"LuxTunes can't sync the {ipod.identity.name} yet."
 
     def _check_ipod_songs(self, ipod, asked: bool = False):
         """Read the iPod's songs in the background; then offer to add those that
@@ -4720,7 +4717,7 @@ class MainWindow(QMainWindow):
         disc = self._discs.get(key)
         if disc is None or self._import_worker is not None:
             return
-        missing = [name for name, found in (("cdparanoia", cd.cdparanoia_path()),
+        missing = [name for name, found in (("cdparanoia", cd.ripper_ready()),
                                             ("ffmpeg", convert.ffmpeg_path())) if not found]
         if missing:
             QMessageBox.warning(

@@ -1,9 +1,9 @@
-"""Syncing an iPod, with libgpod (gpod.py) or LuxTunes' own engine (itdb/),
-which Preferences → Advanced chooses (the new engine is still optional).
+"""Syncing an iPod, with LuxTunes' own iPod engine (itdb/).
 
 The order of a sync:
-  1. Open the iPod's database. libgpod also reads "Play Counts", the iPod's
-     record of plays, skips and rating changes since the last sync.
+  1. Open the iPod's database. That also reads "Play Counts" (or a shuffle's
+     iTunesStats), the iPod's record of plays, skips and rating changes since
+     the last sync.
   2. Add those to the library (stats.merge: only ever adds, never resets),
      then rename "Play Counts" so the same plays can never be counted twice.
   3. Work out the plan (plan.py) and compare it with what's on the iPod:
@@ -21,7 +21,6 @@ Nothing here deletes or changes anything in the library except step 2.
 
 from __future__ import annotations
 
-import ctypes
 import logging
 import os
 import shutil
@@ -33,7 +32,11 @@ from pathlib import Path
 
 from luxtunes.core import artwork as artwork_reader
 from luxtunes.core import library
-from luxtunes.core.ipod import gpod, models, plan as ipod_plan, rockbox, settings as ipod_settings, stats
+from luxtunes.core.ipod import plan as ipod_plan, rockbox, settings as ipod_settings, stats
+from luxtunes.core.ipod.errors import IPodDatabaseError
+from luxtunes.core.ipod.itdb.itunesdb import (MEDIATYPE_AUDIO, MEDIATYPE_AUDIOBOOK,
+                                             MEDIATYPE_MOVIE, MEDIATYPE_PODCAST,
+                                             MEDIATYPE_TVSHOW)
 from luxtunes.core.ipod.device import IPod, usb_details
 from luxtunes.core.convert import ffmpeg_path
 from luxtunes.core.paths import find_file
@@ -79,25 +82,17 @@ class Removal:
 
 
 def get_str(track, field: str) -> str | None:
-    """A song's text field, from either engine's track."""
-    if isinstance(track, ctypes.Structure):
-        return gpod.get_str(track, field)
+    """A song's text field."""
     return getattr(track, field)
 
 
 def set_str(track, field: str, value) -> None:
-    if isinstance(track, ctypes.Structure):
-        gpod.set_str(track, field, value)
-    else:
-        setattr(track, field, None if value in (None, "") else str(value))
+    setattr(track, field, None if value in (None, "") else str(value))
 
 
 def same_track(a, b) -> bool:
-    """Two pointers to the same song on the iPod (not just the same ID)."""
-    a, b = a.contents, b.contents
-    if isinstance(a, ctypes.Structure):
-        return ctypes.addressof(a) == ctypes.addressof(b)
-    return a is b
+    """The same song on the iPod (not just the same ID)."""
+    return a.contents is b.contents
 
 
 def describe_removals(to_remove, on_ipod: dict, library_ids: set[int]) -> list[Removal]:
@@ -136,111 +131,6 @@ def dbid_of(track: dict) -> int:
         return 0
 
 
-# ---- The iPod's FireWire GUID (needed for the 6G/7G signature) ---------------------
-
-# ---- iPod nano 6th/7th generation: hashAB ----------------------------------------------
-#
-# libgpod can't make hashAB, so it's told the nano is a 5th generation (same
-# song list, signed with hash72, which libgpod makes from a HashInfo file), and
-# LuxTunes then re-signs the song list and Locations.itdb.cbk with hashAB.
-
-def _write_hash_info(db: gpod.Database, ipod: IPod) -> bytes:
-    """A HashInfo file for libgpod's hash72 (its values don't matter: the
-    signature is replaced). Returns the FireWire GUID as the 8 bytes hashAB uses."""
-    from luxtunes.core.ipod import hashab
-    text = db.sysinfo("FirewireGuid") or ipod.firewire_guid or usb_details(ipod.device)[1]
-    if not text:
-        raise gpod.GpodError("The iPod's FireWire ID couldn't be read, so its song list can't "
-                             "be signed.")
-    guid = hashab.device_id(text)
-    info = b"HASHv0" + (guid + bytes(20))[:20] + os.urandom(12) + os.urandom(16)
-    (ipod.control / "Device").mkdir(parents=True, exist_ok=True)
-    (ipod.control / "Device" / "HashInfo").write_bytes(info)
-    return guid
-
-
-def finish_nano_library(ipod: IPod, nano) -> None:
-    """Bring libgpod's library up to what a nano 6th/7th generation reads, as
-    iTunes leaves it: run the nano's post-process SQL and set the versions.
-    nano: its hash_ab_nanos.Nano."""
-    import sqlite3
-    from luxtunes.core.ipod import hash_ab_nanos
-    itlp = ipod.control / "iTunes" / "iTunes Library.itlp"
-    try:
-        db = sqlite3.connect(itlp / "Library.itdb", isolation_level=None)
-        try:
-            for name in ("Dynamic.itdb", "Extras.itdb", "Genius.itdb", "Locations.itdb"):
-                db.execute(f"ATTACH DATABASE ? AS '{name}'", (str(itlp / name),))
-            db.execute("BEGIN")
-            for name, sql in nano.sql():
-                try:
-                    db.execute(sql)
-                except sqlite3.OperationalError as error:   # e.g. a column libgpod already has
-                    log.debug("nano post-process %s: %s", name, error)
-            for table, column in nano.missing_columns:
-                try:
-                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-                except sqlite3.OperationalError:
-                    pass
-            for sql in hash_ab_nanos.LIBGPOD_EXTRAS:
-                db.execute(sql)
-            db.execute("UPDATE version_info SET major = ?, minor = ?", nano.library_version)
-            db.execute("COMMIT")
-        finally:
-            db.close()
-        for name, version in nano.user_versions.items():
-            other = sqlite3.connect(itlp / name, isolation_level=None)
-            try:
-                other.execute(f"PRAGMA user_version = {int(version)}")
-            finally:
-                other.close()
-        cdb = ipod.control / "iTunes" / "iTunesCDB"
-        data = bytearray(cdb.read_bytes())
-        data[0x10:0x14] = nano.song_list_version.to_bytes(4, "little")
-        cdb.write_bytes(bytes(data))
-    except (OSError, sqlite3.Error) as error:
-        raise gpod.GpodError(f"The iPod nano's library couldn't be finished: {error}") from error
-
-
-def sign_with_hash_ab(ipod: IPod, guid: bytes) -> None:
-    """Sign what libgpod wrote as the nano 6th/7th generation checks it."""
-    from luxtunes.core.ipod import hashab
-    itunes = ipod.control / "iTunes"
-    try:
-        cdb = itunes / "iTunesCDB"
-        cdb.write_bytes(hashab.sign_song_list(cdb.read_bytes(), guid))
-        locations = itunes / "iTunes Library.itlp" / "Locations.itdb"
-        (itunes / "iTunes Library.itlp" / "Locations.itdb.cbk").write_bytes(
-            hashab.locations_checksum(locations.read_bytes(), guid))
-        empty = itunes / "iTunesDB"                   # iTunes leaves none on these nanos
-        if empty.exists() and empty.stat().st_size == 0:
-            empty.unlink()
-        (ipod.control / "Device" / "HashInfo").unlink(missing_ok=True)
-    except (OSError, ValueError) as error:
-        raise gpod.GpodError(f"The song list couldn't be signed for this iPod nano: {error}") \
-            from error
-
-
-def prepare_device_info(db: gpod.Database, ipod: IPod) -> None:
-    """Make sure libgpod knows the FireWire GUID and the iPod's model, so it
-    signs the song list on iPods that check one (classics, nano 3rd–5th
-    generation). SysInfo is often empty on iPods that were never plugged into
-    a Linux machine with libgpod's helper; the GUID is written into SysInfo
-    for next time, the model only kept in memory."""
-    product, serial = usb_details(ipod.device)
-    if not db.sysinfo("FirewireGuid") and serial:
-        db.set_sysinfo("FirewireGuid", f"0x{serial}")
-        try:
-            db.write_sysinfo()
-        except gpod.GpodError as error:
-            log.warning("couldn't save SysInfo: %s", error)
-    hash_ab = ipod.identity.family.signature == models.HASH_AB
-    if not db.sysinfo("ModelNumStr") or hash_ab:      # (a nano 6G/7G is always written as a 5G)
-        stand_in = models.stand_in_model_number(product, ipod.identity.family_key)
-        if stand_in:
-            db.set_sysinfo("ModelNumStr", stand_in)
-
-
 # ---- Copying details from the library to an iPod track -------------------------
 
 STRING_MAP = {
@@ -253,7 +143,7 @@ STRING_MAP = {
 
 
 def fill_track(t, song: dict) -> None:
-    """Copy one library song's details onto its iPod track (either engine's)."""
+    """Copy one library song's details onto its iPod track."""
     for field_name, key in STRING_MAP.items():
         set_str(t, field_name, song.get(key))
     # iPods have no Featured Artist field: it goes after the name, "Song (ft. Ann, Bo)".
@@ -295,15 +185,15 @@ def fill_track(t, song: dict) -> None:
     t.gapless_album_flag = 1 if song.get("part_of_gapless_album") else 0
     t.lyrics_flag = 1 if song.get("lyrics") else 0
     if tv:
-        t.mediatype = gpod.MEDIATYPE_TVSHOW
+        t.mediatype = MEDIATYPE_TVSHOW
         set_str(t, "tvshow", song.get("show") or song.get("album"))
         set_str(t, "tvepisode", song.get("episode_id"))
         t.season_nr = int(song.get("season") or 0)
         t.episode_nr = int(song.get("episode_number") or 0)
     else:
-        t.mediatype = {"movie": gpod.MEDIATYPE_MOVIE, "podcast": gpod.MEDIATYPE_PODCAST,
-                       "audiobook": gpod.MEDIATYPE_AUDIOBOOK}.get(song.get("media_kind"),
-                                                                gpod.MEDIATYPE_AUDIO)
+        t.mediatype = {"movie": MEDIATYPE_MOVIE, "podcast": MEDIATYPE_PODCAST,
+                       "audiobook": MEDIATYPE_AUDIOBOOK}.get(song.get("media_kind"),
+                                                           MEDIATYPE_AUDIO)
     podcast = song.get("media_kind") == "podcast"
     # A podcast's bullet on the iPod: 2 = unplayed, 1 = played (and for everything else).
     t.mark_unplayed = 2 if podcast and not song.get("play_count") else 1
@@ -415,9 +305,8 @@ def unlisted_song_files(mountpoint: str, listed: list) -> list[str]:
 def _sync_photos(ipod: IPod, settings, report: SyncReport, progress) -> None:
     from luxtunes.core.ipod import photos
     try:
-        extended = database_options(ipod)["sysinfo_extended"]   # a nano 6G/7G's photo sizes
         if not settings.sync_photos:
-            if photos.remove_all(ipod.mountpoint, extended):
+            if photos.remove_all(ipod.mountpoint):
                 log.info("removed LuxTunes' photos from %s", ipod.mountpoint)
             return
         albums = photos.chosen_albums(settings.photos_folder, settings.photos_mode,
@@ -429,13 +318,13 @@ def _sync_photos(ipod: IPod, settings, report: SyncReport, progress) -> None:
             return progress("Adding photos…", done, total) is not False
 
         report.photos, problems = photos.sync(ipod.mountpoint, albums, settings.full_resolution,
-                                              step, extended)
+                                              step, ipod.identity.family_key)
         report.problems += problems
-    except (gpod.GpodError, OSError) as error:
+    except (IPodDatabaseError, OSError) as error:
         report.problems.append(f"Photos: {error}")
 
 
-def read_ipod_stats(db: gpod.Database, ratings_too: bool) -> list[stats.IPodTrackStats]:
+def read_ipod_stats(db, ratings_too: bool) -> list[stats.IPodTrackStats]:
     items = []
     for pointer in db.tracks():
         t = pointer.contents
@@ -580,31 +469,12 @@ def _check_for_rockbox(db, ipod: IPod, kept: dict, library_by_dbid: dict, state:
         log.info("checked %d songs for Rockbox, %d changed", len(todo), report.rockbox_fixed)
 
 
-def database_options(ipod: IPod) -> dict:
-    """How gpod.Database should open this iPod: the model to tell libgpod when
-    SysInfo names none, and for a nano 6th/7th generation, its own details
-    (artwork sizes...) in place of the 5th generation's."""
-    hash_ab = ipod.identity.family.signature == models.HASH_AB
-    hint = extended = None
-    if not ipod.model_number or hash_ab:
-        hint = models.stand_in_model_number(usb_details(ipod.device)[0], ipod.identity.family_key)
-    if hash_ab:
-        from luxtunes.core.ipod import hash_ab_nanos, hashab
-        guid = ipod.firewire_guid or usb_details(ipod.device)[1]
-        if guid:
-            extended = hash_ab_nanos.NANOS[ipod.identity.family_key].sysinfo_extended(
-                hashab.device_id(guid).hex().upper())
-    return {"model_hint": hint, "sysinfo_extended": extended}
-
-
-def open_database(ipod: IPod, engine: str, options: dict):
-    """The iPod's database, opened by libgpod ("gpod") or LuxTunes' own engine ("itdb")."""
-    if engine == "itdb":
-        from luxtunes.core.ipod.itdb import database
-        guid = ipod.firewire_guid or usb_details(ipod.device)[1] or ""
-        return database.Database(ipod.mountpoint, ipod.identity.family_key, guid,
-                                 ipod.identity.family.signature)
-    return gpod.Database(ipod.mountpoint, **options)
+def open_database(ipod: IPod):
+    """The iPod's database, opened by LuxTunes' own engine."""
+    from luxtunes.core.ipod.itdb import database
+    guid = ipod.firewire_guid or usb_details(ipod.device)[1] or ""
+    return database.Database(ipod.mountpoint, ipod.identity.family_key, guid,
+                             ipod.identity.family.signature)
 
 
 def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
@@ -612,12 +482,12 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
     """Sync this iPod. progress(text, done, total) may return False to stop
     copying. confirm(adding, removing, removals) is asked before anything on
     the iPod changes (removals: a Removal for each song to come off) and may
-    return False to cancel. Raises gpod.GpodError."""
+    return False to cancel. Raises IPodDatabaseError."""
     report = SyncReport()
     if ipod.unsupported:
-        raise gpod.GpodError(ipod.unsupported)
+        raise IPodDatabaseError(ipod.unsupported)
     if not os.access(ipod.mountpoint, os.W_OK):
-        raise gpod.GpodError(
+        raise IPodDatabaseError(
             "The iPod can only be read, not written to. iPods formatted for Mac can't be "
             "written to on Linux; restoring it with the Windows format fixes that (it erases "
             "the iPod).")
@@ -627,24 +497,11 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
             raise SyncCancelled()
 
     tell("Reading the iPod…")
-    engine = ipod_settings.engine_for(conn, ipod.identity.family_key,
-                                      ipod.identity.family.signature)
-    if engine == "gpod" and not gpod.available():
-        raise gpod.GpodError(f"LuxTunes can't sync the {ipod.identity.name} on this computer "
-                             "yet.")
-    hash_ab = engine == "gpod" and ipod.identity.family.signature == models.HASH_AB
-    options = database_options(ipod) if engine == "gpod" else {}
-    nano = art_sizes = None
-    if hash_ab:
-        from luxtunes.core.ipod import hash_ab_nanos
-        nano = hash_ab_nanos.NANOS[ipod.identity.family_key]
-        if options["sysinfo_extended"]:
-            art_sizes = nano.art_sizes
-    log.info("syncing %s with %s", ipod.identity.name,
-             "LuxTunes' own iPod engine" if engine == "itdb" else "libgpod")
-    with open_database(ipod, engine, options) as db:
-        if engine == "gpod":
-            prepare_device_info(db, ipod)
+    from luxtunes.core.ipod.itdb import database
+    if not database.supports(ipod.identity.family_key, ipod.identity.family.signature):
+        raise IPodDatabaseError(f"LuxTunes can't sync the {ipod.identity.name} yet.")
+    log.info("syncing %s", ipod.identity.name)
+    with open_database(ipod) as db:
         settings = record.settings
         all_tracks = db.tracks()
         on_ipod = {}
@@ -684,8 +541,7 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
             report.cancelled = True
             return report
 
-        if hash_ab or engine == "itdb":
-            back_up_song_list(ipod)      # a way back, should the iPod not read the new one
+        back_up_song_list(ipod)          # a way back, should the iPod not read the new one
 
         # 1. Plays, skips and ratings from the iPod into the library.
         first_sync = record.last_sync is None
@@ -720,23 +576,10 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
         # 3b. Album artwork the iPod is missing for songs already on it (e.g.
         # lost by an earlier sync): added again from the song's file.
         if ipod.supports_artwork:
-            report.artwork_restored = restore_missing_artwork(db, kept, library_by_dbid, tell,
-                                                              art_sizes)
+            report.artwork_restored = restore_missing_artwork(db, kept, library_by_dbid, tell)
 
         def save_database():
-            try:
-                if hash_ab:
-                    guid = _write_hash_info(db, ipod)   # libgpod signs with hash72 first…
-                db.write()
-                if hash_ab:
-                    finish_nano_library(ipod, nano)
-                    sign_with_hash_ab(ipod, guid)       # …then it's signed as the nano wants
-            except gpod.GpodError as error:
-                if engine == "gpod" and ipod.identity.family.signature == models.HASH72:
-                    raise gpod.GpodError(
-                        f"{error}. This iPod nano needs to have been synced with iTunes once, "
-                        "so LuxTunes can reuse its signature.") from error
-                raise
+            db.write()
 
         def delete_files(paths):
             for path in paths:
@@ -794,7 +637,7 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                         set_str(pointer.contents, "filetype", "AAC audio file")
                 try:
                     db.copy_file(pointer, upload)
-                except gpod.GpodError as error:
+                except IPodDatabaseError as error:
                     db.remove_track(pointer)
                     report.problems.append(f"{song.get('name')}: {error}")
                     continue
@@ -852,7 +695,7 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                 report.playlists += 1
                 rockbox_playlists.append((entry["name"], songs))
 
-        # 6. Name, then save (libgpod signs the database: hash58, hash72 or hashAB).
+        # 6. Name, then save (signed as this iPod checks it: hash58, hash72 or hashAB).
         if record.pending_name:
             db.set_name(record.pending_name)
         tell("Updating the iPod's database…", can_stop=False)
@@ -888,13 +731,8 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
             rockbox.save_state(ipod.mountpoint, rockbox_state)
 
     # 7. Photos: one way, from the chosen folder (never back from the iPod).
-    # (They're written with libgpod: without it, photos wait for the new engine's.)
     if not report.cancelled and ipod.supports_photos:
-        if gpod.available():
-            _sync_photos(ipod, settings, report, progress)
-        elif settings.sync_photos:
-            report.problems.append("Photos: LuxTunes can't put photos on an iPod on this "
-                                   "computer yet.")
+        _sync_photos(ipod, settings, report, progress)
 
     ipod_settings.mark_synced(conn, record.id, name)
     log.info("synced %s: +%d -%d ~%d, %d playlists, plays %s", name, report.added,

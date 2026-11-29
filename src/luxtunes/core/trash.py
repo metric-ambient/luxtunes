@@ -1,9 +1,14 @@
-"""Moving files to the Trash (gio trash), saying why when it can't.
+"""Moving files to the Trash (gio trash; on Windows, the Recycle Bin), saying
+why when it can't.
 
 The desktop's Trash works per drive: on another drive the file goes to a
 .Trash-<your user number> folder at the top of that drive, which needs to be
 allowed there. Some drives (e.g. mounted by the system under /mnt with the top
 folder owned by root) have no Trash LuxTunes can use; then the file stays.
+
+On Windows only a computer's own drives have a Recycle Bin: Windows would
+delete a file on a USB drive or network share for good instead, so there the
+file stays too.
 
 No Qt in here.
 """
@@ -13,7 +18,7 @@ from __future__ import annotations
 import os
 import subprocess
 
-from luxtunes.core.paths import find_file
+from luxtunes.core.paths import WINDOWS, find_file
 
 NO_TRASH = "no_trash"          # the drive has no Trash that can be used
 MISSING = "missing"            # the file isn't where the library says
@@ -46,6 +51,8 @@ def move_to_trash(location: str | None) -> tuple[str, str] | None:
     path = find_file(location)
     if path is None:
         return MISSING, ""
+    if WINDOWS:
+        return _recycle(path)
     try:
         done = subprocess.run(["gio", "trash", path], capture_output=True, text=True, timeout=30)
     except FileNotFoundError:
@@ -66,6 +73,54 @@ def move_to_trash(location: str | None) -> tuple[str, str] | None:
     if not os.path.exists(path):
         return MISSING, message
     return FAILED, message
+
+
+# ---- Windows: the Recycle Bin ----------------------------------------------------------------
+
+DRIVE_FIXED = 3                 # GetDriveTypeW: a drive inside the computer
+
+
+def _drive_type(path: str) -> int:
+    import ctypes
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    if not drive or drive.startswith("\\\\"):         # a network share (\\server\share)
+        return 4
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\")
+
+
+def _shell_recycle(path: str) -> int:
+    """The Recycle Bin, through Windows' own file operation (as File Explorer's Delete).
+    Returns its result code: 0 when it worked."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+                    ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                    ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = (
+        3, 0x4, 0x10, 0x40, 0x400)
+    operation = SHFILEOPSTRUCTW(
+        wFunc=FO_DELETE, pFrom=os.path.abspath(path) + "\0",       # (a list: two zeros at its end)
+        fFlags=FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI)
+    result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
+    return result or (1 if operation.fAnyOperationsAborted else 0)
+
+
+def _recycle(path: str) -> tuple[str, str] | None:
+    if _drive_type(path) != DRIVE_FIXED:
+        return NO_TRASH, "only a computer's own drives have a Recycle Bin"
+    try:
+        result = _shell_recycle(path)
+    except OSError as error:
+        return FAILED, str(error)
+    if result == 0 and not os.path.exists(path):
+        return None
+    if not os.path.exists(path):
+        return MISSING, ""
+    return FAILED, f"Windows couldn't move it (error {result:#x})"
 
 
 def delete_permanently(location: str | None) -> str | None:

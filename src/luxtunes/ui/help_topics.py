@@ -305,14 +305,11 @@ Ticked shows are used with "episodes of selected shows"; ticked episodes always 
 artists or albums is quick to go through. Ticked rows stay ticked while hidden.</li>
 <li>Works with iPod classic, mini, shuffle, and nano 1st–7th generation, and the
 original iPods. iPod touch can't be synced.</li>
-<li>Before syncing an iPod nano 6th or 7th generation, LuxTunes keeps a copy of its song
-list (in <i>~/.local/share/luxtunes/iPod backups</i>), in case it needs to be put back.</li>
-<li><b>New iPod sync engine (experimental):</b> Preferences → Advanced → <b>Use the new iPod
-sync engine</b> has LuxTunes write the iPod's song list, album artwork, and signatures itself,
-in place of libgpod (ported from ZenPod). It works with every iPod above except the
-shuffles. With it on, a copy of the song list (and the artwork list) is kept before every
-sync, and what was written is read back to check it. An iPod nano 5th generation must have
-been synced with iTunes once, as with libgpod.</li>
+<li>LuxTunes writes the iPod's song list, album artwork, photos, and signatures itself
+(its iPod engine is ported from ZenPod), so nothing else needs installing. Before every
+sync it keeps a copy of the song list (in <i>~/.local/share/luxtunes/iPod backups</i>), and
+it reads back what it wrote to check it. An iPod nano 5th generation must have been synced
+with iTunes once, so LuxTunes can reuse its signature.</li>
 <li>Play counts and ratings from the iPod come back to your library.</li>
 <li><b>An iPod synced with another computer?</b> When it's plugged in, LuxTunes offers to
 add the songs on it that aren't in your library: they're copied into your library with
@@ -329,11 +326,14 @@ the song being copied, and what's already copied stays.</li>
 audiobooks, playlists, artwork, photos, and play counts on the iPod and leaves it with an empty
 song list, as if it had just been restored. Your library doesn't change, so the next sync puts
 your music back. Rockbox, games, and your own files from disk mode stay, and Apple's iPod
-software isn't touched. (Not for the iPod shuffle yet.)</li>
-<li><b>Restore from Firmware…</b> says which of Apple's firmware files your iPod takes and
-where to get it (Open Page or Copy Link), and checks that the file you downloaded is the
-genuine one for that iPod. LuxTunes never downloads it itself. Putting the firmware on the
-iPod comes in a later version.</li>
+software isn't touched.</li>
+<li><b>Restore from Firmware…</b> shows the newest version of Apple's firmware for your
+iPod, with a Download link to the Internet Archive's copy. Choose the downloaded file and
+LuxTunes checks that it is genuine and made for your iPod (an older version works too). On the iPod (1st to 5.5th
+generation), iPod photo, iPod mini, and iPod nano (1st generation), <b>Restore iPod</b> then
+writes it to the iPod, after your computer asks for an administrator password. Songs and
+other files stay on the iPod. Later iPods take firmware only through Apple's own restore mode,
+so for those use iTunes or Finder.</li>
 <li><b>Rockbox or RepriseOS on the iPod too?</b> The iPod's Summary shows them under
 <b>Also Runs</b>. One sync serves all of them. RepriseOS reads Apple's song list like the
 iPod's own software. Rockbox reads the song files themselves, so with

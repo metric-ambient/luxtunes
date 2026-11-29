@@ -34,3 +34,22 @@ def test_delete_permanently(tmp_path):
     song.write_bytes(b"x")
     assert trash.delete_permanently(str(song)) is None and not song.exists()
     assert trash.delete_permanently(str(song)) == "it couldn't be found"
+
+
+def test_windows_uses_the_recycle_bin_but_never_deletes_for_good(tmp_path, monkeypatch):
+    song = tmp_path / "song.mp3"
+    song.write_bytes(b"x")
+    monkeypatch.setattr(trash, "WINDOWS", True)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: 1 / 0)     # (no gio on Windows)
+    recycled = []
+    monkeypatch.setattr(trash, "_shell_recycle", lambda path: recycled.append(path) or
+                        song.unlink() or 0)
+    monkeypatch.setattr(trash, "_drive_type", lambda path: 2)          # a USB drive
+    kind, message = trash.move_to_trash(str(song))
+    assert kind == trash.NO_TRASH and "Recycle Bin" in message and song.exists() and not recycled
+    monkeypatch.setattr(trash, "_drive_type", lambda path: trash.DRIVE_FIXED)
+    assert trash.move_to_trash(str(song)) is None and recycled == [str(song)]
+    song.write_bytes(b"x")
+    monkeypatch.setattr(trash, "_shell_recycle", lambda path: 0x78)  # Windows said no
+    kind, message = trash.move_to_trash(str(song))
+    assert kind == trash.FAILED and "0x78" in message and song.exists()

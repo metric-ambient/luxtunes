@@ -1,8 +1,9 @@
 """Which iPod is plugged in, and what it can do.
 
 The model comes from the iPod's model number (SysInfo's ModelNumStr, looked
-up in libgpod's table of every model it knows) or, failing that, from its USB
-product ID, which tells the family but not the exact model. Each family says
+up in MODEL_NUMBERS below: libgpod 0.8.3's table of every model, as ZenPod
+carries it) or, failing that, from its USB product ID, which tells the family
+but not the exact model. Each family says
 whether the iPod plays video, shows photos and album artwork, and whether
 LuxTunes can write to it at all: some later iPods check a signature on their
 song list. The nano 6th and 7th generation's (hashAB) is made by hashab.py.
@@ -14,7 +15,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from functools import lru_cache
 
 log = logging.getLogger(__name__)
 
@@ -164,76 +164,82 @@ class Identity:
         return f"{self.capacity_gb:g} GB"
 
 
-@lru_cache(maxsize=1)
-def model_table() -> dict:
-    """Model number (last four characters) -> (capacity GB, model name, generation),
-    from libgpod. Empty if libgpod isn't installed."""
-    try:
-        from luxtunes.core.ipod import gpod
-        rows = gpod.ipod_models()
-    except Exception as error:            # no libgpod: the USB product ID still helps
-        log.info("no iPod model table from libgpod: %s", error)
-        return {}
-    return {number.upper()[-4:]: (capacity, name, generation)
-            for number, capacity, name, generation in rows}
-
-
-def _color(model_name: str) -> str:
-    """ "Nano (Black)" -> "black"; "Video U2" -> "black" (the U2 editions are black)."""
-    if "U2" in model_name:
-        return "black"
-    if "(" in model_name and model_name.endswith(")"):
-        return model_name[model_name.index("(") + 1:-1].strip().lower()
-    return ""
+# Model number (the last four characters of ModelNumStr) -> (family, capacity
+# in GB as sold). From libgpod 0.8.3's itdb_device.c, as ZenPod's device.rs has it.
+MODEL_NUMBERS = {
+    "8513": ("first", 5), "8541": ("first", 5), "8697": ("first", 5), "8709": ("first", 10),
+    "8737": ("second", 10), "8740": ("second", 10), "8738": ("second", 20),
+    "8741": ("second", 20), "8976": ("third", 10), "8946": ("third", 15), "9460": ("third", 15),
+    "9244": ("third", 20), "8948": ("third", 30), "9245": ("third", 40), "9282": ("fourth", 20),
+    "9787": ("fourth", 25), "9268": ("fourth", 40), "9160": ("mini_1", 4),
+    "9436": ("mini_1", 4), "9435": ("mini_1", 4), "9434": ("mini_1", 4), "9437": ("mini_1", 4),
+    "9800": ("mini_2", 4), "9802": ("mini_2", 4), "9804": ("mini_2", 4), "9806": ("mini_2", 4),
+    "9801": ("mini_2", 6), "9803": ("mini_2", 6), "9805": ("mini_2", 6), "9807": ("mini_2", 6),
+    "A079": ("photo", 20), "A127": ("photo", 20), "9829": ("photo", 30), "9585": ("photo", 40),
+    "9830": ("photo", 60), "9586": ("photo", 60), "A350": ("nano_1", 1), "A352": ("nano_1", 1),
+    "A004": ("nano_1", 2), "A099": ("nano_1", 2), "A005": ("nano_1", 4), "A107": ("nano_1", 4),
+    "A002": ("video_1", 30), "A146": ("video_1", 30), "A003": ("video_1", 60),
+    "A147": ("video_1", 60), "A452": ("video_1", 30), "A444": ("video_2", 30),
+    "A446": ("video_2", 30), "A664": ("video_2", 30), "A448": ("video_2", 80),
+    "A450": ("video_2", 80), "A477": ("nano_2", 2), "A426": ("nano_2", 4),
+    "A428": ("nano_2", 4), "A487": ("nano_2", 4), "A489": ("nano_2", 4), "A725": ("nano_2", 4),
+    "A726": ("nano_2", 8), "A497": ("nano_2", 8), "E436": ("fourth", 40), "S492": ("photo", 30),
+    "B029": ("classic_1", 80), "B147": ("classic_1", 80), "B145": ("classic_1", 160),
+    "B150": ("classic_1", 160), "B562": ("classic_2", 120), "B565": ("classic_2", 120),
+    "C293": ("classic_3", 160), "C297": ("classic_3", 160), "A978": ("nano_3", 4),
+    "A980": ("nano_3", 8), "B261": ("nano_3", 8), "B249": ("nano_3", 8), "B253": ("nano_3", 8),
+    "B257": ("nano_3", 8), "B480": ("nano_4", 4), "B651": ("nano_4", 4), "B654": ("nano_4", 4),
+    "B657": ("nano_4", 4), "B660": ("nano_4", 4), "B663": ("nano_4", 4), "B666": ("nano_4", 4),
+    "B598": ("nano_4", 8), "B732": ("nano_4", 8), "B735": ("nano_4", 8), "B739": ("nano_4", 8),
+    "B742": ("nano_4", 8), "B745": ("nano_4", 8), "B748": ("nano_4", 8), "B751": ("nano_4", 8),
+    "B754": ("nano_4", 8), "B903": ("nano_4", 16), "B905": ("nano_4", 16),
+    "B907": ("nano_4", 16), "B909": ("nano_4", 16), "B911": ("nano_4", 16),
+    "B913": ("nano_4", 16), "B915": ("nano_4", 16), "B917": ("nano_4", 16),
+    "B918": ("nano_4", 16), "C027": ("nano_5", 8), "C031": ("nano_5", 8), "C034": ("nano_5", 8),
+    "C037": ("nano_5", 8), "C040": ("nano_5", 8), "C043": ("nano_5", 8), "C046": ("nano_5", 8),
+    "C049": ("nano_5", 8), "C050": ("nano_5", 8), "C060": ("nano_5", 16),
+    "C062": ("nano_5", 16), "C064": ("nano_5", 16), "C066": ("nano_5", 16),
+    "C068": ("nano_5", 16), "C070": ("nano_5", 16), "C072": ("nano_5", 16),
+    "C074": ("nano_5", 16), "C075": ("nano_5", 16), "C525": ("nano_6", 8),
+    "C688": ("nano_6", 8), "C689": ("nano_6", 8), "C690": ("nano_6", 8), "C691": ("nano_6", 8),
+    "C692": ("nano_6", 8), "C693": ("nano_6", 8), "C526": ("nano_6", 16),
+    "C694": ("nano_6", 16), "C695": ("nano_6", 16), "C696": ("nano_6", 16),
+    "C697": ("nano_6", 16), "C698": ("nano_6", 16), "C699": ("nano_6", 16),
+    "9724": ("shuffle_1", 0.5), "9725": ("shuffle_1", 1), "A546": ("shuffle_2", 1),
+    "A947": ("shuffle_2", 1), "A949": ("shuffle_2", 1), "A951": ("shuffle_2", 1),
+    "A953": ("shuffle_2", 1), "C167": ("shuffle_2", 1), "B225": ("shuffle_2", 1),
+    "B233": ("shuffle_2", 1), "B231": ("shuffle_2", 1), "B227": ("shuffle_2", 1),
+    "B228": ("shuffle_2", 1), "B229": ("shuffle_2", 1), "B518": ("shuffle_2", 2),
+    "B520": ("shuffle_2", 2), "B522": ("shuffle_2", 2), "B524": ("shuffle_2", 2),
+    "B526": ("shuffle_2", 2), "C306": ("shuffle_3", 2), "C323": ("shuffle_3", 2),
+    "C381": ("shuffle_3", 2), "C384": ("shuffle_3", 2), "C387": ("shuffle_3", 2),
+    "B867": ("shuffle_3", 4), "C164": ("shuffle_3", 4), "C303": ("shuffle_3", 4),
+    "C307": ("shuffle_3", 4), "C328": ("shuffle_3", 4), "C331": ("shuffle_3", 4),
+    "C584": ("shuffle_4", 2), "C585": ("shuffle_4", 2), "C749": ("shuffle_4", 2),
+    "C750": ("shuffle_4", 2), "C751": ("shuffle_4", 2),
+}
 
 
 def identify(model_number: str = "", usb_product: str = "") -> Identity:
     """What this iPod is, from its model number and/or USB product ID."""
     number = (model_number or "").upper()[-4:]
-    known = model_table().get(number) if number else None
-    if known is None and number in BUILT_IN:
+    if number in BUILT_IN:
         key, capacity, color = BUILT_IN[number]
         return Identity(key, FAMILIES[key], capacity, color)
-    if known:
-        capacity, name, generation = known
-        key = GENERATIONS.get(generation, "unknown")
-        return Identity(key, FAMILIES[key], capacity, _color(name))
+    if number in MODEL_NUMBERS:
+        key, capacity = MODEL_NUMBERS[number]
+        return Identity(key, FAMILIES[key], capacity)
     key = USB_PRODUCTS.get((usb_product or "").lower(), "unknown")
     return Identity(key, FAMILIES[key])
 
 
 def identify_device(model_number: str = "", usb_product: str = "") -> Identity:
     """identify(), except that a nano 6th or 7th generation is told by its USB
-    product ID: its SysInfo may name a nano 5th generation (the stand-in
-    libgpod is given to write its song list)."""
+    product ID: its SysInfo may name a nano 5th generation (the stand-in older
+    versions of LuxTunes wrote there for libgpod)."""
     key = USB_PRODUCTS.get((usb_product or "").lower())
     if key in ("nano_6", "nano_7"):
         return Identity(key, FAMILIES[key])
     return identify(model_number, usb_product)
 
 
-def stand_in_model_number(usb_product: str = "", family_key: str = "") -> str | None:
-    """A model number of the iPod's family, for an iPod whose SysInfo doesn't
-    say which model it is. libgpod needs one to know it must sign the song
-    list (classics, nano 3rd–7th generation), and to read the album artwork
-    already on any iPod that shows artwork: without it libgpod reads none, so
-    every sync had to put all of it back (an iPod 5.5G with an empty SysInfo
-    re-did 7,600 songs' artwork each time). None if not needed or unknown.
-    A 5th/5.5th generation that doesn't say which gets a 5th generation's
-    (their artwork sizes are the same).
-
-    A nano 6th or 7th generation gets a nano 5th generation's: libgpod writes its
-    song list just the same way (compressed, with the SQLite databases), but
-    signs it with hash72, which it can make; LuxTunes then signs it again
-    with hashAB (sync.py, hashab.py)."""
-    key = family_key or USB_PRODUCTS.get((usb_product or "").lower())
-    family = FAMILIES.get(key) if key else None
-    if family is None or family.unsupported or \
-            not (family.signature in (HASH58, HASH72, HASH_AB) or family.artwork):
-        return None
-    wanted = {"classic": "classic_1", "nano_6": "nano_5", "nano_7": "nano_5",
-              "video": "video_1"}.get(key, key)
-    for number, (_, _, generation) in sorted(model_table().items()):
-        if GENERATIONS.get(generation) == wanted:
-            return "x" + number
-    return None

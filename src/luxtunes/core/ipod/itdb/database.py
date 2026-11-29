@@ -1,8 +1,8 @@
 """An iPod's database, opened and saved by LuxTunes' own engine.
 
-It answers to the same calls as gpod.Database (libgpod), so the sync code
-works with either: tracks(), new_track(), copy_file(), set_artwork(),
-write()... A "pointer" here is the Track itself (its .contents is itself).
+The sync code calls tracks(), new_track(), copy_file(), set_artwork(),
+write()... (once the same calls as libgpod's, which LuxTunes used before). A
+"pointer" here is the Track itself (its .contents is itself).
 
 Saving is careful:
   - the new song list is read back before it replaces the old one, and
@@ -19,7 +19,8 @@ Covers the iPods whose song list is a plain iTunesDB (the 1st–5.5th
 generation, mini, photo, classic and nano 1st–4th generation; hash58 for the
 classic and nano 3rd/4th) and the nano 5th–7th generation, whose song list
 is compressed (iTunesCDB) and also kept in SQLite (sqlitedb.py), signed with
-hash72 (5th) or hashAB (6th/7th). The shuffles' iTunesSD isn't written yet.
+hash72 (5th) or hashAB (6th/7th). The shuffles get their own song list too
+(iTunesSD, shuffle.py), which is what they play from.
 """
 
 from __future__ import annotations
@@ -72,8 +73,6 @@ def supports(family_key: str, signature: str) -> bool:
     from luxtunes.core.ipod import models
     if family_key in SQLITE_FAMILIES:
         return True
-    if family_key.startswith("shuffle"):          # (their iTunesSD isn't written yet)
-        return False
     return signature in (models.NO_SIGNATURE, models.HASH58)
 
 
@@ -130,6 +129,8 @@ class Database:
         from luxtunes.core.ipod import models
         self.read_only = read_only
         self.sqlite = family_key in SQLITE_FAMILIES
+        from luxtunes.core.ipod.itdb import shuffle
+        self.shuffle = shuffle.FORMATS.get(family_key)    # its iTunesSD's layout, if a shuffle
         self.root = Path(mountpoint)
         self.mountpoint = mountpoint
         self.family_key = family_key
@@ -143,6 +144,7 @@ class Database:
         self.itunes = self.root / "iPod_Control" / "iTunes"
         self.art_folder = self.root / "iPod_Control" / "Artwork"
         self._otg_files: list[Path] = []
+        self._shuffle_stats: Path | None = None
         self.db = self._read_song_list()
         self._read_since_last_sync()
         self.art: artwork.ArtworkDB | None = None
@@ -212,7 +214,10 @@ class Database:
         return info
 
     def _read_since_last_sync(self) -> None:
-        """Play Counts and On-The-Go playlists, which the iPod wrote (as libgpod does)."""
+        """Play Counts and On-The-Go playlists, which the iPod wrote (as libgpod does);
+        a shuffle's iTunesStats."""
+        if self.shuffle:
+            self._read_shuffle_stats()
         for name, merge in (("Play Counts", merge_play_counts),
                             ("PlayCounts.plist", merge_play_counts_plist)):
             path = self.itunes / name
@@ -238,6 +243,19 @@ class Database:
                 playlist = Playlist(f"On-The-Go {len(self._otg_files)}")
                 playlist.items = items
                 self.db.playlists.append(playlist)
+
+    def _read_shuffle_stats(self) -> None:
+        from luxtunes.core.ipod.itdb import shuffle
+        stats, sd = self.itunes / "iTunesStats", self.itunes / "iTunesSD"
+        try:
+            if not (stats.exists() and sd.exists()):
+                return
+            merged = shuffle.merge_stats(self.db, sd.read_bytes(), stats.read_bytes())
+        except OSError as error:
+            log.warning("couldn't read the shuffle's plays: %s", error)
+            return
+        self._shuffle_stats = stats
+        log.info("iTunesStats: %d songs played on the shuffle", merged)
 
     def _read_artwork(self) -> None:
         wanted = artwork.formats_for(self.family_key)
@@ -569,6 +587,12 @@ class Database:
                     plain.unlink()
             else:
                 write_atomic(plain, b"")                # the 5th generation: an empty one
+        if self.shuffle:                                # what the shuffle itself plays from
+            from luxtunes.core.ipod.itdb import shuffle
+            write_atomic(self.itunes / "iTunesSD", shuffle.write_itunes_sd(self.db, self.shuffle))
+            if self._shuffle_stats is not None:         # its plays are in the song list now
+                self._shuffle_stats.unlink(missing_ok=True)
+                self._shuffle_stats = None
         for otg in self._otg_files:                     # now part of the song list
             try:
                 otg.unlink()

@@ -13,8 +13,8 @@ iPod's id for it, so the next sync sees the iPod's copy as the same song
 instead of removing it and copying it again. Nothing on the iPod changes, so
 iPods that can only be read (formatted for Mac) work too.
 
-Reading the iPod uses libgpod (gpod.py); the rest has no libgpod in it, so
-it's unit-tested directly.
+The iPod is read with LuxTunes' own engine (itdb/), opened only to read, so
+any iPod will do.
 """
 
 from __future__ import annotations
@@ -62,15 +62,15 @@ def persistent_id(dbid: int) -> str | None:
     return f"{dbid:016X}" if dbid else None
 
 
-# ---- What's on the iPod (libgpod) ------------------------------------------------------
+# ---- What's on the iPod -----------------------------------------------------------------
 
 def read_songs(db) -> list[IPodSong]:
-    """Every song in the iPod's database (either engine's) whose file is there."""
-    from luxtunes.core.ipod import gpod
+    """Every song in the iPod's database whose file is there."""
+    from luxtunes.core.ipod.itdb import itunesdb
     from luxtunes.core.ipod.sync import get_str
-    kinds = {gpod.MEDIATYPE_MOVIE: "movie", gpod.MEDIATYPE_PODCAST: "podcast",
-             gpod.MEDIATYPE_AUDIOBOOK: "audiobook", gpod.MEDIATYPE_TVSHOW: "tvshow",
-             gpod.MEDIATYPE_MUSICVIDEO: "movie"}
+    kinds = {itunesdb.MEDIATYPE_MOVIE: "movie", itunesdb.MEDIATYPE_PODCAST: "podcast",
+             itunesdb.MEDIATYPE_AUDIOBOOK: "audiobook", itunesdb.MEDIATYPE_TVSHOW: "tvshow",
+             itunesdb.MEDIATYPE_MUSICVIDEO: "movie"}
     songs = []
     for pointer in db.tracks():
         path = db.file_of(pointer)
@@ -102,17 +102,10 @@ def read_songs(db) -> list[IPodSong]:
     return songs
 
 
-def read_ipod(mountpoint: str, model_hint: str | None = None,
-              sysinfo_extended: bytes | None = None) -> list[IPodSong]:
-    """The iPod's songs, read with libgpod, or LuxTunes' own engine where
-    there's no libgpod (Windows)."""
-    from luxtunes.core.ipod import gpod
-    if not gpod.available():
-        from luxtunes.core.ipod.itdb import database
-        with database.Database(mountpoint, read_only=True) as db:
-            return read_songs(db)
-    with gpod.Database(mountpoint, model_hint=model_hint,
-                       sysinfo_extended=sysinfo_extended) as db:
+def read_ipod(mountpoint: str) -> list[IPodSong]:
+    """The iPod's songs."""
+    from luxtunes.core.ipod.itdb import database
+    with database.Database(mountpoint, read_only=True) as db:
         return read_songs(db)
 
 

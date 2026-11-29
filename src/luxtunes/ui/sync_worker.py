@@ -15,7 +15,8 @@ import threading
 from PySide6.QtCore import QThread, Signal
 
 from luxtunes.core import db, sync_log
-from luxtunes.core.ipod import gpod, settings as ipod_settings, sync as ipod_sync
+from luxtunes.core.ipod import settings as ipod_settings, sync as ipod_sync
+from luxtunes.core.ipod.errors import IPodDatabaseError
 
 
 class SyncWorker(QThread):
@@ -102,7 +103,7 @@ class SyncWorker(QThread):
             log.info("stopped")
             report = ipod_sync.SyncReport(cancelled=True)
             self.succeeded.emit(report)
-        except (gpod.GpodError, OSError) as error:
+        except (IPodDatabaseError, OSError) as error:
             log.exception("the sync didn't finish")
             self.failed.emit(str(error))
         except Exception as error:          # never let a crash in the thread go unreported

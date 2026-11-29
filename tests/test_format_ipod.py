@@ -117,10 +117,10 @@ def test_a_damaged_nano_5th_generation_without_its_secret_is_left_alone(tmp_path
     assert (itunes / "iTunesCDB").read_bytes() == b"\xff" * 300           # nothing removed
 
 
-def test_shuffles_and_touches_are_refused(tmp_path):
+def test_touches_are_refused(tmp_path):
     mount = fake_ipod(tmp_path)
-    for family_key, words in (("shuffle_2", "shuffle"), ("touch", "different way")):
-        ipod = the_ipod(mount, family_key)
-        assert words in format_ipod.can_format(ipod)
-        with pytest.raises(IPodDatabaseError):
-            format_ipod.format_ipod(ipod)
+    ipod = the_ipod(mount, "touch")
+    assert "different way" in format_ipod.can_format(ipod)
+    assert format_ipod.can_format(the_ipod(mount, "shuffle_2")) is None      # (see test_ipod_shuffle)
+    with pytest.raises(IPodDatabaseError):
+        format_ipod.format_ipod(ipod)

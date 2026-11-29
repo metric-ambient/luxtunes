@@ -113,15 +113,14 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   music, podcasts, audiobooks, and, on models that show them, videos and photos. Play
   counts and ratings come back from the iPod, and missing album artwork is put back at the
   next sync. An iPod synced with another computer? LuxTunes offers to add its songs that
-  aren't in your library, with their play counts and ratings. Before syncing a nano 6th or
-  7th generation, LuxTunes keeps a copy of its song list in case it needs to be put back.
+  aren't in your library, with their play counts and ratings. Before every sync, LuxTunes
+  keeps a copy of the iPod's song list in case it needs to be put back.
   Keep FLACs in your library: songs the iPod can't play are converted as they sync, to AAC
   or (your choice) Apple Lossless, and your library's files are never changed.
   (The iPod touch can't be supported.)
-- **A new iPod sync engine (experimental),** in Preferences → Advanced: LuxTunes' own way of
-  writing the iPod's song list, album artwork and signatures, in place of libgpod. It covers
-  every iPod above except the shuffles, keeps a copy of the song list before each sync, and
-  checks what it wrote by reading it back. libgpod stays the default for now.
+- **LuxTunes' own iPod engine:** LuxTunes writes the iPod's song list, album artwork, photos,
+  and signatures itself (ported from ZenPod), so iPod sync needs nothing extra installed. It
+  checks what it wrote by reading it back.
 - **iPods that also run Rockbox or RepriseOS:** one normal sync serves every firmware on the
   iPod. RepriseOS is built on Apple's own software and reads the same song list; it's
   expected to work but hasn't been tested yet. For Rockbox, LuxTunes also writes your
@@ -172,7 +171,6 @@ short guides to everything.
 |---|---|
 | `ffmpeg` | movies and TV shows, MP3, AAC and iPod versions, Sound Check, covers for Rockbox |
 | `cdparanoia` | importing CDs |
-| `libgpod-common` | iPod sync |
 
 **Updating:** Help → Check for Updates…. LuxTunes asks before it goes online, downloads
 the new version, and uses it the next time you open LuxTunes. To have it check by itself
@@ -236,7 +234,7 @@ music.
 | Interface and playback | Qt 6 via [PySide6](https://doc.qt.io/qtforpython-6/) (Qt Multimedia, FFmpeg) |
 | Tags | [mutagen](https://mutagen.readthedocs.io/) |
 | Equalizer | [NumPy](https://numpy.org/) |
-| iPod | [libgpod](https://sourceforge.net/projects/gtkpod/), or LuxTunes' own engine (`core/ipod/itdb/`, ported from [ZenPod](https://github.com/ishiichan-dayo/ZenPod)) |
+| iPod | LuxTunes' own engine (`core/ipod/itdb/`, ported from [ZenPod](https://github.com/ishiichan-dayo/ZenPod)) |
 | iPod nano 6th/7th generation signature | a Python translation of [hashab](https://github.com/dstaley/hashab) by Dylan Staley |
 | CDs | cdparanoia and FFmpeg; names from [MusicBrainz](https://musicbrainz.org/) |
 | Lyrics | [LRCLIB](https://lrclib.net/), only when you ask |
@@ -245,12 +243,12 @@ music.
 ```
 src/luxtunes/
     core/          library database, tags, organizing, smart playlists, CDs, sound, updates
-    core/ipod/     iPod sync (libgpod); models.py says what each model can do
-    core/ipod/itdb/  LuxTunes' own iPod engine (song list, artwork, signatures, nano SQLite)
+    core/ipod/     iPod sync; models.py says what each model can do
+    core/ipod/itdb/  LuxTunes' own iPod engine (song list, artwork, photos, signatures, shuffles, nano SQLite)
     core/android/  Android sync (over USB file transfer)
     importer/      iTunes library import
     ui/            the Qt interface
-    resources/     icon and licence
+    resources/     icon and license
 packaging/         install.sh / uninstall.sh, appimage/ (the ready-to-run app)
 docs/              the LuxTunes folder format on Android devices (read by the Android app)
 tests/
@@ -268,10 +266,10 @@ uses the EDON-R hash from Aleksey Kravchenko's [RHash](https://github.com/rhash/
 
 iPod database formats ported from [ZenPod](https://github.com/ishiichan-dayo/ZenPod) by
 ishiichan-dayo (GPL-3.0-or-later), which builds on
-[libgpod](https://sourceforge.net/projects/gtkpod/). LuxTunes' new iPod engine
-(`core/ipod/itdb/`: the song list, album artwork, the hash58 and hash72 signatures and the
-newer nanos' SQLite library) is a Python port of ZenPod's code, and was checked against
-libgpod's own output.
+[libgpod](https://sourceforge.net/projects/gtkpod/). LuxTunes' iPod engine
+(`core/ipod/itdb/`: the song list, album artwork, photos, the shuffle's song list, the hash58
+and hash72 signatures, and the newer nanos' SQLite library) is a Python port of ZenPod's
+code, and was checked against libgpod's own output while LuxTunes still used libgpod.
 
 ## License
 

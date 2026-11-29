@@ -54,8 +54,11 @@ THIRD_PARTY = [
     ("LAME", "the MP3 encoder inside FFmpeg", "GNU LGPL v2 or later", "https://lame.sourceforge.io/"),
     ("cdparanoia", "reading audio CDs (used as a separate program)", "GNU GPL v2 or later",
      "https://www.xiph.org/paranoia/"),
-    ("libgpod", "reading and writing iPod databases", "GNU LGPL v2 or later",
-     "https://sourceforge.net/projects/gtkpod/"),
+    ("ZenPod", "LuxTunes' iPod engine is ported from it: song lists, artwork, photos, "
+     "and the shuffle's song list", "GNU GPL v3 or later",
+     "https://github.com/ishiichan-dayo/ZenPod"),
+    ("libgpod", "the iPod database formats LuxTunes' iPod engine follows (its code isn't "
+     "included)", "GNU LGPL v2 or later", "https://sourceforge.net/projects/gtkpod/"),
     ("hashab by Dylan Staley", "signing the iPod nano 6th and 7th generation's song list "
      "(translated into Python in LuxTunes)", "The Unlicense (public domain)", "https://github.com/dstaley/hashab"),
     ("RHash (EDON-R)", "a hash inside hashab, by Aleksey Kravchenko", "BSD Zero Clause",

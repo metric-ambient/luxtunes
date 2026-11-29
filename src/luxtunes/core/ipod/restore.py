@@ -1,0 +1,328 @@
+"""Restore from Firmware: writing Apple's firmware onto an iPod.
+
+Which iPods: the ones whose firmware lives in a hidden first partition of the
+iPod's own disk, ahead of the music partition: the iPod (1st to 5.5th
+generation), iPod photo and iPod with color display, iPod mini, and iPod nano
+(1st generation). For these the firmware file (.ipsw, a zip) holds one
+"Firmware-…" image, and restoring the firmware means writing that image to
+the start of the hidden partition, which is what iTunes did. The iPod then
+installs it the next time it starts. Rockbox's ipodpatcher reads and writes
+the same partition.
+
+The later iPods (iPod classic, iPod nano from the 2nd generation, every iPod
+shuffle) take their firmware through Apple's own restore mode over USB, with
+checks inside the iPod that only iTunes or Finder pass. LuxTunes does not
+write firmware to those.
+
+Writing to a disk directly needs an administrator, so the writing is done by
+WRITER, a small program run with the administrator's permission: pkexec on
+Linux, the Windows administrator prompt (UAC), or the Mac's administrator
+password prompt. It is standard-library Python only, and it checks everything
+again itself before writing:
+- the image is the one LuxTunes extracted (its SHA-256 is passed along);
+- the disk has a Windows (MBR) partition table whose first partition is the
+  iPod's firmware partition (type 0), and that partition already starts
+  with Apple's firmware header, so no other disk is ever written to;
+- the image fits in that partition.
+After writing it reads the image back and compares it.
+
+The music partition is not touched: songs, playlists, and other files stay.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+from luxtunes.core.ipod.firmware import Firmware
+
+# iPods whose firmware is a partition image (their UpdaterFamilyID): 1st and 2nd
+# generation, 3rd, 4th (and Rev A), photo, color display, 5th (and Rev A), 5.5th,
+# mini 1st generation (and Rev A), mini 2nd generation, nano 1st generation
+# (and Rev A).
+RESTORABLE = frozenset({1, 2, 4, 10, 5, 11, 13, 20, 25, 3, 6, 7, 14, 17})
+
+HEADER = b"{{~~"          # Apple's firmware partition starts with a text "STOP" sign,
+MAGIC_AT, MAGIC = 0x100, b"]ih["          # then its directory of images.
+
+WRITER_FLAG = "--luxtunes-firmware-writer"
+
+
+class RestoreError(Exception):
+    """Why the firmware could not be written, in words for the person using LuxTunes."""
+
+
+def can_restore(firmware: Firmware) -> bool:
+    return firmware.updater_family in RESTORABLE
+
+
+def extract_image(ipsw: str | Path, firmware: Firmware, folder: str | Path) -> Path:
+    """The firmware image from inside the .ipsw, saved in folder. The .ipsw must
+    already have passed firmware.check_file."""
+    try:
+        with zipfile.ZipFile(ipsw) as archive:
+            names = [n for n in archive.namelist() if n.startswith("Firmware-")]
+            if len(names) != 1:
+                raise RestoreError("The firmware file does not hold one firmware image.")
+            data = archive.read(names[0])
+    except (OSError, zipfile.BadZipFile) as error:
+        raise RestoreError(f"The firmware file could not be opened ({error}).") from error
+    if not data.startswith(HEADER) or data[MAGIC_AT:MAGIC_AT + 4] != MAGIC:
+        raise RestoreError("The firmware image inside the file is not one LuxTunes can write.")
+    path = Path(folder) / names[0]
+    path.write_bytes(data)
+    return path
+
+
+# ---- Which disk the iPod is ----
+
+def disk_of(mountpoint: str) -> str:
+    """The whole disk that holds the iPod's music partition: /dev/sdb on Linux,
+    \\\\.\\PhysicalDrive2 on Windows, /dev/rdisk3 on a Mac."""
+    if sys.platform == "win32":
+        return _windows_disk(mountpoint)
+    if sys.platform == "darwin":
+        return _mac_disk(mountpoint)
+    return _linux_disk(mountpoint)
+
+
+def _linux_disk(mountpoint: str) -> str:
+    dev = os.stat(mountpoint).st_dev
+    sysfs = Path(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}")
+    try:
+        partition = sysfs.resolve()
+    except OSError as error:
+        raise RestoreError("LuxTunes could not find the iPod's disk.") from error
+    if not (partition / "partition").exists():
+        raise RestoreError("The iPod's music partition is not on a partitioned disk.")
+    return "/dev/" + partition.parent.name
+
+
+def _windows_disk(mountpoint: str) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    class StorageDeviceNumber(ctypes.Structure):
+        _fields_ = [("DeviceType", wintypes.DWORD), ("DeviceNumber", wintypes.DWORD),
+                    ("PartitionNumber", wintypes.DWORD)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    volume = "\\\\.\\" + mountpoint.rstrip("\\/")              # \\.\E:
+    handle = kernel32.CreateFileW(volume, 0, 3, None, 3, 0, None)   # no access needed
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise RestoreError("LuxTunes could not find the iPod's disk.")
+    try:
+        number = StorageDeviceNumber()
+        returned = wintypes.DWORD()
+        ok = kernel32.DeviceIoControl(wintypes.HANDLE(handle), 0x2D1080,  # GET_DEVICE_NUMBER
+                                      None, 0, ctypes.byref(number), ctypes.sizeof(number),
+                                      ctypes.byref(returned), None)
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+    if not ok:
+        raise RestoreError("LuxTunes could not find the iPod's disk.")
+    return f"\\\\.\\PhysicalDrive{number.DeviceNumber}"
+
+
+def _mac_disk(mountpoint: str) -> str:
+    import plistlib
+    try:
+        out = subprocess.run(["diskutil", "info", "-plist", mountpoint],
+                             capture_output=True, check=True).stdout
+        whole = plistlib.loads(out)["ParentWholeDisk"]
+    except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as error:
+        raise RestoreError("LuxTunes could not find the iPod's disk.") from error
+    return f"/dev/r{whole}"
+
+
+# ---- Running the writer with an administrator's permission ----
+
+def write_firmware(mountpoint: str, image: Path) -> str:
+    """Write the image to the iPod's firmware partition, asking for an
+    administrator's permission. Returns the writer's message on success;
+    raises RestoreError otherwise."""
+    disk = disk_of(mountpoint)
+    sha256 = hashlib.sha256(image.read_bytes()).hexdigest()
+    with tempfile.TemporaryDirectory(prefix="luxtunes-restore-") as folder:
+        report = Path(folder) / "report.json"
+        args = ["--disk", disk, "--image", str(image), "--sha256", sha256,
+                "--report", str(report)]
+        _run_as_administrator(args, Path(folder))
+        try:
+            result = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise RestoreError("The firmware was not written: the administrator's permission "
+                               "was not given, or the writer stopped before it began.")
+    if not result.get("ok"):
+        raise RestoreError(result.get("message") or "The firmware was not written.")
+    return result.get("message", "")
+
+
+def _writer_file(folder: Path) -> Path:
+    path = folder / "luxtunes_firmware_writer.py"
+    path.write_text(WRITER, encoding="utf-8")
+    return path
+
+
+def _run_as_administrator(args: list[str], folder: Path) -> None:
+    if sys.platform == "win32":
+        if getattr(sys, "frozen", False):
+            _windows_runas(sys.executable, [WRITER_FLAG, *args])
+        else:
+            _windows_runas(sys.executable, ["-I", str(_writer_file(folder)), *args])
+        return
+    python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    command = [python, "-I", str(_writer_file(folder)), *args]
+    if sys.platform == "darwin":
+        shell = " ".join(shlex.quote(part) for part in command)
+        script = 'do shell script "{}" with administrator privileges'.format(
+            shell.replace("\\", "\\\\").replace('"', '\\"'))
+        subprocess.run(["osascript", "-e", script], capture_output=True)
+        return
+    try:
+        subprocess.run(["pkexec", *command], capture_output=True)
+    except FileNotFoundError:
+        raise RestoreError("LuxTunes asks for the administrator's permission with pkexec, "
+                           "which is not installed on this computer.") from None
+
+
+def _windows_runas(program: str, args: list[str]) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    class ShellExecuteInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG),
+                    ("hwnd", wintypes.HWND), ("lpVerb", wintypes.LPCWSTR),
+                    ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                    ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int),
+                    ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                    ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                    ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE),
+                    ("hProcess", wintypes.HANDLE)]
+
+    info = ShellExecuteInfo()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x40                                      # SEE_MASK_NOCLOSEPROCESS
+    info.lpVerb = "runas"
+    info.lpFile = program
+    info.lpParameters = subprocess.list2cmdline(args)
+    info.nShow = 0                                         # SW_HIDE
+    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+        return                          # permission not given: there is no report
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
+    kernel32.CloseHandle(info.hProcess)
+
+
+def run_writer(argv: list[str]) -> int:
+    """The packaged Windows app started with WRITER_FLAG (see __main__.py)."""
+    sys.argv = ["luxtunes_firmware_writer", *argv]
+    exec(compile(WRITER, "luxtunes_firmware_writer", "exec"), {"__name__": "__main__"})
+    return 0
+
+
+# The writer, run as an administrator. Standard-library Python only.
+WRITER = r'''
+import argparse, hashlib, json, os, struct, sys
+
+HEADER, MAGIC_AT, MAGIC = b"{{~~", 0x100, b"]ih["
+CHUNK = 1 << 20
+
+
+def sector_size(disk, f):
+    if sys.platform == "win32":
+        import ctypes, msvcrt
+        geometry = ctypes.create_string_buffer(24)
+        returned = ctypes.c_ulong()
+        handle = msvcrt.get_osfhandle(f.fileno())
+        if ctypes.windll.kernel32.DeviceIoControl(ctypes.c_void_p(handle), 0x70000, None, 0,
+                                                  geometry, 24, ctypes.byref(returned), None):
+            return struct.unpack_from("<I", geometry.raw, 20)[0]
+        return 512
+    if not os.path.exists(disk) or os.path.isfile(disk):
+        return 512                       # a disk image (LuxTunes' tests)
+    import fcntl
+    request = 0x40046418 if sys.platform == "darwin" else 0x1268   # DKIOCGETBLOCKSIZE / BLKSSZGET
+    try:
+        return struct.unpack("I", fcntl.ioctl(f.fileno(), request, b"\0" * 4))[0]
+    except OSError:
+        return 512
+
+
+def read_at(f, offset, length, sector):
+    start = offset - offset % sector
+    end = -(-(offset + length) // sector) * sector
+    f.seek(start)
+    data = f.read(end - start)
+    return data[offset - start:offset - start + length]
+
+
+def write(args):
+    image = open(args.image, "rb").read()
+    if hashlib.sha256(image).hexdigest() != args.sha256:
+        return "The firmware image changed after LuxTunes checked it. Nothing was written."
+    if not image.startswith(HEADER) or image[MAGIC_AT:MAGIC_AT + 4] != MAGIC:
+        return "That is not an iPod firmware image. Nothing was written."
+    with open(args.disk, "r+b", buffering=0) as f:
+        sector = sector_size(args.disk, f)
+        mbr = read_at(f, 0, 512, sector)
+        if mbr[:2] == b"ER":
+            return ("This iPod is formatted for Mac. LuxTunes can restore only iPods "
+                    "formatted for Windows. Nothing was written.")
+        if mbr[510:512] != b"\x55\xaa":
+            return "The iPod's disk has no partition table LuxTunes knows. Nothing was written."
+        kind, = struct.unpack_from("<B", mbr, 446 + 4)
+        start, count = struct.unpack_from("<II", mbr, 446 + 8)
+        if kind != 0 or start == 0 or count == 0:
+            return "The iPod's disk has no firmware partition. Nothing was written."
+        # The partition table counts in the disk's sectors; some iPods (the
+        # 5.5th generation) use 2048-byte sectors, where tools differ on the
+        # unit. Only a place that already holds Apple's firmware header is used.
+        place = None
+        for unit in dict.fromkeys((sector, 512)):
+            here = read_at(f, start * unit, MAGIC_AT + 4, sector)
+            if here.startswith(HEADER) and here[MAGIC_AT:MAGIC_AT + 4] == MAGIC:
+                place = (start * unit, count * unit)
+                break
+        if place is None:
+            return ("The iPod's firmware partition does not hold Apple's firmware header, "
+                    "so LuxTunes does not write to it. Nothing was written.")
+        offset, room = place
+        padded = image + b"\0" * (-len(image) % sector)
+        if len(padded) > room:
+            return "The firmware is larger than the iPod's firmware partition. Nothing was written."
+        f.seek(offset)
+        for at in range(0, len(padded), CHUNK):
+            f.write(padded[at:at + CHUNK])
+        os.fsync(f.fileno())
+        if read_at(f, offset, len(image), sector) != image:
+            return ("The firmware was written, but reading it back gave something different. "
+                    "Try again before you unplug the iPod.")
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("--disk", "--image", "--sha256", "--report"):
+        parser.add_argument(name, required=True)
+    args = parser.parse_args()
+    try:
+        problem = write(args)
+    except OSError as error:
+        problem = "The firmware could not be written (%s)." % (error.strerror or error)
+    result = {"ok": problem is None, "message": problem or "The firmware was written."}
+    with open(args.report, "w", encoding="utf-8") as out:
+        json.dump(result, out)
+
+
+if __name__ == "__main__":
+    main()
+'''

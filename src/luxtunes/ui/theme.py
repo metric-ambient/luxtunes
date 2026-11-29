@@ -412,6 +412,9 @@ QRadioButton::indicator:checked:disabled {
     background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 $base,
                                 stop:0.38 $base, stop:0.48 $text_disabled, stop:1 $text_disabled);
 }
+/* An option that's off because another one is: still readable (the dimmed text, as
+   tips are), while its greyed-out box shows it can't be ticked yet. */
+QCheckBox:disabled, QRadioButton:disabled { color: $text_dim; }
 QLabel#deviceHeading, QLabel#deviceCount { color: $text_dim; }
 QLabel#deviceNote { color: $text_dim; }
 QWidget#capacityPanel {

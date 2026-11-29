@@ -457,27 +457,24 @@ def test_one_ipod_syncs_at_a_time(window, monkeypatch):
                      "“Red iPod” is already syncing."]
 
 
-def test_ipods_sync_without_libgpod(window, monkeypatch):
-    """With no libgpod (always the case on Windows), LuxTunes' own engine syncs
-    the iPods it can write; only the others say why they can't be synced."""
+def test_ipods_the_engine_cant_write_say_so(window, monkeypatch):
+    """LuxTunes' own engine syncs every iPod it can write; any other says why."""
     from types import SimpleNamespace
 
-    from luxtunes.core import paths
-    from luxtunes.core.ipod import gpod, models
+    from luxtunes.core.ipod import models
+    from luxtunes.core.ipod.itdb import database
 
     def ipod(family_key, name):
         family = SimpleNamespace(signature=models.NO_SIGNATURE)
         return SimpleNamespace(identity=SimpleNamespace(family_key=family_key, name=name,
                                                         family=family))
 
-    monkeypatch.setattr(gpod, "available", lambda: False)
     assert window._cant_sync_ipod_here(ipod("video", "iPod with video")) is None
-    shuffle = ipod("shuffle_2g", "iPod shuffle (2nd generation)")
-    monkeypatch.setattr(paths, "WINDOWS", True)
-    assert window._cant_sync_ipod_here(shuffle) == \
-        "LuxTunes can't sync the iPod shuffle (2nd generation) on Windows yet."
-    monkeypatch.setattr(paths, "WINDOWS", False)
-    assert "sudo apt install libgpod-common" in window._cant_sync_ipod_here(shuffle)
+    assert window._cant_sync_ipod_here(ipod("shuffle_2", "iPod shuffle")) is None
+    # A model the engine couldn't write (none today) would say why.
+    monkeypatch.setattr(database, "supports", lambda family_key, signature: False)
+    assert window._cant_sync_ipod_here(ipod("future", "iPod of the future")) == \
+        "LuxTunes can't sync the iPod of the future yet."
 
 
 def test_format_and_restore_on_the_ipods_summary(window, tmp_path):
@@ -501,12 +498,15 @@ def test_format_and_restore_on_the_ipods_summary(window, tmp_path):
                 or page.sync_button.isEnabled())
     page.set_formatting(None)
     assert page.format_button.isEnabled() and page.sync_button.isEnabled()
-    # A 2009 or 2012 classic that doesn't say which: both files are offered.
+    # A 2009 or 2012 classic that doesn't say which: the newest of each.
     dialog = FirmwareDialog(ipod, "IPOD", window)
-    intro = dialog.findChildren(QLabel)[0].text()
-    assert "iPod_35.2.0.4.ipsw" in intro and "iPod_38.2.0.5.ipsw" in intro
-    dialog._copy_link()
-    assert QApplication.clipboard().text() == firmware.FIRMWARE_PAGE
+    shown = [label.text() for label in dialog.findChildren(QLabel)]
+    assert [t for t in shown if t.startswith("<b>")] == [
+        "<b>iPod classic (160 GB, 2009) 2.0.4</b>",
+        "<b>iPod classic (160 GB, 2012) 2.0.5</b>"]
+    newest = firmware.firmware_for(ipod)[0]
+    dialog._copy_link(newest.url)
+    assert QApplication.clipboard().text() == newest.url
     dialog.close()
 
 
@@ -770,7 +770,7 @@ def test_ipod_page_shows_rockbox_and_repriseos(window, tmp_path):
     assert page.dirty and not page.settings.rockbox
 
 
-def test_background_sync_with_libgpod(window, tmp_path, monkeypatch):
+def test_background_sync(window, tmp_path, monkeypatch):
     import time
 
     from PySide6.QtWidgets import QApplication, QMessageBox
@@ -782,11 +782,9 @@ def test_background_sync_with_libgpod(window, tmp_path, monkeypatch):
     played = []
     monkeypatch.setattr(sounds, "play_done_sound", lambda: played.append(True))
 
-    from luxtunes.core.ipod import device, gpod
-    if not gpod.available():
-        pytest.skip("libgpod isn't installed")
+    from luxtunes.core.ipod import device
     pytest.importorskip("mutagen")
-    from test_gpod import fake_ipod
+    from test_itdb import fake_ipod
 
     app = QApplication.instance()
     mount = fake_ipod(tmp_path)
