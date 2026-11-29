@@ -61,7 +61,7 @@ FORMAT_UNSPECIFIED = "{30000000-AE6C-4804-98BA-C57B46965FE7}"
 _libs = None
 _lock = threading.Lock()
 _local = threading.local()
-_protocols: dict[str, str] = {}          # pnp id -> protocol ("MTP: 1.00"), read once
+_protocols: dict[str, str] = {}          # pnp id -> "phone" or "not a phone", once known
 
 
 class WpdError(OSError):
@@ -80,6 +80,8 @@ def _modules():
             import comtypes.gen.PortableDeviceApiLib as port
             import comtypes.gen.PortableDeviceTypesLib as types
             _libs = (comtypes, comtypes.client, port, types)
+            log.info("Windows Portable Devices ready (comtypes %s)",
+                     getattr(comtypes, "__version__", "?"))
     return _libs
 
 
@@ -137,10 +139,24 @@ def device_ids() -> list[str]:
     count = ctypes.pointer(ctypes.c_ulong(0))
     manager.GetDevices(ctypes.POINTER(ctypes.c_wchar_p)(), count)
     if not count.contents.value:
+        _log_devices([])
         return []
     ids = (ctypes.c_wchar_p * count.contents.value)()
     manager.GetDevices(ctypes.cast(ids, ctypes.POINTER(ctypes.c_wchar_p)), count)
-    return [ids[i] for i in range(count.contents.value) if ids[i]]
+    found = [ids[i] for i in range(count.contents.value) if ids[i]]
+    _log_devices(found)
+    return found
+
+
+_seen_devices: list | None = None
+
+
+def _log_devices(found: list) -> None:
+    """Which portable devices Windows lists, each time that changes."""
+    global _seen_devices
+    if found != _seen_devices:
+        _seen_devices = list(found)
+        log.info("Windows lists %d portable device(s): %s", len(found), found or "none")
 
 
 def _open(pnp_id: str):
@@ -218,16 +234,40 @@ def _children(pnp_id: str, object_id: str) -> list[str]:
     return found
 
 
+DEVICE_TYPE = (DEVICE, 15)
+MEDIA_PLAYER, PHONE = 2, 3                 # WPD_DEVICE_TYPE values
+
+
+def _type(values) -> int | None:
+    try:
+        return int(values.GetUnsignedIntegerValue(_key(_modules()[3], DEVICE_TYPE)))
+    except Exception:
+        return None
+
+
 def is_phone(pnp_id: str) -> bool:
-    """An MTP device (a phone or player in File transfer mode), not a camera
-    (PTP) or a drive Windows also lists."""
+    """A phone or player in File transfer mode (MTP), not a camera (PTP) or a
+    drive (MSC: an iPod, a memory card) that Windows also lists. A device that
+    cannot be asked yet (still starting, or locked) is asked again next time."""
     if pnp_id not in _protocols:
         try:
-            _protocols[pnp_id] = _string(_properties(pnp_id, ROOT), DEVICE_PROTOCOL)
-        except Exception as error:
-            log.info("could not ask %s what it is: %s", pnp_id, error)
+            values = _properties(pnp_id, ROOT)
+        except Exception:
+            log.exception("could not ask %s what it is (asked again next time)", pnp_id)
             return False
-    return _protocols[pnp_id].upper().startswith("MTP")
+        protocol = _string(values, DEVICE_PROTOCOL).upper()
+        kind = _type(values)
+        if "MTP" in protocol:
+            verdict = "phone"
+        elif "MSC" in protocol or "PTP" in protocol:
+            verdict = "not a phone"
+        else:
+            verdict = "phone" if kind in (MEDIA_PLAYER, PHONE) else "not a phone"
+        _protocols[pnp_id] = verdict
+        log.info("portable device %s: protocol %r, type %r, maker %r, model %r: %s", pnp_id,
+                 protocol, kind, _string(values, DEVICE_MANUFACTURER),
+                 _string(values, DEVICE_MODEL), verdict)
+    return _protocols[pnp_id] == "phone"
 
 
 def device_key(pnp_id: str) -> str:
@@ -508,6 +548,10 @@ def find_phones():
             storages = {}
         phones.append(Phone(root, maker, model, serial,
                             {name: f"{root}/{name}" for name in storages}))
+    found = [(p.model_name, sorted(p.storages)) for p in phones]
+    if found != getattr(_local, "last_found", None):
+        _local.last_found = found
+        log.info("phones: %s", found or "none")
     return phones
 
 

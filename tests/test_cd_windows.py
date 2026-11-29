@@ -6,6 +6,7 @@ import array
 import math
 import struct
 import subprocess
+import sys
 
 import pytest
 
@@ -107,6 +108,7 @@ def test_a_track_is_ripped_and_encoded_on_windows(tmp_path, monkeypatch, drive):
     assert 800 < crossings / (len(music) / 44100) < 960
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in FFmpeg is a shell script")
 def test_ffmpeg_stopping_says_why_not_broken_pipe(tmp_path, monkeypatch, drive):
     """An FFmpeg that stops at once (as one without the raw audio reader did)
     gives its own message, not "[Errno 32] Broken pipe"."""

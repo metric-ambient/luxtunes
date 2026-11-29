@@ -42,7 +42,7 @@ import sqlite3
 import struct
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from luxtunes import __version__
 from luxtunes.core import artwork as artwork_reader
@@ -240,8 +240,9 @@ def _within(job, seconds: float) -> bool:
 def _remove_empty_folders(root: Path, relative: str, stop: str = MEDIA) -> None:
     """Remove the folders above a removed file while they're empty, up to (not
     including) root/stop."""
-    stop_path = Path(root) / stop
-    folder = Path(root) / Path(relative).parent
+    root = root if isinstance(root, PhonePath) else Path(root)
+    stop_path = root / stop
+    folder = root / PurePosixPath(relative).parent
     while folder != stop_path and stop_path in folder.parents:
         try:
             contained(root, folder.relative_to(root)).rmdir()     # only works when empty
@@ -309,7 +310,7 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
     media_root = organize.media_folder(conn)
     known = None
     for i, added in enumerate(merged.added):
-        label = added.details.get("name") or Path(added.path).stem
+        label = added.details.get("name") or PurePosixPath(added.path).stem
         tell("Adding songs from the phone…", i, len(merged.added), can_stop=False)
         try:
             source = contained(root, added.path)
@@ -857,7 +858,7 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
     ours = {f["path"].casefold() for f in files.values()} | \
         {c.casefold() for c in manifest.get("covers") or []}
     strays = sorted(p for p in present if p.casefold() not in ours
-                    and not Path(p).name.startswith(".")) if clean else []
+                    and not PurePosixPath(p).name.startswith(".")) if clean else []
     to_copy = [t for pid, t in wanted.items() if changed(pid, t)]
     log.info("to copy: %d (%.1f GB); to remove: %d, plus %d stray files", len(to_copy),
              sum(int(t.get("size") or 0) for t in to_copy) / 1e9, len(to_remove), len(strays))
@@ -867,7 +868,8 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
                         "Not in your sync settings" if pid in in_library
                         else "Not in your LuxTunes library")
                 for pid in to_remove]
-    removals += [Removal(Path(p).name, "", str(Path(p).parent.relative_to(MEDIA)),
+    removals += [Removal(PurePosixPath(p).name, "",
+                         str(PurePosixPath(p).parent.relative_to(MEDIA)),
                          "Not synced by LuxTunes") for p in strays]
     if confirm is not None and not confirm(len(to_copy), len(removals), removals):
         # Nothing on the phone changes, but its database still gets brought up
@@ -879,7 +881,7 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
 
     # 3. Take off what's no longer wanted (only ever inside the LuxTunes folder).
     gone = [(files[pid]["path"], pid, files[pid].get("name")) for pid in to_remove] + \
-           [(p, None, Path(p).name) for p in strays]
+           [(p, None, PurePosixPath(p).name) for p in strays]
     stuck: list[str] = []
     for i, (relative, pid, name) in enumerate(gone):
         # Stop works here too: what's removed so far is recorded below, and the
@@ -1028,7 +1030,7 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
             report.added += 1
             # The album's cover goes with its first song, so it's there even if
             # the sync is stopped later.
-            fresh.add(str(Path(relative).parent))
+            fresh.add(str(PurePosixPath(relative).parent))
             _add_cover(root, relative, track, source, manifest, report, new_covers)
             if report.added % SAVE_EVERY == 0:
                 # Now and then, the record of what's here (if LuxTunes is cut
@@ -1111,9 +1113,9 @@ def _add_cover(root: Path, relative: str, track: dict, source: str, manifest: di
     even if the sync is stopped; _write_covers sorts out the rest)."""
     if (track.get("media_kind") or "music") not in library.AUDIO_KINDS:
         return
-    folder = str(Path(relative).parent)
+    folder = str(PurePosixPath(relative).parent)
     covers = manifest.setdefault("covers", [])
-    if any(str(Path(c).parent) == folder for c in covers):
+    if any(str(PurePosixPath(c).parent) == folder for c in covers):
         return
     art = artwork_reader.read_embedded_artwork(source)
     st = _source_stat(source)
@@ -1295,7 +1297,7 @@ def _write_covers(root: Path, placed: dict, tracks: dict, manifest: dict,
 
     by_folder: dict[str, list[str]] = {}
     for pid, path in sorted(placed.items(), key=lambda item: item[1]):
-        by_folder.setdefault(str(Path(path).parent), []).append(pid)
+        by_folder.setdefault(str(PurePosixPath(path).parent), []).append(pid)
 
     manifest["art"] = cache                   # art_of adds to it
     covers: dict[str, str] = {}               # persistent id -> cover path
@@ -1322,10 +1324,10 @@ def _write_covers(root: Path, placed: dict, tracks: dict, manifest: dict,
         known = [(pid, song, art_of(pid, song)) for pid, song in songs]
         if not read_new:
             # After Stop: keep what's there; point songs at it from the record.
-            here = [c for c in old if str(Path(c).parent) == folder and exists(c)]
+            here = [c for c in old if str(PurePosixPath(c).parent) == folder and exists(c)]
             if not here:
                 continue
-            first = next((c for c in here if Path(c).stem == "cover"), sorted(here)[0])
+            first = next((c for c in here if PurePosixPath(c).stem == "cover"), sorted(here)[0])
             by_hash = {old_hashes[c]: c for c in here if c in old_hashes}
             for pid, _song, info in known:
                 covers[pid] = by_hash.get((info or {}).get("hash"), first)

@@ -26,6 +26,19 @@ PREFIX = "mtp:host="
 WINDOWS = sys.platform == "win32"
 
 
+_logged: set[str] = set()
+
+
+def _log_once(what: str) -> None:
+    """Log the error being handled, with where it happened, once per kind (phones
+    are looked for every few seconds)."""
+    import traceback
+    text = traceback.format_exc()
+    if text not in _logged:
+        _logged.add(text)
+        logging.getLogger(__name__).error("%s:\n%s", what, text)
+
+
 def gvfs_folder() -> Path:
     """Where GNOME's file manager mounts phones (none on Windows: not supported there yet)."""
     if not hasattr(os, "getuid"):
@@ -103,8 +116,8 @@ def find_phones(folder: Path | None = None) -> list[Phone]:
         try:
             from luxtunes.core.android import wpd
             return wpd.find_phones()
-        except Exception as error:            # (no comtypes, WPD not there...)
-            logging.getLogger(__name__).warning("could not look for phones: %s", error)
+        except Exception:                     # (no comtypes, WPD not there...)
+            _log_once("could not look for phones")
             return []
     folder = folder or gvfs_folder()
     phones = []
@@ -133,8 +146,8 @@ def mounted_names(folder: Path | None = None) -> set[str]:
         try:
             from luxtunes.core.android import wpd
             return wpd.phone_ids()
-        except Exception as error:
-            logging.getLogger(__name__).warning("could not look for phones: %s", error)
+        except Exception:
+            _log_once("could not list the phones")
             return set()
     try:
         return {n for n in os.listdir(folder or gvfs_folder()) if n.startswith(PREFIX)}

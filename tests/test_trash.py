@@ -1,7 +1,10 @@
 """Moving files to the Trash, and saying why when it can't."""
 
 import subprocess
+import sys
 from types import SimpleNamespace
+
+import pytest
 
 from luxtunes.core import trash
 
@@ -11,6 +14,7 @@ def _gio(monkeypatch, returncode, stderr=""):
         returncode=returncode, stderr=stderr))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux: the gio program")
 def test_trash_reasons(tmp_path, monkeypatch):
     song = tmp_path / "song.avi"
     song.write_bytes(b"x")

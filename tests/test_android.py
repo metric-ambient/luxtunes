@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+import sys
+from contextlib import closing
 
 import pytest
 
@@ -29,6 +31,7 @@ def small_library(tmp_path):
     return conn
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux: gvfs and USB folders")
 def test_finds_phones_the_desktop_shows(tmp_path):
     gvfs = tmp_path / "gvfs"
     (gvfs / "mtp:host=Google_Pixel_7_28141FDH2000XY" / "Internal shared storage").mkdir(parents=True)
@@ -65,10 +68,10 @@ def test_sync_puts_files_playlists_and_details_on_the_phone(tmp_path):
     assert (report.added, report.removed) == (3, 0) and not report.problems, report.problems
     songs = sorted(p.name for p in (root / "LuxTunes Media" / "Music").rglob("*.mp3"))
     assert songs == ["Caramel.mp3", "Rovers.mp3", "Westland.mp3"]
-    playlist = (root / "Playlists" / "Mix.m3u8").read_text()
+    playlist = (root / "Playlists" / "Mix.m3u8").read_text(encoding="utf-8")
     assert playlist.startswith("#EXTM3U") and "../LuxTunes Media/Music/The 1987/" in playlist
     assert playlist.index("Westland") < playlist.index("Rovers")    # playlist order kept
-    with sqlite3.connect(root / "library.db") as db:
+    with closing(sqlite3.connect(root / "library.db")) as db:
         rows = dict(db.execute("SELECT name, rating FROM tracks"))
         assert rows == {"Rovers": 60, "Caramel": 60, "Westland": 60}
         assert db.execute("SELECT name FROM playlists").fetchall() == [("Mix",)]
@@ -95,7 +98,7 @@ def test_plays_and_ratings_come_back_and_only_our_files_are_removed(tmp_path):
                  albums=[])
     got = {r["name"]: (r["play_count"], r["rating"]) for r in conn.execute("SELECT * FROM tracks")}
     assert got["Rovers"] == (2, 60) and got["Caramel"] == (1, 100)
-    assert json.loads((root / "changes.json").read_text())["tracks"] == []   # can't count twice
+    assert json.loads((root / "changes.json").read_text(encoding="utf-8"))["tracks"] == []   # can't count twice
     assert report.removed == 3 and mine.exists()
     assert not list((root / "LuxTunes Media").rglob("*.mp3"))
     assert not (root / "Playlists" / "Mix.m3u8").exists()
@@ -113,6 +116,7 @@ def test_edited_songs_are_copied_again(tmp_path):
     assert report.added == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux: gvfs and USB folders")
 def test_notices_a_file_transfer_device(tmp_path):
     usb = tmp_path / "usb"
     (usb / "1-2").mkdir(parents=True)
@@ -162,7 +166,7 @@ def test_nothing_outside_the_luxtunes_folder_is_ever_deleted(tmp_path):
     photo.parent.mkdir()
     photo.write_bytes(b"photo")
     # A tampered record pointing outside, and a link out of the media folder.
-    manifest = json.loads((root / ".luxtunes-sync.json").read_text())
+    manifest = json.loads((root / ".luxtunes-sync.json").read_text(encoding="utf-8"))
     manifest["files"]["FFFF000000000001"] = {"path": "../DCIM/photo.jpg", "name": "x"}
     manifest["covers"].append("../DCIM/photo.jpg")
     manifest["playlists"].append("../DCIM/photo.jpg")
@@ -171,7 +175,7 @@ def test_nothing_outside_the_luxtunes_folder_is_ever_deleted(tmp_path):
     report = run(conn, phone)
     assert photo.read_bytes() == b"photo"
     assert any("not inside the LuxTunes folder" in p for p in report.problems)
-    manifest = json.loads((root / ".luxtunes-sync.json").read_text())
+    manifest = json.loads((root / ".luxtunes-sync.json").read_text(encoding="utf-8"))
     assert "FFFF000000000001" not in manifest["files"]                # the bad entry is dropped
     for bad in ("../DCIM/photo.jpg", str(photo), "LuxTunes Media/Music/link.jpg"):
         with pytest.raises(sync.OutsideFolder):
@@ -198,7 +202,7 @@ def test_a_chosen_playlist_brings_its_songs_and_videos(tmp_path):
     assert report.added == 3 and not report.problems, report.problems
     names = sorted(p.name for p in (root / "LuxTunes Media").rglob("*.*"))
     assert names == ["Film.mkv", "Rovers.mp3", "Westland.mp3"]
-    playlist = (root / "Playlists" / "Mix.m3u8").read_text()
+    playlist = (root / "Playlists" / "Mix.m3u8").read_text(encoding="utf-8")
     assert "Film.mkv" in playlist and "Caramel" not in playlist
 
 
@@ -218,7 +222,8 @@ def test_entire_library_and_only_the_ticked_playlists(tmp_path):
 # ---- Format v2: smart rules out, playlists back --------------------------------------------
 
 def _db(root):
-    return sqlite3.connect(root / "library.db")
+    # (closed afterwards: Windows can't replace a file that is still open)
+    return closing(sqlite3.connect(root / "library.db"))
 
 
 def _changes(root, conn, playlists=(), tracks=(), library=None, added=None, edited=None):
@@ -314,7 +319,7 @@ def test_playlists_made_changed_and_deleted_on_the_phone(tmp_path):
     with _db(root) as out:
         assert out.execute("SELECT name FROM playlists WHERE id = '9F8E7D6C5B4A3921'"
                            ).fetchone() == ("Road Trip",)
-    assert json.loads((root / "changes.json").read_text()) == \
+    assert json.loads((root / "changes.json").read_text(encoding="utf-8")) == \
         {"version": 2, "tracks": [], "playlists": []}
     assert conn.execute("SELECT play_count FROM tracks WHERE name = 'Rovers'").fetchone()[0] == 1
 
@@ -387,7 +392,7 @@ def test_version_1_files_still_work_and_new_plays_arent_lost(tmp_path):
         {"version": 1, "tracks": [{"id": rovers, "plays": 2}]}))
     run(conn, phone)
     assert conn.execute("SELECT play_count FROM tracks WHERE name = 'Rovers'").fetchone()[0] == 2
-    assert json.loads((root / "changes.json").read_text()) == \
+    assert json.loads((root / "changes.json").read_text(encoding="utf-8")) == \
         {"version": 2, "tracks": [], "playlists": []}
     # The phone wrote again between reading and emptying: only the new plays stay.
     merged = changes.PhoneChanges(text="old", raw_tracks=[{"id": rovers, "plays": 2}])
@@ -437,7 +442,7 @@ def test_stopping_still_leaves_a_database_for_the_songs_copied(tmp_path):
         assert out.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
     assert (root / "Playlists").is_dir()
     # A player on the phone gets a changes.json to fill in, even on a first sync.
-    assert json.loads((root / "changes.json").read_text()) == \
+    assert json.loads((root / "changes.json").read_text(encoding="utf-8")) == \
         {"version": 2, "tracks": [], "playlists": []}
     assert settings.load_device(conn, phone.key).last_sync is None    # not a finished sync
 
@@ -654,7 +659,7 @@ def test_the_equalizer_goes_to_the_phone(tmp_path):
     library.update_track_fields(conn, 1, {"equalizer": "Jazz"})
     root = tmp_path / "phone" / "Internal shared storage" / "LuxTunes"
     run(conn, fake_phone(tmp_path))
-    with sqlite3.connect(root / "library.db") as out:
+    with closing(sqlite3.connect(root / "library.db")) as out:
         info = dict(out.execute("SELECT key, value FROM info"))
         assert info["equalizer_on"] == "1" and info["equalizer_preset"] == "Car"
         assert dict(out.execute("SELECT name, equalizer FROM tracks"))["Rovers"] == "Jazz"
@@ -675,7 +680,7 @@ def test_the_phones_equalizer_comes_back(tmp_path):
     phone = fake_phone(tmp_path)
     root = tmp_path / "phone" / "Internal shared storage" / "LuxTunes"
     run(conn, phone)
-    with sqlite3.connect(root / "library.db") as out:
+    with closing(sqlite3.connect(root / "library.db")) as out:
         assert dict(out.execute("SELECT key, value FROM info"))["equalizer_from_phone"] == "1"
     library.update_track_fields(conn, 1, {"equalizer": "Rock"})
     lid = sync.library_id(conn)
@@ -691,9 +696,9 @@ def test_the_phones_equalizer_comes_back(tmp_path):
     assert settings.on and settings.preset == "Car" and settings.names() == ["Jazz", "Car"]
     assert settings.manual.preamp == 1.0
     assert library.load_track(conn, 1)["equalizer"] is None      # Rock is gone from the list
-    left = json.loads((root / "changes.json").read_text())
+    left = json.loads((root / "changes.json").read_text(encoding="utf-8"))
     assert "equalizer" not in left                                 # delivered
-    with sqlite3.connect(root / "library.db") as out:
+    with closing(sqlite3.connect(root / "library.db")) as out:
         names = [r[0] for r in out.execute("SELECT name FROM equalizer_presets "
                                            "WHERE position IS NOT NULL ORDER BY position")]
         assert names == ["Jazz", "Car"]
@@ -756,7 +761,7 @@ def test_songs_added_on_the_phone_come_into_the_library(tmp_path):
             (NEW_PATH,)
         assert out.execute("SELECT value FROM info WHERE key = 'phone_imports'").fetchone() == \
             ("1",)
-    assert "added_tracks" not in json.loads((root / "changes.json").read_text())
+    assert "added_tracks" not in json.loads((root / "changes.json").read_text(encoding="utf-8"))
     again = run(conn, phone)
     assert (again.added, again.removed, again.imported) == (0, 0, [])
     assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 4
@@ -867,7 +872,7 @@ def test_details_edited_on_the_phone_are_saved_like_get_info(tmp_path):
         assert out.execute("SELECT album FROM tracks WHERE id = ?", (rovers,)).fetchone() == \
             ("Blue (Remastered)",)
         assert out.execute("SELECT value FROM info WHERE key = 'phone_edits'").fetchone() == ("1",)
-    assert "edited_tracks" not in json.loads((root / "changes.json").read_text())
+    assert "edited_tracks" not in json.loads((root / "changes.json").read_text(encoding="utf-8"))
 
 
 def test_details_edited_on_the_phone_for_another_library_are_left(tmp_path):
@@ -919,7 +924,7 @@ def test_a_songs_equalizer_preset_set_on_the_phone(tmp_path):
     report = run(conn, phone)
     assert conn.execute("SELECT equalizer FROM tracks WHERE name = 'Rovers'").fetchone()[0] is None
     assert len(report.problems) == 1                              # 3 isn't a name
-    assert "edited_tracks" not in json.loads((root / "changes.json").read_text())
+    assert "edited_tracks" not in json.loads((root / "changes.json").read_text(encoding="utf-8"))
 
 
 PNG_ART = b"\x89PNG\r\n\x1a\n" + b"\x01" * 64        # stands in for a PNG
@@ -945,7 +950,7 @@ def test_an_album_with_two_pictures_gets_a_cover_for_each(tmp_path, monkeypatch)
     covers = artwork()
     assert covers["ABCDEF0000000000"] == covers["ABCDEF0000000001"] == str(first.relative_to(root))
     assert covers["ABCDEF0000000002"] == str(second.relative_to(root))
-    manifest = json.loads((root / ".luxtunes-sync.json").read_text())
+    manifest = json.loads((root / ".luxtunes-sync.json").read_text(encoding="utf-8"))
     assert sorted(manifest["covers"]) == sorted([str(first.relative_to(root)),
                                                  str(second.relative_to(root))])
 
@@ -996,7 +1001,7 @@ def test_updating_luxtunes_doesnt_rewrite_every_cover(tmp_path, monkeypatch):
     root = _phone_root(tmp_path)
     run(conn, phone)
     record = root / ".luxtunes-sync.json"
-    manifest = json.loads(record.read_text())
+    manifest = json.loads(record.read_text(encoding="utf-8"))
     for key in ("art", "cover_hashes"):
         manifest.pop(key)
     manifest["no_cover"] = []
@@ -1083,7 +1088,7 @@ def test_a_stalled_phone_stops_the_sync_cleanly(tmp_path, monkeypatch):
     report = run(conn, phone)
     assert report.cancelled and len(calls) == 2 and report.added == 1
     assert any("stopped" in p and "Sync Logs" in p for p in report.problems)
-    manifest = json.loads((root / ".luxtunes-sync.json").read_text())
+    manifest = json.loads((root / ".luxtunes-sync.json").read_text(encoding="utf-8"))
     assert len(manifest["files"]) == 1                 # what got there is remembered
     monkeypatch.undo()
     report = run(conn, phone)                          # and the next sync finishes the job
@@ -1133,7 +1138,7 @@ def test_stop_while_removing_keeps_a_true_record(tmp_path):
         return not stop.is_set()
     report = sync.sync(conn, phone, record, progress, stop=stop)
     assert report.cancelled and report.removed == 1
-    manifest = json.loads((root / ".luxtunes-sync.json").read_text())
+    manifest = json.loads((root / ".luxtunes-sync.json").read_text(encoding="utf-8"))
     assert len(manifest["files"]) == 2                  # the two still there
     report = run(conn, phone)
     assert report.removed == 2 and not list((root / "LuxTunes Media").rglob("*.mp3"))
@@ -1146,7 +1151,7 @@ def test_each_sync_writes_a_log(tmp_path):
     folder = tmp_path / "Sync logs"
     with sync_log.SyncLog(folder, "Pixel 7") as path:
         logging.getLogger("luxtunes.core.android.sync").debug("copying a song")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "Pixel 7" in text and "copying a song" in text and "ended" in text
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     for i in range(sync_log.KEEP + 5):
@@ -1156,6 +1161,7 @@ def test_each_sync_writes_a_log(tmp_path):
     assert len(list(folder.glob("*.log"))) == sync_log.KEEP
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a shell script")
 def test_the_packaged_app_runs_the_copy_helper_itself(tmp_path, monkeypatch):
     """In the AppImage, sys.executable is LuxTunes, not Python: the helper is
     LuxTunes started with HELPER_FLAG (0.9.3 started it with Python's -I -c,
@@ -1321,7 +1327,7 @@ def test_library_renamed_on_the_phone(tmp_path):
     assert asked[-1] == (before, "Lantern Valley")
     assert lib.library_name(conn) == "Lantern Valley" and report.library_renamed == "Lantern Valley"
     assert info("library_name") == "Lantern Valley" and info("library_name_declined") is None
-    assert "library_name" not in json.loads((root / "changes.json").read_text())
+    assert "library_name" not in json.loads((root / "changes.json").read_text(encoding="utf-8"))
     # The same name again changes nothing, and isn't asked.
     send("Lantern Valley")
     report = sync_answering(True)
