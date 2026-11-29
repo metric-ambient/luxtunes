@@ -16,7 +16,16 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -127,6 +136,9 @@ def tile_list(height: int = 220) -> CheckList:
 
 
 ART_SIZE = 72
+# Between two lists side by side: enough that one list's "Show selected" (at
+# its right) is not read as part of the next list's title.
+COLUMN_GAP = 28
 
 
 def keep_space(widget):
@@ -297,9 +309,21 @@ class ListHeader(QWidget):
         self._set_link()
         self.apply_filter()
 
+    def changeEvent(self, event):
+        # A new theme or accent color: the link is drawn again in it (a link's
+        # color is fixed when its text is set, so it kept the color from before
+        # the theme was applied: a dark blue).
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+            self._set_link()
+        super().changeEvent(event)
+
     def _set_link(self):
         text = "Show all" if self.showing_selected else "Show selected"
-        self.link.setText(f'<a href="toggle" style="text-decoration: none;">{text}</a>')
+        from luxtunes.ui import theme
+        color = theme.current.get("highlight") or self.palette().color(
+            QPalette.ColorRole.Link).name()
+        self.link.setText(f'<a href="toggle" style="color: {color}; text-decoration: none;">'
+                          f'{text}</a>')
         self.link.setToolTip("Show every row of the list again" if self.showing_selected
                              else "Show only the rows ticked to sync")
 
@@ -754,20 +778,45 @@ class DevicePage(QWidget):
             return 0
 
     def _measure_phone(self):
+        """On another thread, as for an iPod: asking a phone can take minutes
+        (on Windows, while a sync is using it, or just after files were
+        removed), and asked here the whole window stopped responding. Until
+        the answer comes the page shows the last measure. While this phone is
+        syncing it is not asked at all: the sync has it, and the page is
+        filled again when the sync ends."""
         from luxtunes.core.android import device as android_device
         from luxtunes.core.android import sync as android_sync
-        storage = self.ipod.storage(self.settings.android_storage,
-                                    self.settings.android_storage_kind)
-        self._space = android_device.space(storage, android_sync.media_bytes(storage))
+        from luxtunes.ui import background
+        phone = self.ipod
+        self._space = self._spaces.get(phone.key)
+        if getattr(self, "_syncing_key", None) == phone.key:
+            return
+        storage = phone.storage(self.settings.android_storage,
+                                self.settings.android_storage_kind)
+
+        def measured(space):
+            if isinstance(space, Exception):
+                return                          # (unplugged meanwhile, ...)
+            self._spaces[phone.key] = space
+            if self.ipod is phone:              # still the phone on show
+                self._space = space
+                self._fill_summary()
+                self._refresh_plan()
+        background.run(lambda: android_device.space(storage, android_sync.media_bytes(storage)),
+                       measured, self)
 
     def set_syncing(self, key: str | None):
         """The iPod that's syncing (None: none). Its page can't start another
         sync; another iPod's Sync button stays usable and the main window
         explains that it has to wait."""
-        if key != getattr(self, "_syncing_key", None):
+        was = getattr(self, "_syncing_key", None)
+        if key != was:
             self._stopping = False                  # a new sync (or none): not stopping
         self._syncing_key = key
         self._update_buttons()
+        if was is not None and key != was and self.ipod is not None \
+                and self.ipod.key == was and self.is_android:
+            self._measure_phone()                   # (not asked while it synced)
 
     def set_formatting(self, key: str | None):
         """The iPod being formatted (None: none): its buttons wait until it's done."""
@@ -1090,7 +1139,7 @@ class DevicePage(QWidget):
         phone = self.ipod
         values = {"Name": self.record.name or phone.name,
                   "Capacity": ipod_device.format_gb(self._space.capacity)
-                  if self._space.capacity else "Unknown",
+                  if self._space is not None and self._space.capacity else "Unknown",
                   "Software Version": "Android",
                   "Serial Number": phone.serial or "Unknown",
                   "Model": phone.model_name}
@@ -1139,6 +1188,7 @@ class DevicePage(QWidget):
         self.music_lists = keep_space(QWidget())
         grid = QGridLayout(self.music_lists)
         grid.setContentsMargins(0, 10, 0, 0)
+        grid.setHorizontalSpacing(COLUMN_GAP)
         grid.setRowStretch(1, 1)
         grid.setRowStretch(3, 1)
         self._music_grid = grid
@@ -1237,6 +1287,7 @@ class DevicePage(QWidget):
         # Left: the shows (ticked = "selected shows"). Right: the episodes of
         # the show highlighted on the left; ticked ones always go.
         grid = QGridLayout()
+        grid.setHorizontalSpacing(COLUMN_GAP)
         grid.setRowStretch(1, 1)
         # A click on a show lists its episodes, so only its box ticks it.
         self.tv_shows = checklist(click_anywhere=False)
@@ -1321,6 +1372,7 @@ class DevicePage(QWidget):
         # Left: the shows (ticked = "selected podcasts"). Right: the episodes of
         # the show highlighted on the left; ticked ones always go to the iPod.
         grid = QGridLayout()
+        grid.setHorizontalSpacing(COLUMN_GAP)
         grid.setRowStretch(1, 1)
         # A click on a podcast shows its episodes, so only its box ticks it.
         self.podcast_shows = checklist(click_anywhere=False)

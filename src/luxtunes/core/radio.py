@@ -110,6 +110,12 @@ def current(conn: sqlite3.Connection) -> Radio | None:
     return Radio.from_json(get_setting(conn, STATE))
 
 
+def forget(conn: sqlite3.Connection) -> None:
+    """No Radio Mix: each time LuxTunes opens it starts without one, as Up Next
+    starts empty (Save as Playlist keeps a mix). Likes and dislikes stay."""
+    _save(conn, None)
+
+
 def _save(conn: sqlite3.Connection, radio: Radio | None) -> None:
     set_setting(conn, STATE, radio.to_json() if radio else None)
 

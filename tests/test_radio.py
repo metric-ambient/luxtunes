@@ -136,3 +136,15 @@ def test_discover_prefers_songs_you_rarely_play(tmp_path):
             total += sum(t.get("play_count") or 0 for t in radio.tracks(conn)[1:])
         plays[discover] = total
     assert plays[True] < plays[False]
+
+
+def test_forgetting_the_mix_keeps_likes_and_dislikes(tmp_path):
+    """Each time LuxTunes opens, the Radio Mix starts empty (as Up Next does);
+    likes and dislikes are kept."""
+    conn = small_library(tmp_path)
+    radio.start(conn, "song", song(conn, "Metalcore song 0"), rng=random.Random(5))
+    liked = song(conn, "Emo song 7")
+    radio.set_opinion(conn, liked["id"], 1)
+    radio.forget(conn)
+    assert radio.current(conn) is None and radio.tracks(conn) == []
+    assert [t["id"] for t in radio.feedback_tracks(conn)] == [liked["id"]]

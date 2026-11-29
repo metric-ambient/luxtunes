@@ -68,6 +68,76 @@ class WpdError(OSError):
     pass
 
 
+# ---- One thread, and one connection, per device ---------------------------------------
+#
+# Everything LuxTunes asks a device goes through one thread of its own, which
+# holds LuxTunes' only connection to it. Before, every thread that asked
+# (the sync, the device check every 2 seconds, the page measuring the free
+# space) opened a connection of its own and never closed it, and a phone with
+# many connections open from one program answered "The requested resource is
+# in use" to all of them for minutes on end. Asked from that thread, a
+# function runs at once; asked from any other, it waits its turn there.
+
+class _Worker:
+    def __init__(self, name: str):
+        import queue
+        self.jobs = queue.Queue()
+        self.thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while True:
+            job, args, kwargs, done, box = self.jobs.get()
+            try:
+                box.append((True, job(*args, **kwargs)))
+            except BaseException as error:          # handed to the caller, raised there
+                box.append((False, error))
+            done.set()
+
+    def call(self, job, *args, **kwargs):
+        if threading.current_thread() is self.thread:
+            return job(*args, **kwargs)
+        done, box = threading.Event(), []
+        self.jobs.put((job, args, kwargs, done, box))
+        done.wait()
+        ok, value = box[0]
+        if ok:
+            return value
+        raise value
+
+
+_workers: dict[str, _Worker] = {}
+MANAGER = "device list"                         # the thread that lists the devices
+
+
+def _worker(name: str) -> _Worker:
+    with _lock:
+        worker = _workers.get(name)
+        if worker is None:
+            worker = _workers[name] = _Worker(f"portable device {name[-24:]}")
+        return worker
+
+
+def _on_device(job):
+    """job(pnp_id, ...) runs on that device's own thread."""
+    import functools
+
+    @functools.wraps(job)
+    def asked(pnp_id, *args, **kwargs):
+        return _worker(pnp_id).call(job, pnp_id, *args, **kwargs)
+    return asked
+
+
+def _on_backend(method):
+    """A WpdBackend method runs on its device's own thread."""
+    import functools
+
+    @functools.wraps(method)
+    def asked(self, *args, **kwargs):
+        return _worker(self.pnp_id).call(method, self, *args, **kwargs)
+    return asked
+
+
 def _modules():
     """comtypes and the two WPD type libraries (made into Python modules once)."""
     global _libs
@@ -161,6 +231,10 @@ def _error(what: str, error: Exception) -> WpdError:
 
 def device_ids() -> list[str]:
     """The Plug and Play ids of every portable device Windows knows right now."""
+    return _worker(MANAGER).call(_device_ids_now)
+
+
+def _device_ids_now() -> list[str]:
     _com_ready()
     _, _, port, _ = _modules()
     manager = getattr(_local, "manager", None)
@@ -217,6 +291,7 @@ def _open(pnp_id: str):
     return device
 
 
+@_on_device
 def close(pnp_id: str) -> None:
     """Let go of the device in this thread (as when it is ejected)."""
     opened = getattr(_local, "devices", {}) or {}
@@ -324,6 +399,7 @@ def _patiently(job, *args, what: str | None = None):
                 _asking.pop(me, None)
 
 
+@_on_device
 def _properties(pnp_id: str, object_id: str):
     def ask():
         content = _open(pnp_id).Content()
@@ -378,6 +454,7 @@ def _raw(target, method: str):
     raise AttributeError(f"no COM method {method} on {type(target).__name__}")
 
 
+@_on_device
 def _children(pnp_id: str, object_id: str) -> list[str]:
     with device_lock(pnp_id):
         return _patiently(_children_now, pnp_id, object_id)
@@ -727,6 +804,11 @@ class WpdBackend(phonepath.Backend):
         return _number(values, STORAGE_CAPACITY), _number(values, STORAGE_FREE_SPACE)
 
 
+for _name in ("storages", "entries", "info", "read", "write", "make_folder", "remove",
+              "remove_many", "usage"):
+    setattr(WpdBackend, _name, _on_backend(getattr(WpdBackend, _name)))
+
+
 def _stream_for(resources, object_id, optimal, stream):
     """IPortableDeviceResources::GetStream for a file's contents: fills in
     `optimal` (the best block size) and `stream`. Either kind of key."""
@@ -772,30 +854,49 @@ def find_phones():
     from luxtunes.core.android.device import Phone
     phones = []
     for pnp_id in _not_ejected(device_ids()):
-        if not is_phone(pnp_id):
+        # A phone busy with something else (a sync waiting minutes for it):
+        # what was found last time, not waited for. Waiting held up noticing
+        # everything else plugged in meanwhile (an iPod) until the phone answered.
+        lock = device_lock(pnp_id)
+        if not lock.acquire(blocking=False):
+            if pnp_id in _last_phones:
+                phones.append(_last_phones[pnp_id])
             continue
-        try:
-            values = _properties(pnp_id, ROOT)
-        except Exception as error:
-            log.info("could not read %s: %s", pnp_id, error)
-            continue
-        maker = _string(values, DEVICE_MANUFACTURER)
-        model = _string(values, DEVICE_MODEL) or _string(values, DEVICE_FRIENDLY_NAME)
-        serial = _string(values, DEVICE_SERIAL_NUMBER) or device_key(pnp_id)
-        phone_backend = backend(pnp_id)
-        root = phonepath.PREFIX + device_key(pnp_id)
-        try:
-            storages = phone_backend.storages()
-        except Exception:
-            _log_once(f"could not read the storages of {pnp_id}")
-            storages = {}
-        phones.append(Phone(root, maker, model, serial,
-                            {name: f"{root}/{name}" for name in storages}))
+        lock.release()                   # (taken again on the device's own thread)
+        phone = _worker(pnp_id).call(_read_phone, pnp_id, Phone)
+        if phone is not None:
+            _last_phones[pnp_id] = phone
+            phones.append(phone)
     found = [(p.model_name, sorted(p.storages)) for p in phones]
     if found != getattr(_local, "last_found", None):
         _local.last_found = found
         log.info("phones: %s", found or "none")
     return phones
+
+
+_last_phones: dict = {}                  # pnp id -> the Phone found there last
+
+
+def _read_phone(pnp_id: str, Phone):
+    """A device.Phone for a portable device, or None if it is not a phone."""
+    if not is_phone(pnp_id):
+        return None
+    try:
+        values = _properties(pnp_id, ROOT)
+    except Exception as error:
+        log.info("could not read %s: %s", pnp_id, error)
+        return None
+    maker = _string(values, DEVICE_MANUFACTURER)
+    model = _string(values, DEVICE_MODEL) or _string(values, DEVICE_FRIENDLY_NAME)
+    serial = _string(values, DEVICE_SERIAL_NUMBER) or device_key(pnp_id)
+    phone_backend = backend(pnp_id)
+    root = phonepath.PREFIX + device_key(pnp_id)
+    try:
+        storages = phone_backend.storages()
+    except Exception:
+        _log_once(f"could not read the storages of {pnp_id}")
+        storages = {}
+    return Phone(root, maker, model, serial, {name: f"{root}/{name}" for name in storages})
 
 
 def phone_ids() -> set[str]:

@@ -45,7 +45,9 @@ the list plays and what plays next follows it.</li>
 <ul>
 <li>Right-click a song → <b>Start Radio Mix</b> → <b>From This Song</b>, <b>From This Album</b>
 or <b>From This Artist</b>. A mix of related songs from your library starts playing, under
-<i>PLAYING → Radio Mix</i> (“Ember Lane Radio”, say). Starting another one replaces it.</li>
+<i>PLAYING → Radio Mix</i> (“Ember Lane Radio”, say). Starting another one replaces it.
+Like Up Next, it starts empty each time LuxTunes opens: to keep a mix, save it as a
+playlist.</li>
 <li>Songs are related by genre (LuxTunes knows how about 3,300 genres connect), helped by
 your own playlists, plays, and ratings. Giving songs a genre helps a lot.</li>
 <li>It starts with 50 songs and keeps adding more near the end, so it doesn't stop.</li>

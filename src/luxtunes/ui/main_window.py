@@ -190,6 +190,7 @@ class MainWindow(QMainWindow):
     def __init__(self, conn: sqlite3.Connection):
         super().__init__()
         self.conn = conn
+        radio.forget(conn)                      # the Radio Mix starts empty, as Up Next does
         self.settings = QSettings("LuxTunes", "LuxTunes")
         self.setWindowTitle("LuxTunes")
         self.setMinimumSize(800, 450)

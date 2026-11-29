@@ -130,3 +130,63 @@ def test_a_slow_answer_is_told_while_it_is_awaited(monkeypatch, caplog):
     assert heard and heard[0] == "new folder"
     assert "after the last change on the phone (remove 3 items)" in caplog.text
     assert not wpd._asking.get(threading.get_ident())
+
+
+def test_a_phone_busy_syncing_does_not_hold_up_finding_devices(monkeypatch):
+    """While a sync has the phone (and waits minutes for it), looking for
+    devices gives the phone as last found instead of waiting for it, so an
+    iPod plugged in meanwhile shows up at once."""
+    import threading
+    monkeypatch.setattr(wpd, "device_ids", lambda: ["phone"])
+    monkeypatch.setattr(wpd, "_ejected", set())
+    monkeypatch.setattr(wpd, "_last_phones", {})
+    found = SimpleNamespace(model_name="Phone", storages={"Internal": "/wpd-phone/x/Internal"})
+    monkeypatch.setattr(wpd, "_read_phone", lambda pnp_id, Phone: found)
+    assert wpd.find_phones() == [found]                 # read, and remembered
+    monkeypatch.setattr(wpd, "_read_phone", lambda pnp_id, Phone: (_ for _ in ()).throw(
+        AssertionError("the busy phone was asked")))
+    held, release = threading.Event(), threading.Event()
+
+    def sync():                                         # a sync holding the phone
+        with wpd.device_lock("phone"):
+            held.set()
+            release.wait(5)
+    worker = threading.Thread(target=sync)
+    worker.start()
+    held.wait(5)
+    try:
+        assert wpd.find_phones() == [found]             # at once: as last found
+    finally:
+        release.set()
+        worker.join()
+
+
+def test_everything_asked_of_a_device_runs_on_its_own_thread():
+    """One thread (and so one connection) per device, whichever thread asks:
+    many connections from one program left a phone "in use" for minutes."""
+    import threading
+    seen = []
+
+    @wpd._on_device
+    def ask(pnp_id, n):
+        seen.append(threading.current_thread())
+        if n == 3:
+            raise OSError("not there")
+        return n * 2
+
+    results = []
+    askers = [threading.Thread(target=lambda n=n: results.append(ask("device-a", n)))
+              for n in range(3)]
+    for t in askers:
+        t.start()
+    for t in askers:
+        t.join()
+    assert sorted(results) == [0, 2, 4]
+    assert len(set(seen)) == 1 and seen[0] is not threading.current_thread()
+    try:
+        ask("device-a", 3)
+        raise AssertionError("the error should reach the caller")
+    except OSError as error:
+        assert str(error) == "not there"
+    ask("device-b", 1)
+    assert seen[-1] is not seen[0]                      # another device: its own thread
