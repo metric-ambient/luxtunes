@@ -505,8 +505,11 @@ def device_icon() -> QIcon:
 
 
 def phone_icon() -> QIcon:
-    return themed_icon(["phone", "phone-symbolic", "multimedia-player", "drive-removable-media"],
-                       QStyle.StandardPixmap.SP_DriveHDIcon)
+    """An Android phone: LuxTunes' own smartphone outline, in the text color.
+    (The icon themes' "phone" is a landline on Windows and a phone with keys
+    in Mint-Y, so it isn't used.)"""
+    from luxtunes.ui import line_icons, theme
+    return line_icons.icon("smartphone", theme.current["text"], 16)
 
 
 def cd_icon() -> QIcon:

@@ -255,18 +255,34 @@ def _guid(values, which) -> str:
     return str(found).upper() if found else ""
 
 
+def _raw(target, method: str):
+    """The COM method itself, without comtypes' handling of its arguments.
+    comtypes takes an argument marked [out] in the type library as one value it
+    makes itself, which is wrong for an array (IEnumPortableDeviceObjectIDs::Next
+    fills in many ids: "'LP_c_wchar_p' object cannot be interpreted as an
+    integer") and unclear for the streams, so those calls pass every argument
+    exactly as Windows defines it. comtypes names it _<interface>__com_<method>."""
+    suffix = f"__com_{method}"
+    for name in dir(target):
+        if name.endswith(suffix):
+            return getattr(target, name)
+    raise AttributeError(f"no COM method {method} on {type(target).__name__}")
+
+
 def _children(pnp_id: str, object_id: str) -> list[str]:
     content = _open(pnp_id).Content()
     found = []
     listing = content.EnumObjects(ctypes.c_ulong(0), object_id, None)
+    next_ids = _raw(listing, "Next")
     while True:
-        wanted = ctypes.c_ulong(64)
-        ids = (ctypes.c_wchar_p * wanted.value)()
-        fetched = ctypes.pointer(ctypes.c_ulong(0))
-        listing.Next(wanted, ctypes.cast(ids, ctypes.POINTER(ctypes.c_wchar_p)), fetched)
-        if not fetched.contents.value:
+        ids = (ctypes.c_wchar_p * 64)()
+        fetched = ctypes.c_ulong(0)
+        next_ids(64, ctypes.cast(ids, ctypes.POINTER(ctypes.c_wchar_p)), ctypes.byref(fetched))
+        if not fetched.value:
             break
-        found += [ids[i] for i in range(fetched.contents.value)]
+        found += [ids[i] for i in range(fetched.value)]
+        if fetched.value < 64:
+            break
     return found
 
 
@@ -395,18 +411,20 @@ class WpdBackend(phonepath.Backend):
         _, _, port, _ = _modules()
         try:
             resources = _open(self.pnp_id).Content().Transfer()
-            optimal = ctypes.pointer(ctypes.c_ulong(0))
+            optimal = ctypes.c_ulong(0)
             stream = ctypes.POINTER(port.IStream)()
-            stream, optimal = _ordered(_stream_for(resources, object_id, optimal, stream))
-            size = optimal.contents.value or BLOCK
-            stream = stream.value if hasattr(stream, "value") else stream
+            _stream_for(resources, object_id, optimal, stream)
+            size = optimal.value or BLOCK
+            read_into = _raw(stream, "RemoteRead")
             data = bytearray()
             buffer = (ctypes.c_ubyte * size)()
+            got = ctypes.c_ulong(0)
             while True:
-                buffer, length = stream.RemoteRead(buffer, ctypes.c_ulong(size))
-                if not length:
+                read_into(ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)), size,
+                          ctypes.byref(got))
+                if not got.value:
                     break
-                data += bytes(buffer[:length])
+                data += bytes(buffer[:got.value])
             return bytes(data)
         except Exception as error:
             raise _error(f"{parts[-1]} could not be read from the phone", error) from error
@@ -429,12 +447,13 @@ class WpdBackend(phonepath.Backend):
         _with_key(values, "SetGuidValue", OBJECT_FORMAT, _modules()[0].GUID(FORMAT_UNSPECIFIED))
         try:
             content = _open(self.pnp_id).Content()
-            optimal = ctypes.pointer(ctypes.c_ulong(0))
+            optimal = ctypes.c_ulong(0)
             stream = ctypes.POINTER(port.IStream)()
-            stream, optimal = _ordered(content.CreateObjectWithPropertiesAndData(
-                values, stream, optimal, ctypes.POINTER(ctypes.c_wchar_p)()))
-            block = optimal.contents.value or BLOCK
-            stream = stream.value if hasattr(stream, "value") else stream
+            cookie = ctypes.c_wchar_p()
+            _raw(content, "CreateObjectWithPropertiesAndData")(
+                values, ctypes.byref(stream), ctypes.byref(optimal), ctypes.byref(cookie))
+            block = optimal.value or BLOCK
+            write_from = _raw(stream, "RemoteWrite")
         except Exception as error:
             raise _error(f"{name} could not be started on the phone", error) from error
         wrote = 0
@@ -450,7 +469,11 @@ class WpdBackend(phonepath.Backend):
                 if not piece:
                     break
                 buffer = (ctypes.c_ubyte * len(piece)).from_buffer_copy(piece)
-                stream.RemoteWrite(buffer, ctypes.c_ulong(len(piece)))
+                written = ctypes.c_ulong(0)
+                write_from(ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)), len(piece),
+                           ctypes.byref(written))
+                if written.value != len(piece):
+                    raise OSError(5, f"the phone took {written.value} of {len(piece)} bytes")
                 wrote += len(piece)
                 if progress is not None:
                     progress(wrote, size, False)
@@ -483,8 +506,9 @@ class WpdBackend(phonepath.Backend):
             _with_key(values, "SetGuidValue", OBJECT_FORMAT,
                       _modules()[0].GUID(FORMAT_PROPERTIES_ONLY))
             try:
-                _call(_open(self.pnp_id).Content().CreateObjectWithPropertiesOnly,
-                      values, ctypes.POINTER(ctypes.c_wchar_p)())
+                new_id = ctypes.c_wchar_p()
+                _raw(_open(self.pnp_id).Content(), "CreateObjectWithPropertiesOnly")(
+                    values, ctypes.byref(new_id))
             except Exception as error:
                 raise _error(f"The folder {name} could not be made on the phone", error) \
                     from error
@@ -511,7 +535,7 @@ class WpdBackend(phonepath.Backend):
             except TypeError:
                 ids.Add(ctypes.byref(value))
             try:
-                _call(_open(self.pnp_id).Content().Delete, 0, ids, None)
+                _raw(_open(self.pnp_id).Content(), "Delete")(0, ids, None)
             except Exception as error:
                 raise _error(f"{parts[-1]} could not be removed from the phone", error) \
                     from error
@@ -529,34 +553,31 @@ class WpdBackend(phonepath.Backend):
 
 
 def _stream_for(resources, object_id, optimal, stream):
-    """resources.GetStream for the file's contents, with either kind of key."""
+    """IPortableDeviceResources::GetStream for a file's contents: fills in
+    `optimal` (the best block size) and `stream`. Either kind of key."""
     _, _, port, types = _modules()
+    get_stream = _raw(resources, "GetStream")
     refused = None
     for lib in (port, types):
         try:
-            return resources.GetStream(object_id, _key(lib, RESOURCE_DEFAULT), STGM_READ,
-                                       optimal, stream)
+            return get_stream(object_id, _key(lib, RESOURCE_DEFAULT), STGM_READ,
+                              ctypes.byref(optimal), ctypes.byref(stream))
         except (ctypes.ArgumentError, TypeError) as error:
             refused = error
     raise refused
 
 
-def _call(method, *args):
-    """Call a WPD method with its last (output) argument given, or, if comtypes
-    hands that output back itself instead, without it."""
-    try:
-        return method(*args)
-    except TypeError:
-        return method(*args[:-1])
+_logged: set[str] = set()
 
 
-def _ordered(result):
-    """CreateObjectWithPropertiesAndData's results (the stream, then the best
-    block size), whichever order comtypes gives them in."""
-    first, second = result[0], result[1]
-    if hasattr(first, "contents") and isinstance(first.contents, ctypes.c_ulong):
-        return second, first
-    return first, second
+def _log_once(what: str) -> None:
+    """Log the error being handled, with where it happened, once of each kind
+    (phones are looked at every few seconds)."""
+    import traceback
+    text = traceback.format_exc()
+    if text not in _logged:
+        _logged.add(text)
+        log.error("%s:\n%s", what, text)
 
 
 _backends: dict[str, WpdBackend] = {}
@@ -590,8 +611,8 @@ def find_phones():
         root = phonepath.PREFIX + device_key(pnp_id)
         try:
             storages = phone_backend.storages()
-        except Exception as error:
-            log.info("could not read the storages of %s: %s", pnp_id, error)
+        except Exception:
+            _log_once(f"could not read the storages of {pnp_id}")
             storages = {}
         phones.append(Phone(root, maker, model, serial,
                             {name: f"{root}/{name}" for name in storages}))
