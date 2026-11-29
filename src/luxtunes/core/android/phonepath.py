@@ -59,6 +59,20 @@ class Backend:
         """(capacity, free) of a storage, in bytes."""
         raise NotImplementedError
 
+    def remove_many(self, many: list[tuple[str, ...]]) -> dict:
+        """Several files (missing ones count as removed). Returns {parts: error}
+        for those that could not be removed. A backend that can remove them in
+        one request to the phone does so."""
+        errors = {}
+        for parts in many:
+            try:
+                self.remove(parts)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                errors[parts] = error
+        return errors
+
 
 _BACKENDS: dict[str, Backend] = {}
 
@@ -220,6 +234,20 @@ def disk_usage(storage) -> tuple[int, int]:
         return backend.usage(parts[0])
     usage = shutil.disk_usage(storage)
     return usage.total, usage.free
+
+
+def remove_files(paths: list[PhonePath]) -> dict:
+    """Remove files on a phone, as few requests as the backend allows. Returns
+    {path: error} for those that could not be removed."""
+    errors = {}
+    by_backend: dict[int, tuple[Backend, list]] = {}
+    for path in paths:
+        backend, parts = path._split()
+        by_backend.setdefault(id(backend), (backend, []))[1].append((path, parts))
+    for backend, items in by_backend.values():
+        failed = backend.remove_many([parts for _, parts in items])
+        errors.update({path: failed[parts] for path, parts in items if parts in failed})
+    return errors
 
 
 def copy_out(source: PhonePath, target: str) -> None:

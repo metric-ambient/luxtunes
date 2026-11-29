@@ -84,21 +84,27 @@ def relocate_media_folder(conn: sqlite3.Connection, old: str | os.PathLike,
                           new: str | os.PathLike) -> Relocation:
     """The LuxTunes Media folder now lives somewhere else (you moved or copied
     it): songs inside the old folder point to the same place in the new one.
-    Only songs whose file is really there are changed; files aren't moved."""
+    Only songs whose file is really there are changed; files aren't moved.
+
+    The old folder may be written the other system's way: a library brought
+    from Windows to Linux has songs at "C:\\Users\\…\\LuxTunes Media\\Music\\…",
+    and one brought the other way has "/home/…" paths. Both are understood
+    (relink.py compares paths part by part, ignoring capitals)."""
     from luxtunes.core.paths import find_file
-    old_root = Path(os.path.expanduser(str(old)))
-    new_root = Path(os.path.expanduser(str(new)))
+    from luxtunes.core.relink import _parts, apply_change
+    old_text = os.path.expanduser(str(old))
+    new_text = os.path.expanduser(str(new))
     result = Relocation()
-    if old_root == new_root:
+    change = (_parts(old_text), _parts(new_text))
+    if [p.casefold() for p in change[0]] == [p.casefold() for p in change[1]]:
         return result
     changes = []
     for track_id, location in conn.execute(
             "SELECT id, location FROM tracks WHERE location IS NOT NULL"):
-        try:
-            relative = Path(location).relative_to(old_root)
-        except ValueError:
+        moved = apply_change(location, change)
+        if moved is None:
             continue                                  # not in the old folder
-        target = find_file(str(new_root / relative))  # also finds a different capitalization
+        target = find_file(moved)                     # also finds a different capitalization
         if target is None:
             result.not_found += 1
         else:
@@ -106,6 +112,38 @@ def relocate_media_folder(conn: sqlite3.Connection, old: str | os.PathLike,
     with conn:
         conn.executemany("UPDATE tracks SET location = ? WHERE id = ?", changes)
     result.updated = len(changes)
+    return result
+
+
+def media_folder_elsewhere(conn: sqlite3.Connection) -> str | None:
+    """The library's LuxTunes Media folder, if it is not on this computer and
+    its songs are missing: a library brought from another computer (copied,
+    or chosen with File → Library → Import LuxTunes Library…). None otherwise,
+    including for a library whose media folder simply has not been made yet."""
+    from luxtunes.core.paths import find_file
+    from luxtunes.core.relink import _parts
+    stored = _get(conn, KEY_FOLDER)
+    if not stored or os.path.isdir(os.path.expanduser(stored)):
+        return None
+    prefix = [p.casefold() for p in _parts(stored)]
+    inside = missing = 0
+    for (location,) in conn.execute("SELECT location FROM tracks WHERE location IS NOT NULL"):
+        if [p.casefold() for p in _parts(location)[:len(prefix)]] != prefix:
+            continue
+        inside += 1
+        if find_file(location) is None:
+            missing += 1
+        if inside >= 50:
+            break                                     # (enough to tell)
+    return stored if inside and missing == inside else None
+
+
+def move_library_here(conn: sqlite3.Connection, folder: str | os.PathLike) -> Relocation:
+    """A library from another computer, with its LuxTunes Media folder copied
+    to `folder` here: its songs point into `folder`, and new songs go there."""
+    old = _get(conn, KEY_FOLDER) or DEFAULT_MEDIA_FOLDER
+    result = relocate_media_folder(conn, old, folder)
+    set_media_folder(conn, folder)
     return result
 
 

@@ -333,6 +333,8 @@ class MainWindow(QMainWindow):
         net.listeners.append(self._net_listener)
         # What Preferences → Network allows at startup (all off unless you turned it on).
         QTimer.singleShot(4000, self._startup_online)
+        # A library brought from another computer: where its music is now.
+        QTimer.singleShot(1500, self._offer_move_library)
 
     # ======================================================================
     # Building the window
@@ -777,6 +779,7 @@ class MainWindow(QMainWindow):
         self.organize_action = self._action(library_menu, "Organize Library…", self._organize_library)
         self.organize_action.setEnabled(organize.is_enabled(self.conn))   # never rearranges a folder you keep as it is
         self._action(library_menu, "Import iTunes Library…", self.import_itunes_library, "Ctrl+Shift+O")
+        self._action(library_menu, "Import LuxTunes Library…", self._import_luxtunes_library)
         library_menu.addSeparator()
         self._action(library_menu, "Restore from Backup…", self._restore_backup)
         file_menu.addSeparator()
@@ -2508,36 +2511,53 @@ class MainWindow(QMainWindow):
         """File → Library → Restore from Backup…: pick one of the weekly backups
         (the chooser opens in the Backups folder) and put it back. The library as
         it is now is kept beside the backups first."""
+        self._replace_library(importing=False)
+
+    def _import_luxtunes_library(self):
+        """File → Library → Import LuxTunes Library…: a library.db from another
+        computer (Windows or Linux) replaces this one, as a backup would; then
+        LuxTunes asks where that library's LuxTunes Media folder is here."""
+        self._replace_library(importing=True)
+
+    def _replace_library(self, importing: bool):
         from luxtunes.core import backup
+        title = "Import LuxTunes Library" if importing else "Restore from Backup"
         busy = [what for what, worker in (("a sync", self._sync_worker),
                                           ("adding files", self._add_worker),
                                           ("Sound Check", self._loudness_worker)) if worker]
         if busy:
-            QMessageBox.information(self, "Restore from Backup",
+            QMessageBox.information(self, title,
                                     f"Wait until {busy[0]} has finished, then try again.")
             return
         folder = backup.folder_for(self.conn)
         if folder is None:
             return
         folder.mkdir(parents=True, exist_ok=True)
-        path, _ = QFileDialog.getOpenFileName(self, "Restore from Backup", str(folder),
+        path, _ = QFileDialog.getOpenFileName(self, title, str(Path.home() if importing else folder),
                                               "LuxTunes libraries (*.db)")
         if not path:
             return
         try:
             songs = backup.check(Path(path))
         except backup.RestoreError as error:
-            QMessageBox.warning(self, "Restore from Backup", str(error))
+            QMessageBox.warning(self, title, str(error))
             return
         if Path(path).resolve() == backup.library_path(self.conn).resolve():
             return                                   # that's the library itself
+        if importing:
+            question = (f"Replace your library with “{Path(path).name}” ({songs:,} items)?\n\n"
+                        "Its songs, playlists, ratings, and play counts replace the ones here. "
+                        "Your library as it is now is kept in the Backups folder first, so you "
+                        "can go back to it with Restore from Backup. Your music files are not "
+                        "touched.")
+        else:
+            question = (f"Replace your library with “{Path(path).name}” ({songs:,} items)?\n\n"
+                        "Ratings, play counts, playlists, and edits made since that backup will "
+                        "be replaced by the backup's. Your library as it is now is kept in the "
+                        "Backups folder first, so you can go back to it the same way. Your music "
+                        "files aren't touched.")
         answer = QMessageBox.warning(
-            self, "Restore from Backup",
-            f"Replace your library with “{Path(path).name}” ({songs:,} items)?\n\n"
-            "Ratings, play counts, playlists, and edits made since that backup will be "
-            "replaced by the backup's. Your library as it is now is kept in the Backups "
-            "folder first, so you can go back to it the same way. Your music files aren't "
-            "touched.",
+            self, title, question,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if answer != QMessageBox.StandardButton.Yes:
@@ -2550,8 +2570,8 @@ class MainWindow(QMainWindow):
         try:
             kept = backup.restore(self.conn, Path(path))
         except (backup.RestoreError, sqlite3.Error, OSError) as error:
-            QMessageBox.warning(self, "Restore from Backup", f"The backup couldn't be restored: "
-                                f"{error}. Your library wasn't changed.")
+            QMessageBox.warning(self, title, f"The library could not be replaced: {error}. "
+                                "Your library was not changed.")
             return
         self.eq_settings.copy_from(equalizer.load(self.conn))
         if self._eq_window is not None:
@@ -2560,8 +2580,58 @@ class MainWindow(QMainWindow):
         self.reload_library()
         self.show_source(SOURCE_MUSIC)
         self.statusBar().showMessage(
-            f"Restored from “{Path(path).name}”. Your library before the restore is kept as "
-            f"“{kept.name}”.", 12000)
+            f"{'Imported' if importing else 'Restored from'} “{Path(path).name}”. Your library "
+            f"before that is kept as “{kept.name}”.", 12000)
+        self._offer_move_library()
+
+    def _offer_move_library(self):
+        """A library from another computer (organize.media_folder_elsewhere): ask
+        where its LuxTunes Media folder is now, and point every song there."""
+        old = organize.media_folder_elsewhere(self.conn)
+        if old is None or getattr(self, "_asking_move", False):
+            return
+        self._asking_move = True
+        try:
+            box = QMessageBox(QMessageBox.Icon.Question, "Library from Another Computer",
+                              f"This library's songs are in “{old}”, which is not on this "
+                              "computer.", parent=self)
+            box.setInformativeText(
+                "If you copied that LuxTunes Media folder to this computer, choose where it is "
+                "now. LuxTunes then plays every song from there, and adds new songs there.\n\n"
+                "Nothing changes until you choose a folder.")
+            choose = box.addButton("Choose Folder…", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is not choose:
+                return
+            guess = os.path.expanduser(organize.DEFAULT_MEDIA_FOLDER)
+            folder = QFileDialog.getExistingDirectory(
+                self, "Choose the LuxTunes Media Folder",
+                guess if os.path.isdir(guess) else str(Path.home()))
+            if not folder:
+                return
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                result = organize.move_library_here(self.conn, folder)
+                if not result.updated:
+                    organize.set_media_folder(self.conn, old)      # not that folder: as it was
+            finally:
+                QApplication.restoreOverrideCursor()
+        finally:
+            self._asking_move = False
+        if not result.updated:
+            QMessageBox.warning(
+                self, "Library from Another Computer",
+                f"None of this library's songs are in “{folder}”. Choose the folder named "
+                "LuxTunes Media (the one that holds the Music folder).")
+            return
+        self.reload_library()
+        self.player.update_locations(dict(self.conn.execute("SELECT id, location FROM tracks")))
+        message = f"{result.updated:,} songs now play from “{folder}”."
+        if result.not_found:
+            message += (f"\n\n{result.not_found:,} songs were not found there. To see them, "
+                        "choose File → Display Missing.")
+        QMessageBox.information(self, "Library from Another Computer", message)
 
     def _organize_library(self):
         """File → Library → Organize Library…: put every file in the LuxTunes

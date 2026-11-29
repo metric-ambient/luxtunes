@@ -167,3 +167,41 @@ def test_a_moved_media_folder_is_followed(tmp_path):
     again = organize.relocate_media_folder(conn, old, new)                # choosing it again
     assert (again.updated, again.not_found) == (0, 1)
     assert organize.relocate_media_folder(conn, new, new).updated == 0
+
+
+def test_a_library_from_a_windows_computer_moves_here(tmp_path):
+    """A library made on Windows, opened on Linux (or the other way round):
+    its songs are at "C:\\Users\\…" paths. LuxTunes notices, and once told
+    where the LuxTunes Media folder was copied, every song plays from there."""
+    conn = db.connect(tmp_path / "library.db")
+    windows = "C:\\Users\\Sam\\Music\\LuxTunes\\LuxTunes Media"
+    organize.set_media_folder(conn, windows)
+    here = tmp_path / "Music" / "LuxTunes" / "LuxTunes Media"
+    songs = {"First": "Music\\Paper Boats\\Harbor\\01 First.mp3",
+             "Second": "Music\\Paper Boats\\Harbor\\02 Second.flac",
+             "Left behind": "Music\\Paper Boats\\Harbor\\03 Left behind.mp3"}
+    for n, (name, relative) in enumerate(songs.items()):
+        conn.execute("INSERT INTO tracks (persistent_id, name, location) VALUES (?, ?, ?)",
+                     (f"{n + 1:016X}", name, windows + "\\" + relative))
+        if name != "Left behind":                        # (not copied)
+            path = here.joinpath(*relative.split("\\"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+    conn.execute("INSERT INTO tracks (persistent_id, name, location) VALUES "
+                 "('00000000000000FF', 'Outside', ?)", ("D:\\Other\\song.mp3",))
+    conn.commit()
+    assert organize.media_folder_elsewhere(conn) == windows
+    result = organize.move_library_here(conn, here)
+    assert (result.updated, result.not_found) == (2, 1)
+    where = dict(conn.execute("SELECT name, location FROM tracks"))
+    assert where["First"] == str(here / "Music" / "Paper Boats" / "Harbor" / "01 First.mp3")
+    assert where["Left behind"].startswith("C:\\")             # kept until it is found
+    assert where["Outside"] == "D:\\Other\\song.mp3"
+    assert organize.media_folder(conn) == here
+    assert organize.media_folder_elsewhere(conn) is None        # (its folder is here now)
+
+
+def test_a_new_library_is_not_taken_for_one_from_elsewhere(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    organize.set_media_folder(conn, tmp_path / "not made yet")
+    assert organize.media_folder_elsewhere(conn) is None        # no songs in it: just new

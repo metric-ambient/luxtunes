@@ -50,6 +50,9 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(android_device, "mounted_names", lambda folder=None: set())
     monkeypatch.setattr(android_device, "find_phones", lambda folder=None: [])
     monkeypatch.setattr(android_device, "unmounted_phones", lambda: [])
+    # The test library's songs aren't real files: no "Library from Another Computer" question.
+    from luxtunes.core import organize
+    monkeypatch.setattr(organize, "media_folder_elsewhere", lambda conn: None)
     from luxtunes.core import db
     from luxtunes.importer.itunes_xml import import_library
     from luxtunes.ui.main_window import MainWindow

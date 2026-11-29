@@ -232,7 +232,7 @@ def device_lock(pnp_id: str) -> threading.RLock:
         return _device_locks.setdefault(pnp_id, threading.RLock())
 
 
-def _patiently(job, *args):
+def _patiently(job, *args, what: str | None = None):
     """job(*args), asked again a few times while the phone says it is busy
     (as it does for a moment after a folder is made, or while it is still
     indexing new files)."""
@@ -244,7 +244,7 @@ def _patiently(job, *args):
             took = time.monotonic() - started
             if took > 3:
                 log.info("the phone took %.1f s to answer (%s)",
-                         took, getattr(job, "__name__", "a request"))
+                         took, what or getattr(job, "__name__", "a request"))
             return result
         except Exception as error:
             code = (getattr(error, "hresult", None) or 0) & 0xFFFFFFFF
@@ -503,7 +503,8 @@ class WpdBackend(phonepath.Backend):
             stream = ctypes.POINTER(port.IStream)()
             cookie = ctypes.c_wchar_p()
             _patiently(_raw(content, "CreateObjectWithPropertiesAndData"),
-                       values, ctypes.byref(stream), ctypes.byref(optimal), ctypes.byref(cookie))
+                       values, ctypes.byref(stream), ctypes.byref(optimal), ctypes.byref(cookie),
+                       what="new file")
             block = optimal.value or BLOCK
             write_from = _raw(stream, "RemoteWrite")
         except Exception as error:
@@ -560,7 +561,7 @@ class WpdBackend(phonepath.Backend):
             try:
                 new_id = ctypes.c_wchar_p()
                 _patiently(_raw(_open(self.pnp_id).Content(), "CreateObjectWithPropertiesOnly"),
-                           values, ctypes.byref(new_id))
+                           values, ctypes.byref(new_id), what="new folder")
             except Exception as error:
                 raise _error(f"The folder {name} could not be made on the phone", error) \
                     from error
@@ -587,7 +588,8 @@ class WpdBackend(phonepath.Backend):
             except TypeError:
                 ids.Add(ctypes.byref(value))
             try:
-                _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None)
+                _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None,
+                           what="remove")
             except Exception as error:
                 self._changed(parent)             # (read again: it may or may not be gone)
                 raise _error(f"{parts[-1]} could not be removed from the phone", error) \
@@ -597,6 +599,57 @@ class WpdBackend(phonepath.Backend):
             # removed, and asking about it then took over four minutes.)
             self._listing(parent).pop(parts[-1].casefold(), None)
             self._listings.pop(object_id, None)
+
+    def remove_many(self, many):
+        """Several files, removed in one request to the phone (each request can
+        keep the phone busy for minutes: see sync's removal step). Returns
+        {parts: error} for those that could not be removed."""
+        errors = {}
+        with self._lock:
+            found = []
+            for parts in many:
+                try:
+                    object_id, folder, *_ = self._find(parts)
+                except FileNotFoundError:
+                    continue                          # gone already
+                if folder:
+                    errors[parts] = IsADirectoryError(21, "is a folder", "/".join(parts))
+                    continue
+                found.append((parts, object_id))
+            if not found:
+                return errors
+            _, _, _, types = _modules()
+            ids = _create(types.PortableDevicePropVariantCollection,
+                          types.IPortableDevicePropVariantCollection)
+            for _parts, object_id in found:
+                holder = _values()
+                _with_key(holder, "SetStringValue", OBJECT_ID, object_id)
+                value = _with_key(holder, "GetValue", OBJECT_ID)
+                try:
+                    ids.Add(value)
+                except TypeError:
+                    ids.Add(ctypes.byref(value))
+            try:
+                _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None,
+                           what=f"remove {len(found)} files")
+            except Exception:
+                log.info("removing %d files at once failed; removing them one at a time",
+                         len(found), exc_info=True)
+                for parts, _ in found:
+                    folder_parts = tuple(parts[:-1])
+                    try:
+                        self._changed(self._find(folder_parts)[0])
+                        self.remove(parts)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as error:
+                        errors[parts] = error
+                return errors
+            for parts, object_id in found:
+                parent = self._find(tuple(parts[:-1]))[0]
+                self._listing(parent).pop(parts[-1].casefold(), None)
+                self._listings.pop(object_id, None)
+        return errors
 
     def usage(self, storage):
         with self._lock:

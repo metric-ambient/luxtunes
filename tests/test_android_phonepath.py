@@ -15,7 +15,10 @@ SKIP = {"test_finds_phones_the_desktop_shows", "test_notices_a_file_transfer_dev
         "test_nothing_outside_the_luxtunes_folder_is_ever_deleted",
         "test_a_stalled_phone_stops_the_sync_cleanly",
         "test_a_library_database_that_cant_be_copied_is_a_problem_not_a_crash",
-        "test_a_dropped_connection_stops_the_sync_at_once"}
+        "test_a_dropped_connection_stops_the_sync_at_once",
+        # removing one file at a time: through a Backend they go in batches (tested below)
+        "test_leftovers_the_phone_wont_remove_are_one_clear_message",
+        "test_stop_while_removing_keeps_a_true_record"}
 globals().update({name: test for name, test in vars(test_android).items()
                   if name.startswith("test_") and name not in SKIP})
 
@@ -52,3 +55,36 @@ def test_the_phone_is_really_reached_through_the_backend(tmp_path):
     with pytest.raises(sync.OutsideFolder):
         sync.contained(root, "../outside.txt")
     assert sync.ipod_plan_space(phone.storage(), 0) > 0
+
+
+def test_removals_go_to_the_phone_in_batches(tmp_path, monkeypatch):
+    """Each request to a phone reached through Windows can keep it busy for
+    minutes, so files are removed many at a time; one the phone refuses is
+    reported, and the rest are removed and recorded."""
+    phone = through_backend(tmp_path)
+    root = tmp_path / "phone" / "Internal shared storage" / "LuxTunes"
+    conn = test_android.small_library(tmp_path)
+    test_android.run(conn, phone)
+    ghosts = root / "LuxTunes Media" / "Music" / "Ghost"
+    ghosts.mkdir()
+    for n in range(4):
+        (ghosts / f"{n:02d} Song.mp3").write_bytes(b"")
+    conn.execute("DELETE FROM tracks")
+    conn.commit()
+    calls = []
+    real = phonepath.FolderBackend.remove_many
+
+    def remove_many(self, many):
+        calls.append(len(many))
+        failed = real(self, [p for p in many if p[-1] != "00 Song.mp3"])
+        failed.update({p: OSError(5, "Input/output error") for p in many
+                       if p[-1] == "00 Song.mp3"})
+        return failed
+
+    monkeypatch.setattr(phonepath.FolderBackend, "remove_many", remove_many)
+    report = test_android.run(conn, phone)
+    assert calls == [7]                                # 3 songs and 4 leftovers: one request
+    assert report.removed == 6
+    [problem] = report.problems
+    assert problem.startswith("1 leftover file") and "00 Song.mp3" in problem
+    assert [p.name for p in (root / "LuxTunes Media").rglob("*.mp3")] == ["00 Song.mp3"]

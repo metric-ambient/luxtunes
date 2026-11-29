@@ -68,6 +68,7 @@ PLAYLISTS = "Playlists"
 DATABASE = "library.db"
 MANIFEST = ".luxtunes-sync.json"
 SAVE_EVERY = 100            # songs between saves of the record during a sync
+REMOVE_BATCH = 50           # files removed in one request (a phone reached through Windows)
 FORMAT_VERSION = 2          # 2: smart rules, reference playlists, playlists back
 
 
@@ -931,7 +932,27 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
     gone = [(files[pid]["path"], pid, files[pid].get("name")) for pid in to_remove] + \
            [(p, None, PurePosixPath(p).name) for p in strays]
     stuck: list[str] = []
-    for i, (relative, pid, name) in enumerate(gone):
+
+    def removed(relative, pid):
+        _remove_empty_folders(root, relative)
+        if pid is not None:
+            del files[pid]
+        report.removed += 1
+
+    def not_removed(relative, pid, name, error):
+        if pid is None:
+            stuck.append(name)               # a leftover file the phone won't let go of
+            log.warning("couldn't remove leftover %s from the phone: %s", relative, error)
+        else:
+            report.problems.append(f"{name}: {getattr(error, 'strerror', None) or error}")
+
+    # A phone reached through Windows Portable Devices takes removals in batches:
+    # each request to it can keep it busy for minutes (on one phone, one request
+    # in a sync took about 260 s however many files it named), so as few
+    # requests as possible. A phone folder (Linux) takes them one at a time.
+    batch = REMOVE_BATCH if isinstance(root, PhonePath) else 1
+    i = 0
+    while i < len(gone):
         # Stop works here too: what's removed so far is recorded below, and the
         # rest is removed next time.
         if (progress is not None and progress("Removing media from the phone…", i, len(gone))
@@ -939,28 +960,44 @@ def sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRec
             log.info("stopped while removing: %d of %d removed", report.removed, len(gone))
             report.cancelled = True
             break
-        log.debug("removing %s", relative)
+        chunk, i = gone[i:i + batch], i + batch
         began = time.monotonic()
-        try:
-            _delete(root, relative)
-            if time.monotonic() - began > 2:
-                log.info("removing %s took %.1f s", relative, time.monotonic() - began)
-        except OutsideFolder as error:
-            report.problems.append(f"{name}: {error}")
-            if pid is not None:
-                del files[pid]               # a bad entry in the record: forget it
-            continue
-        except OSError as error:
-            if pid is None:
-                stuck.append(name)           # a leftover file the phone won't let go of
-                log.warning("couldn't remove leftover %s from the phone: %s", relative, error)
-            else:
-                report.problems.append(f"{name}: {error.strerror or error}")
-            continue
-        _remove_empty_folders(root, relative)
-        if pid is not None:
-            del files[pid]
-        report.removed += 1
+        if batch == 1:
+            relative, pid, name = chunk[0]
+            log.debug("removing %s", relative)
+            try:
+                _delete(root, relative)
+            except OutsideFolder as error:
+                report.problems.append(f"{name}: {error}")
+                if pid is not None:
+                    del files[pid]               # a bad entry in the record: forget it
+                continue
+            except OSError as error:
+                not_removed(relative, pid, name, error)
+                continue
+            removed(relative, pid)
+        else:
+            targets = []
+            for relative, pid, name in chunk:
+                try:
+                    targets.append((contained(root, relative), relative, pid, name))
+                except OutsideFolder as error:
+                    report.problems.append(f"{name}: {error}")
+                    if pid is not None:
+                        del files[pid]
+            for _, relative, _, _ in targets:
+                log.debug("removing %s", relative)
+            try:
+                failed = phonepath.remove_files([t[0] for t in targets])
+            except OSError as error:
+                failed = {t[0]: error for t in targets}
+            for path, relative, pid, name in targets:
+                if path in failed:
+                    not_removed(relative, pid, name, failed[path])
+                else:
+                    removed(relative, pid)
+        if time.monotonic() - began > 2:
+            log.info("removing %d file(s) took %.1f s", len(chunk), time.monotonic() - began)
     if stuck:
         report.problems.append(
             f"{len(stuck):,} leftover file{'s' if len(stuck) != 1 else ''} on the phone couldn't "

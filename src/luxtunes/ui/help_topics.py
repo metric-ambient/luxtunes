@@ -249,6 +249,10 @@ folder is kept organized).</li>
 <b>File → Library → Restore from Backup…</b> and pick a week. Before it restores, LuxTunes
 saves your library as it is right now into the Backups folder, so if you change your mind
 you can restore that copy the same way.</li>
+<li><b>Moving to another computer</b> (Windows or Linux, either way): copy your
+<i>LuxTunes Media</i> folder and your library file (<i>library.db</i>) to the new computer.
+There, choose <b>File → Library → Import LuxTunes Library…</b> and pick the library file.
+LuxTunes asks where the LuxTunes Media folder is now and points every song to it.</li>
 </ul>"""),
 
     ("Importing CDs", "Rip a CD into your library", """
