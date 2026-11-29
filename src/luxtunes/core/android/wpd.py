@@ -97,6 +97,31 @@ def _com_ready():
     _local.com = True
 
 
+_key_order: list = []                       # the type library whose keys work first
+
+
+def _with_key(target, method: str, which, *more):
+    """target.method(key, *more), with the key made from whichever type
+    library the method takes it from. Both WPD libraries declare their own
+    PROPERTYKEY, and a COM object handed back by Windows can be either
+    library's, so a key of the other kind is refused (ctypes.ArgumentError)."""
+    _, _, port, types = _modules()
+    if not _key_order:
+        _key_order.extend([types, port])
+    refused = None
+    for lib in list(_key_order):
+        try:
+            result = getattr(target, method)(_key(lib, which), *more)
+        except (ctypes.ArgumentError, TypeError) as error:
+            refused = error
+            continue
+        if lib is not _key_order[0]:
+            _key_order.remove(lib)
+            _key_order.insert(0, lib)
+        return result
+    raise refused
+
+
 def _key(lib, which):
     """A PROPERTYKEY for the type library `lib`."""
     comtypes = _modules()[0]
@@ -169,10 +194,10 @@ def _open(pnp_id: str):
         return opened[pnp_id]
     _, _, port, types = _modules()
     client = _values()
-    client.SetStringValue(_key(types, CLIENT_NAME_KEY), CLIENT_NAME)
-    client.SetUnsignedIntegerValue(_key(types, CLIENT_MAJOR), 1)
-    client.SetUnsignedIntegerValue(_key(types, CLIENT_MINOR), 0)
-    client.SetUnsignedIntegerValue(_key(types, CLIENT_REVISION), 0)
+    _with_key(client, "SetStringValue", CLIENT_NAME_KEY, CLIENT_NAME)
+    _with_key(client, "SetUnsignedIntegerValue", CLIENT_MAJOR, 1)
+    _with_key(client, "SetUnsignedIntegerValue", CLIENT_MINOR, 0)
+    _with_key(client, "SetUnsignedIntegerValue", CLIENT_REVISION, 0)
     device = _create(port.PortableDevice, port.IPortableDevice)
     try:
         device.Open(pnp_id, client)
@@ -198,25 +223,36 @@ def _properties(pnp_id: str, object_id: str):
     return content.Properties().GetValues(object_id, None)
 
 
-def _string(values, which) -> str:
+_read_problems: set[str] = set()
+
+
+def _read(values, method: str, which, empty):
+    """One property's value, or `empty` if the object does not have it. Any
+    other problem is logged (once of each kind), so it cannot go unnoticed."""
     try:
-        return values.GetStringValue(_key(_modules()[3], which)) or ""
-    except Exception:
-        return ""
+        return _with_key(values, method, which)
+    except Exception as error:
+        hresult = getattr(error, "hresult", None)
+        if hresult is not None and hresult & 0xFFFFFFFF == 0x80070490:   # (no such property)
+            return empty
+        text = f"{method}: {type(error).__name__}: {error}"
+        if text not in _read_problems:
+            _read_problems.add(text)
+            log.warning("could not read a phone property (%s)", text)
+        return empty
+
+
+def _string(values, which) -> str:
+    return _read(values, "GetStringValue", which, "") or ""
 
 
 def _number(values, which) -> int:
-    try:
-        return int(values.GetUnsignedLargeIntegerValue(_key(_modules()[3], which)))
-    except Exception:
-        return 0
+    return int(_read(values, "GetUnsignedLargeIntegerValue", which, 0) or 0)
 
 
 def _guid(values, which) -> str:
-    try:
-        return str(values.GetGuidValue(_key(_modules()[3], which))).upper()
-    except Exception:
-        return ""
+    found = _read(values, "GetGuidValue", which, "")
+    return str(found).upper() if found else ""
 
 
 def _children(pnp_id: str, object_id: str) -> list[str]:
@@ -240,7 +276,7 @@ MEDIA_PLAYER, PHONE = 2, 3                 # WPD_DEVICE_TYPE values
 
 def _type(values) -> int | None:
     try:
-        return int(values.GetUnsignedIntegerValue(_key(_modules()[3], DEVICE_TYPE)))
+        return int(_with_key(values, "GetUnsignedIntegerValue", DEVICE_TYPE))
     except Exception:
         return None
 
@@ -361,9 +397,7 @@ class WpdBackend(phonepath.Backend):
             resources = _open(self.pnp_id).Content().Transfer()
             optimal = ctypes.pointer(ctypes.c_ulong(0))
             stream = ctypes.POINTER(port.IStream)()
-            stream, optimal = _ordered(resources.GetStream(object_id,
-                                                           _key(port, RESOURCE_DEFAULT),
-                                                           STGM_READ, optimal, stream))
+            stream, optimal = _ordered(_stream_for(resources, object_id, optimal, stream))
             size = optimal.contents.value or BLOCK
             stream = stream.value if hasattr(stream, "value") else stream
             data = bytearray()
@@ -388,11 +422,11 @@ class WpdBackend(phonepath.Backend):
                 raise FileExistsError(17, "already on the phone", "/".join(parts))
         _, _, port, types = _modules()
         values = _values()
-        values.SetStringValue(_key(types, OBJECT_PARENT_ID), parent)
-        values.SetUnsignedLargeIntegerValue(_key(types, OBJECT_SIZE), size)
-        values.SetStringValue(_key(types, OBJECT_ORIGINAL_FILE_NAME), name)
-        values.SetStringValue(_key(types, OBJECT_NAME), name)
-        values.SetGuidValue(_key(types, OBJECT_FORMAT), _modules()[0].GUID(FORMAT_UNSPECIFIED))
+        _with_key(values, "SetStringValue", OBJECT_PARENT_ID, parent)
+        _with_key(values, "SetUnsignedLargeIntegerValue", OBJECT_SIZE, size)
+        _with_key(values, "SetStringValue", OBJECT_ORIGINAL_FILE_NAME, name)
+        _with_key(values, "SetStringValue", OBJECT_NAME, name)
+        _with_key(values, "SetGuidValue", OBJECT_FORMAT, _modules()[0].GUID(FORMAT_UNSPECIFIED))
         try:
             content = _open(self.pnp_id).Content()
             optimal = ctypes.pointer(ctypes.c_ulong(0))
@@ -441,13 +475,13 @@ class WpdBackend(phonepath.Backend):
                 raise FileExistsError(17, "already on the phone", "/".join(parts))
             _, _, _, types = _modules()
             values = _values()
-            values.SetStringValue(_key(types, OBJECT_PARENT_ID), parent)
-            values.SetStringValue(_key(types, OBJECT_NAME), name)
-            values.SetStringValue(_key(types, OBJECT_ORIGINAL_FILE_NAME), name)
-            values.SetGuidValue(_key(types, OBJECT_CONTENT_TYPE),
-                                _modules()[0].GUID(CONTENT_TYPE_FOLDER))
-            values.SetGuidValue(_key(types, OBJECT_FORMAT),
-                                _modules()[0].GUID(FORMAT_PROPERTIES_ONLY))
+            _with_key(values, "SetStringValue", OBJECT_PARENT_ID, parent)
+            _with_key(values, "SetStringValue", OBJECT_NAME, name)
+            _with_key(values, "SetStringValue", OBJECT_ORIGINAL_FILE_NAME, name)
+            _with_key(values, "SetGuidValue", OBJECT_CONTENT_TYPE,
+                      _modules()[0].GUID(CONTENT_TYPE_FOLDER))
+            _with_key(values, "SetGuidValue", OBJECT_FORMAT,
+                      _modules()[0].GUID(FORMAT_PROPERTIES_ONLY))
             try:
                 _call(_open(self.pnp_id).Content().CreateObjectWithPropertiesOnly,
                       values, ctypes.POINTER(ctypes.c_wchar_p)())
@@ -468,10 +502,10 @@ class WpdBackend(phonepath.Backend):
             # The id goes in a list of PROPVARIANTs: made by a values object, so
             # no PROPVARIANT has to be built by hand.
             holder = _values()
-            holder.SetStringValue(_key(types, OBJECT_ID), object_id)
+            _with_key(holder, "SetStringValue", OBJECT_ID, object_id)
             ids = _create(types.PortableDevicePropVariantCollection,
                           types.IPortableDevicePropVariantCollection)
-            value = holder.GetValue(_key(types, OBJECT_ID))
+            value = _with_key(holder, "GetValue", OBJECT_ID)
             try:
                 ids.Add(value)
             except TypeError:
@@ -492,6 +526,19 @@ class WpdBackend(phonepath.Backend):
             raise FileNotFoundError(2, "no such storage on the phone", storage)
         values = _properties(self.pnp_id, object_id)
         return _number(values, STORAGE_CAPACITY), _number(values, STORAGE_FREE_SPACE)
+
+
+def _stream_for(resources, object_id, optimal, stream):
+    """resources.GetStream for the file's contents, with either kind of key."""
+    _, _, port, types = _modules()
+    refused = None
+    for lib in (port, types):
+        try:
+            return resources.GetStream(object_id, _key(lib, RESOURCE_DEFAULT), STGM_READ,
+                                       optimal, stream)
+        except (ctypes.ArgumentError, TypeError) as error:
+            refused = error
+    raise refused
 
 
 def _call(method, *args):
