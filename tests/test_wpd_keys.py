@@ -67,3 +67,36 @@ def test_ids_are_listed_through_the_com_method_itself(monkeypatch):
 
     monkeypatch.setattr(wpd, "_open", lambda pnp_id: SimpleNamespace(Content=Content))
     assert wpd._children("phone", "DEVICE") == everything
+
+
+def test_a_busy_phone_is_asked_again(monkeypatch):
+    """"The requested resource is in use" (0x800700AA), as a phone answers for a
+    moment after a folder is made: asked again; any other error is not."""
+    monkeypatch.setattr(wpd, "BUSY_WAITS", (0, 0, 0))
+
+    class Busy(Exception):
+        hresult = -2147024726                        # 0x800700AA, as comtypes gives it
+
+    answers = [Busy(), Busy(), "the listing"]
+
+    def job():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert wpd._patiently(job) == "the listing"
+    answers[:] = [Busy()] * 5
+    try:
+        wpd._patiently(job)
+        raise AssertionError("still busy after every wait: the error should come through")
+    except Busy:
+        pass
+
+    def broken():
+        raise ValueError("not about being busy")
+    try:
+        wpd._patiently(broken)
+        raise AssertionError("other errors are not retried")
+    except ValueError:
+        pass

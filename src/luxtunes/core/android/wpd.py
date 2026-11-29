@@ -218,9 +218,42 @@ def close(pnp_id: str) -> None:
             pass
 
 
+BUSY = {0x800700AA, 0x8007009E, 0x80042009}   # "in use", "busy", WPD_E_DEVICE_BUSY
+BUSY_WAITS = (0.2, 0.4, 0.8, 1.5, 2.5, 4.0)       # about 9 s in all
+_device_locks: dict[str, threading.RLock] = {}
+
+
+def device_lock(pnp_id: str) -> threading.RLock:
+    """One lock per phone: a phone answers one request at a time, and another
+    request (the window checking the free space while a sync reads a folder)
+    gets "The requested resource is in use". Everything LuxTunes asks a phone
+    holds this lock."""
+    with _lock:
+        return _device_locks.setdefault(pnp_id, threading.RLock())
+
+
+def _patiently(job, *args):
+    """job(*args), asked again a few times while the phone says it is busy
+    (as it does for a moment after a folder is made, or while it is still
+    indexing new files)."""
+    import time
+    for wait in (*BUSY_WAITS, None):
+        try:
+            return job(*args)
+        except Exception as error:
+            code = (getattr(error, "hresult", None) or 0) & 0xFFFFFFFF
+            if code not in BUSY or wait is None:
+                raise
+            log.info("the phone is busy (0x%08X); asking again in %.1f s", code, wait)
+            time.sleep(wait)
+
+
 def _properties(pnp_id: str, object_id: str):
-    content = _open(pnp_id).Content()
-    return content.Properties().GetValues(object_id, None)
+    def ask():
+        content = _open(pnp_id).Content()
+        return content.Properties().GetValues(object_id, None)
+    with device_lock(pnp_id):
+        return _patiently(ask)
 
 
 _read_problems: set[str] = set()
@@ -270,6 +303,11 @@ def _raw(target, method: str):
 
 
 def _children(pnp_id: str, object_id: str) -> list[str]:
+    with device_lock(pnp_id):
+        return _patiently(_children_now, pnp_id, object_id)
+
+
+def _children_now(pnp_id: str, object_id: str) -> list[str]:
     content = _open(pnp_id).Content()
     found = []
     listing = content.EnumObjects(ctypes.c_ulong(0), object_id, None)
@@ -332,7 +370,7 @@ class WpdBackend(phonepath.Backend):
         self.pnp_id = pnp_id
         self._listings: dict[str, dict[str, tuple[str, bool, int, float]]] = {}
         self._storages: dict[str, str] | None = None
-        self._lock = threading.RLock()
+        self._lock = device_lock(pnp_id)
 
     # -- storages and object ids --
     def storages(self) -> dict[str, str]:
@@ -404,6 +442,10 @@ class WpdBackend(phonepath.Backend):
             return folder, size, modified
 
     def read(self, parts):
+        with self._lock:                      # (the whole file: nothing else meanwhile)
+            return _patiently(self._read_now, parts)
+
+    def _read_now(self, parts):
         with self._lock:
             object_id, folder, *_ = self._find(parts)
         if folder:
@@ -430,6 +472,10 @@ class WpdBackend(phonepath.Backend):
             raise _error(f"{parts[-1]} could not be read from the phone", error) from error
 
     def write(self, parts, source, size, stop=None, progress=None):
+        with self._lock:                      # (the whole file: nothing else meanwhile)
+            return self._write_now(parts, source, size, stop, progress)
+
+    def _write_now(self, parts, source, size, stop=None, progress=None):
         from luxtunes.core.ipod.sync import SyncCancelled
         *folder_parts, name = parts
         with self._lock:
@@ -450,8 +496,8 @@ class WpdBackend(phonepath.Backend):
             optimal = ctypes.c_ulong(0)
             stream = ctypes.POINTER(port.IStream)()
             cookie = ctypes.c_wchar_p()
-            _raw(content, "CreateObjectWithPropertiesAndData")(
-                values, ctypes.byref(stream), ctypes.byref(optimal), ctypes.byref(cookie))
+            _patiently(_raw(content, "CreateObjectWithPropertiesAndData"),
+                       values, ctypes.byref(stream), ctypes.byref(optimal), ctypes.byref(cookie))
             block = optimal.value or BLOCK
             write_from = _raw(stream, "RemoteWrite")
         except Exception as error:
@@ -507,8 +553,8 @@ class WpdBackend(phonepath.Backend):
                       _modules()[0].GUID(FORMAT_PROPERTIES_ONLY))
             try:
                 new_id = ctypes.c_wchar_p()
-                _raw(_open(self.pnp_id).Content(), "CreateObjectWithPropertiesOnly")(
-                    values, ctypes.byref(new_id))
+                _patiently(_raw(_open(self.pnp_id).Content(), "CreateObjectWithPropertiesOnly"),
+                           values, ctypes.byref(new_id))
             except Exception as error:
                 raise _error(f"The folder {name} could not be made on the phone", error) \
                     from error
@@ -535,7 +581,7 @@ class WpdBackend(phonepath.Backend):
             except TypeError:
                 ids.Add(ctypes.byref(value))
             try:
-                _raw(_open(self.pnp_id).Content(), "Delete")(0, ids, None)
+                _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None)
             except Exception as error:
                 raise _error(f"{parts[-1]} could not be removed from the phone", error) \
                     from error
