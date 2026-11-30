@@ -1,7 +1,7 @@
 # LuxTunes
 
-**A classic desktop music manager for Linux: your own music, your own library, on your
-own computer.** Play and organize your collection, rip CDs, and sync it to an iPod or an
+**A classic desktop music manager for Linux and Windows: your own music, your own library,
+on your own computer.** Play and organize your collection, rip CDs, and sync it to an iPod or an
 Android phone, all without accounts, subscriptions, or anything going online behind your
 back.
 
@@ -187,6 +187,27 @@ Ubuntu 24.04, such as Fedora 40+, Debian 13 and Arch. Phone sync needs gvfs, the
 desktop's support for phones plugged in by USB. Most desktops have it; on KDE, install your distribution's `gvfs-mtp` or
 `gvfs-backends` package.
 
+### Windows
+
+For **Windows 10 or 11** (64-bit). FFmpeg comes with it, so movies, conversions and CD
+importing work without installing anything else.
+
+1. On the **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**,
+   download the file ending in **-Setup.exe** (for example, LuxTunes-0.9.7-Setup.exe).
+2. Open it. The installer is not signed, so Windows may say it protected your PC: click
+   **More info**, then **Run anyway**.
+3. Follow the installer. LuxTunes is then in the Start menu.
+
+**Updating:** Help → Check for Updates…, as on Linux. It downloads the new installer, which
+replaces LuxTunes and opens it again.
+
+**Removing it:** Windows Settings → Apps → Installed apps → LuxTunes → Uninstall. Your
+library, settings and music are kept.
+
+**Phones:** plug the phone in, unlock it, and choose **File transfer** in its USB
+notification. The first sync after plugging it in can wait a few minutes before it starts
+copying: the status line says "Waiting for the phone to answer" meanwhile.
+
 ## Where your things are kept
 
 | What | Where |
@@ -195,6 +216,10 @@ desktop's support for phones plugged in by USB. Most desktops have it; on KDE, i
 | Weekly backups of it | `~/.local/share/luxtunes/Backups/` |
 | Window and preference settings | `~/.config/LuxTunes/LuxTunes.conf` |
 | Your music files (by default) | `~/Music/LuxTunes/LuxTunes Media` |
+
+On Windows, the library and its weekly backups are in `Music\LuxTunes` (as `library.db`
+and the `Backups` folder), beside your music in `Music\LuxTunes\LuxTunes Media`, and the
+settings are in the registry, under `HKEY_CURRENT_USER\Software\LuxTunes`.
 
 **Restoring a backup:** choose **File → Library → Restore from Backup…** and pick a week.
 Before it restores, LuxTunes saves your library as it is right now into the Backups folder,
