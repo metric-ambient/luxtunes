@@ -244,12 +244,24 @@ class ListHeader(QWidget):
         self._pending = QTimer(self)
         self._pending.setSingleShot(True)
         self._pending.timeout.connect(self.refresh)
-        widget.itemChanged.connect(lambda *_: self._pending.start(0))
+        # Connected to a method of this header, not a lambda: when the page is
+        # taken down, Qt then disconnects them itself. A lambda stayed
+        # connected, and the list emptying itself as it went (rowsRemoved) asked
+        # for this header's timer after it was gone: "Internal C++ object
+        # (QTimer) already deleted", once for each list, as LuxTunes closed.
+        widget.itemChanged.connect(self._later)
         model = widget.model()
         for signal in (model.rowsInserted, model.rowsRemoved, model.modelReset):
-            signal.connect(lambda *_: self._pending.start(0))
+            signal.connect(self._later)
         widget.installEventFilter(self)
         self._follow()
+
+    def _later(self, *_):
+        """Count the ticked rows again, once the list has settled."""
+        try:
+            self._pending.start(0)
+        except RuntimeError:                    # (being taken down)
+            pass
 
     def eventFilter(self, obj, event):
         if event.type() in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.EnabledChange):
