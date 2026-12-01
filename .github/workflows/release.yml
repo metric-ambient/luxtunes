@@ -2,8 +2,13 @@
 #     git tag v0.3.0 && git push origin v0.3.0
 # The tag must match __version__ in src/luxtunes/__init__.py. The release gets:
 #   * LuxTunes-x86_64.AppImage: the ready-to-run app (packaging/appimage/build.sh)
-#   * a .whl package, for copies installed with packaging/install.sh
-#   * LuxTunes-<version>-Setup.exe: the Windows installer (packaging/windows/build.py)
+#   * a .whl package, for copies installed with packaging/install.sh (Python's
+#     packaging rules need the version in its name, so it keeps it)
+#   * LuxTunes-Setup.exe: the Windows installer (packaging/windows/build.py)
+# The release's title carries the version; the AppImage and the installer keep
+# the same names every release (no version in them, one file each), so
+# .../releases/latest/download/<name> always links to the newest one (the
+# website's download buttons use these).
 # Help → Check for Updates… in LuxTunes downloads whichever one it needs.
 #
 # Safety: actions are pinned to exact commits (a tag can be moved), every
@@ -44,13 +49,13 @@ jobs:
       - name: Run the tests that need no screen or devices
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
-          python -m pip install -q -c packaging/build-constraints.txt mutagen numpy pytest
+          python -m pip install -q -c packaging/build-constraints.txt mutagen numpy cryptography pytest
           PYTHONPATH=src python -m pytest -q --ignore=tests/test_ui_smoke.py --ignore=tests/test_gpod.py
 
       - name: Build
         run: |
           python -m pip install -q -c packaging/build-constraints.txt build
-          python -m build
+          python -m build --wheel        # (just the .whl: nothing uses a source package)
 
       - name: Publish the release
         env:
@@ -153,5 +158,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" dist/LuxTunes-*-Setup.exe --clobber
+          # Under the same name every release, for the permanent "latest" link.
+          cp dist/LuxTunes-*-Setup.exe dist/LuxTunes-Setup.exe
+          gh release upload "$GITHUB_REF_NAME" dist/LuxTunes-Setup.exe --clobber
           gh release delete-asset "$GITHUB_REF_NAME" ffmpeg-windows.zip --yes

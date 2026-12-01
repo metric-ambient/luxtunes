@@ -135,6 +135,25 @@ def _collect_garbage_on_main_thread(app) -> None:
     timer.start()
 
 
+def _mouse_for_own_title_bar() -> None:
+    """With LuxTunes' own title bar on X11 (window_frame.py): Qt reads the mouse
+    the older way (core X11 events, not XInput2). With XInput2, a quick drag of
+    the title bar to a screen edge lost its button-up between Qt and the window
+    manager, and Cinnamon's snap preview stayed up until the next click. The
+    cost: touchpad scrolling moves in steps instead of smoothly, and touch
+    screens act as a mouse. The desktop's own title bar (View → Appearance…)
+    keeps XInput2. Set QT_XCB_NO_XI2 yourself to choose either way."""
+    if not sys.platform.startswith("linux") or "QT_XCB_NO_XI2" in os.environ:
+        return
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland" and \
+            os.environ.get("QT_QPA_PLATFORM", "").split(";")[0] != "xcb":
+        return                               # (Wayland: Qt does not use X11 at all)
+    from PySide6.QtCore import QSettings
+    from luxtunes.ui import window_frame
+    if window_frame.wanted(QSettings("LuxTunes", "LuxTunes")):
+        os.environ["QT_XCB_NO_XI2"] = "1"
+
+
 def run(db_path: str | None = None) -> int:
     # Short status lines in the terminal (e.g. "repeat set to one"), handy for
     # reporting problems. Only a few events are logged, so it stays quiet.
@@ -145,6 +164,7 @@ def run(db_path: str | None = None) -> int:
     # Qt's note that the desktop portal already knows the app: harmless, and every launch.
     rules = os.environ.get("QT_LOGGING_RULES", "")
     os.environ["QT_LOGGING_RULES"] = ";".join(filter(None, (rules, "qt.qpa.services=false")))
+    _mouse_for_own_title_bar()
     app = QApplication(sys.argv)
     app.setApplicationName("LuxTunes")
     app.setOrganizationName("LuxTunes")

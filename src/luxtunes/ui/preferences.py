@@ -87,6 +87,16 @@ def _line() -> QFrame:
     return line
 
 
+def ask_windows_firewall(conn) -> None:
+    """Wi-Fi sync just turned on: on Windows, its firewall asks now whether
+    LuxTunes may accept connections (core/android/wifi.py, ask_firewall)."""
+    from luxtunes.core.android import pairing, wifi
+    try:
+        wifi.ask_firewall(pairing.port(conn))
+    except OSError:
+        pass
+
+
 class PreferencesDialog(QDialog):
     def __init__(self, conn, parent=None, settings: QSettings | None = None):
         super().__init__(parent)
@@ -351,8 +361,9 @@ class PreferencesDialog(QDialog):
         intro = QLabel("LuxTunes only goes online when you ask it to, and asks you first each "
                        "time. Tick what may go ahead without asking. The bottom bar shows "
                        "whenever LuxTunes connects, and each connection is only as long as that "
-                       "one request: nothing stays connected or runs in the background, and "
-                       "LuxTunes never accepts connections from outside.")
+                       "one request: nothing stays connected or runs in the background. "
+                       "LuxTunes accepts no connections, except a phone you pair over Wi-Fi, "
+                       "if you allow that below.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         layout.addSpacing(6)
@@ -393,11 +404,18 @@ class PreferencesDialog(QDialog):
                     startup.setChecked(False)
         if not on:
             return
+        if feature in network_prefs.LOCAL:
+            title = "Allow Wi-Fi Sync"
+            first = (f"You are choosing to allow “{network_prefs.FEATURES[feature]}” on your "
+                     "local network.")
+        else:
+            title = "Allow LuxTunes to Go Online"
+            first = (f"You're choosing to let LuxTunes connect to the internet for “"
+                     f"{network_prefs.FEATURES[feature]}” without asking each time.")
         answer = QMessageBox.question(
-            self, "Allow LuxTunes to Go Online",
-            f"You're choosing to let LuxTunes connect to the internet for “"
-            f"{network_prefs.FEATURES[feature]}” without asking each time.\n\n"
-            f"{network_prefs.SENDS[feature]}\n\nYou can turn this off here at any time.",
+            self, title,
+            f"{first}\n\n{network_prefs.SENDS[feature]}\n\nYou can turn this off here at any "
+            "time.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if answer != QMessageBox.StandardButton.Yes:
@@ -419,8 +437,11 @@ class PreferencesDialog(QDialog):
         organize.set_media_folder(self.conn, self._folder)
         add_files.set_move_when_adding(self.conn, self.move_files.isChecked())
         convert.set_delete_original(self.conn, self.delete_original.isChecked())
+        wifi_before = network_prefs.allowed(self.conn, "wifi_sync")
         for feature, box in self.network_boxes.items():
             network_prefs.set_allowed(self.conn, feature, box.isChecked() and box.isEnabled())
+        if not wifi_before and network_prefs.allowed(self.conn, "wifi_sync"):
+            ask_windows_firewall(self.conn)
         cd.set_insert_action(self.conn, self.insert_action.currentData())
         cd.set_ask_lookup(self.conn, self.ask_lookup.isChecked())
         encoders.save(self.conn, self._import_settings)

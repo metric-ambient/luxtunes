@@ -175,7 +175,7 @@ class PhonePath(PurePosixPath):
                 return
             raise FileExistsError(17, "already there", str(self))
         if not self.parent.is_dir():
-            if not parents:
+            if not parents or self.parent == self:     # (the top: the phone is gone)
                 raise FileNotFoundError(2, "no such folder", str(self.parent))
             self.parent.mkdir(parents=True, exist_ok=True)
         backend, parts = self._split()

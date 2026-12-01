@@ -125,6 +125,8 @@ from luxtunes.ui.widgets import (
     SOURCE_RADIO_LIKES,
     SOURCE_TV_SHOWS,
     SOURCE_UP_NEXT,
+    NETWORK_DEVICE,
+    NETWORK_PREFIX,
     playlist_icon,
     ArtworkPane,
     JumpSlider,
@@ -185,6 +187,11 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QEvent
         if event.type() == QEvent.Type.WindowStateChange and getattr(self, "frame", None):
             self.frame.update_margins()
+        if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "art") \
+                and event.oldState() & Qt.WindowState.WindowMinimized and not self.isMinimized():
+            # Back from minimized: the art again, at its size (songs may have
+            # changed meanwhile, while the art was hidden).
+            QTimer.singleShot(0, self._refresh_artwork)
         super().changeEvent(event)
 
     def __init__(self, conn: sqlite3.Connection):
@@ -692,6 +699,14 @@ class MainWindow(QMainWindow):
         self.views.addWidget(self.device_page)   # 2: an iPod's sync settings
         self.cd_page = CdPage()
         self.views.addWidget(self.cd_page)       # 3: an audio CD
+        from luxtunes.ui.network_device_page import NetworkDevicePage
+        self.network_page = NetworkDevicePage()
+        self.network_page.set_conn(self.conn)
+        self.views.addWidget(self.network_page)  # 4: DEVICES → Network Device (Wi-Fi sync)
+        self.network_page.phone_connected.connect(self._wifi_phone_connected)
+        self.network_page.forgotten.connect(self._wifi_phone_forgotten)
+        self.network_page.sync_requested.connect(self._remote_sync)
+        self._select_when_seen: str | None = None     # a phone that just connected over Wi-Fi
 
         # File → Display Duplicates / Missing: [Display All] in the media bar, and
         # "Displaying Duplicates" under the volume.
@@ -811,6 +826,7 @@ class MainWindow(QMainWindow):
         self.missing_action = self._action(file_menu, "Display Missing", self._display_missing)
         file_menu.addSeparator()
         self.sync_action = self._action(file_menu, "Sync Device", self._sync_device)
+        self._action(file_menu, "Sync Phone over Wi-Fi…", self._wifi_sync)
         file_menu.addSeparator()
         quit_action = self._action(file_menu, "Quit", self.close)
         quit_action.setShortcuts([QKeySequence(QKeySequence.StandardKey.Quit), QKeySequence("Ctrl+W")])
@@ -1000,6 +1016,8 @@ class MainWindow(QMainWindow):
             lambda: self.device_page.ipod is not None
             and self._eject_device(self.device_page.ipod.key))
         self.device_page.stop_requested.connect(self._stop_sync)
+        self.device_page.wifi_unpaired.connect(self._wifi_phone_forgotten)
+        self.device_page.wifi_allowed.connect(self._wifi_allowed)
         self.device_page.format_requested.connect(self._format_device)
         self.device_page.restore_requested.connect(self._restore_from_firmware)
         self.device_page.search_hint_changed.connect(self._device_search_hint)
@@ -1027,6 +1045,13 @@ class MainWindow(QMainWindow):
         has_tv = look["show_tv_shows"]
         devices = [(key, self._device_name(ipod)) for key, ipod in self._players.items()]
         devices += [(key, disc.name) for key, disc in self._discs.items()]
+        # Network Device (Wi-Fi sync's search page), while it is allowed and no
+        # phone is connected over Wi-Fi: that phone takes its place.
+        from luxtunes.core import network_prefs
+        from luxtunes.core.android import wifi
+        if network_prefs.allowed(self.conn, "wifi_sync") and \
+                not any(wifi.is_wifi(p) for p in self._phones.values()):
+            devices.append((NETWORK_DEVICE, "Network Device"))
         for source, shown in ((SOURCE_MOVIES, has_movies), (SOURCE_TV_SHOWS, has_tv),
                               (SOURCE_PODCASTS, look["show_podcasts"]),
                               (SOURCE_AUDIOBOOKS, look["show_audiobooks"])):
@@ -1063,7 +1088,7 @@ class MainWindow(QMainWindow):
         if source[0] == "device":
             self._show_device(source[1])
             return
-        if self._showing_device_page():     # back from an iPod's or a CD's page
+        if self._showing_device_page():     # back from a device's, a CD's, or Network Device's page
             self.views.setCurrentIndex(1 if self.view_mode == "grid" else 0)
             self.search.setEnabled(True)
             self.search.show()
@@ -2744,6 +2769,8 @@ class MainWindow(QMainWindow):
                                 ("Refresh", lambda: self._refresh_radio())):
                 menu.addAction(label, slot).setEnabled(current is not None)
             menu.addAction("Radio Mix Likes && Dislikes", self._show_radio_likes)
+        elif source[0] == "device" and source[1].startswith(NETWORK_PREFIX):
+            return                              # (nothing to do from a menu)
         elif source[0] == "device" and source[1].startswith("cd:"):
             key = source[1]
             busy = self._import_key == key
@@ -3741,7 +3768,9 @@ class MainWindow(QMainWindow):
     # ======================================================================
 
     def _showing_device_page(self) -> bool:
-        return self.views.currentWidget() in (self.device_page, self.cd_page)
+        """An iPod's or phone's page, a CD's, or Network Device (Wi-Fi sync):
+        not a song list, so leaving it means switching the view back."""
+        return self.views.currentWidget() in (self.device_page, self.cd_page, self.network_page)
 
     def _update_view_buttons(self, *_):
         """List / Album List / Grid / Cover Flow do nothing on an iPod's or a
@@ -3805,6 +3834,7 @@ class MainWindow(QMainWindow):
                 self._forget_missing_source()
                 self.reload_library()
                 self._update_device_actions()
+                self._select_seen_phone()
             return
         self._ipod_mounts = ipod_mounts
         known = {ipod.mountpoint: key for key, ipod in self._ipods.items()}
@@ -3834,10 +3864,11 @@ class MainWindow(QMainWindow):
         self._forget_missing_source()
         self.reload_library()
         self._update_device_actions()       # Sync and Eject right away, not at the next check
+        self._select_seen_phone()
 
     def _forget_missing_source(self):
         if self._current_source and self._current_source[0] == "device" \
-                and not self._current_source[1].startswith("cd:") \
+                and not self._current_source[1].startswith(("cd:", NETWORK_PREFIX)) \
                 and self._current_source[1] not in self._players:
             self._current_source = SOURCE_MUSIC
 
@@ -3863,7 +3894,13 @@ class MainWindow(QMainWindow):
             found = android_device.find_phones()
         self._phone_names = names
         before = {k: sorted(p.storages) for k, p in self._phones.items()}
-        phones = {p.key: p for p in found}
+        # A phone both plugged in and connected over Wi-Fi shows once: by cable
+        # (faster). find_phones lists the cable's first. (A sync the phone started
+        # over Wi-Fi then copies by cable too; its progress and questions still go
+        # to the phone over Wi-Fi.)
+        phones = {}
+        for p in found:
+            phones.setdefault(p.key, p)
         if self._sync_worker is not None and self._sync_ipod.key in self._phones \
                 and self._sync_ipod.key in phones:
             phones[self._sync_ipod.key] = self._sync_ipod      # keep the one syncing
@@ -3957,6 +3994,9 @@ class MainWindow(QMainWindow):
         if key.startswith("cd:"):
             self._show_cd(key)
             return
+        if key == NETWORK_DEVICE:
+            self._show_network_page()
+            return
         ipod = self._players.get(key)
         if ipod is None:
             self.sidebar.select_source(SOURCE_MUSIC)
@@ -4009,14 +4049,88 @@ class MainWindow(QMainWindow):
         """Sidebar → Sync: sync that iPod (the one right-clicked, not the one on show)."""
         self._sync_device(self._players.get(source[1]))
 
-    def _sync_device(self, ipod=None):
-        """Sync the iPod or phone in the background; progress shows in the Now Playing display."""
+    def _wifi_sync(self):
+        """File → Sync Phone over Wi-Fi…: DEVICES → Network Device, if
+        Preferences → Network allows Wi-Fi sync."""
+        from luxtunes.core import network_prefs
+        if not network_prefs.allowed(self.conn, "wifi_sync"):
+            QMessageBox.information(
+                self, "Sync Phone over Wi-Fi",
+                "Wi-Fi sync is turned off. To use it, tick “Sync phones over Wi-Fi” in "
+                "Preferences → Network.")
+            return
+        self.reload_library()
+        if not self.sidebar.select_source(("device", NETWORK_DEVICE)):
+            # A phone is connected over Wi-Fi already: show it.
+            from luxtunes.core.android import wifi
+            phone = next((p for p in self._phones.values() if wifi.is_wifi(p)), None)
+            if phone is not None:
+                self.sidebar.select_source(("device", phone.key))
+
+    def _show_network_page(self):
+        if self._drilled:
+            self._leave_drill(show_grid=False)
+        self.cover_flow.hide()
+        self.network_page.refresh()
+        self.views.setCurrentWidget(self.network_page)
+        self.search.hide()                  # nothing to search here
+        self._set_summary("Network Device")
+        self._update_device_actions()
+
+    def _wifi_phone_connected(self, key: str):
+        """A phone tapped Connect Only: it shows under DEVICES at the next
+        look (right away), and is selected there."""
+        self._select_when_seen = key
+        self._device_tick()
+
+    def _select_seen_phone(self):
+        key = self._select_when_seen
+        if key is not None and key in self._players:
+            self._select_when_seen = None
+            self.sidebar.select_source(("device", key))
+
+    def _wifi_allowed(self):
+        """Wi-Fi sync turned on from a phone's Summary: Network Device appears,
+        and LuxTunes listens once a phone is paired."""
+        self.reload_library()
+        self.network_page.update_listening()
+
+    def _wifi_phone_forgotten(self, key: str):
+        """Forgotten on Network Device, or "Sync this phone over Wi-Fi" unticked:
+        a Wi-Fi connection still open ends now."""
+        from luxtunes.core.android import wifi
+        wifi.disconnect_device(key)
+        QTimer.singleShot(0, self._device_tick)
+
+    def _remote_sync(self, request):
+        """Sync Now on a phone connected over Wi-Fi (core/android/remote.py): sync
+        it here, with its progress and questions going to the phone."""
+        phone = self._phones.get(request.device_key)
+        if phone is None:
+            self._scan_devices()                    # (it connected a moment ago)
+            phone = self._phones.get(request.device_key)
+        if phone is None:
+            request.finish(problems=["LuxTunes could not see this phone yet. Try again."])
+            return
+        self._sync_device(phone, request)
+
+    def _sync_device(self, ipod=None, request=None):
+        """Sync the iPod or phone in the background; progress shows in the Now Playing display.
+        request: a remote.SyncRequest, for a sync started on the phone."""
         ipod = ipod or self._current_device()
         if ipod is None:
             return
+
+        def say(text, warning=False):
+            if request is not None:                 # (on the phone, not here)
+                request.finish(problems=[text])
+            elif warning:
+                QMessageBox.warning(self, "Sync", text)
+            else:
+                QMessageBox.information(self, "Sync", text)
+
         if self._formatting(ipod):
-            QMessageBox.information(self, "Sync", f"“{self._device_name(ipod)}” is being "
-                                    "formatted. Sync once that's finished.")
+            say(f"“{self._device_name(ipod)}” is being formatted. Sync once that's finished.")
             return
         if self._sync_worker is not None:
             # One sync at a time: libgpod and the library's play counts are
@@ -4027,27 +4141,29 @@ class MainWindow(QMainWindow):
             else:
                 text = (f"“{busy}” has to finish syncing before you can sync "
                         f"“{self._device_name(ipod)}”.")
-            QMessageBox.information(self, "Sync", text)
+            say(text)
             return
         if ipod.key == self._ipod_import_key:
-            QMessageBox.information(self, "Sync", f"Songs are still being added from "
-                                    f"“{self._device_name(ipod)}”. Sync once that's finished.")
+            say(f"Songs are still being added from “{self._device_name(ipod)}”. Sync once "
+                "that's finished.")
             return
         phone = ipod.key.startswith("android:")
         if phone and not ipod.storages:
-            QMessageBox.information(
-                self, "Sync", f"Can't see “{self._device_name(ipod)}”'s storage yet. Unlock "
-                "it, and in its USB notification choose “File transfer”.")
+            say(f"Can't see “{self._device_name(ipod)}”'s storage yet. Unlock it, and in its "
+                "USB notification choose “File transfer”.")
             return
         problem = None if phone else self._cant_sync_ipod_here(ipod)
         if problem:
-            QMessageBox.warning(self, "Sync", problem)
+            say(problem, warning=True)
             return
         from luxtunes.ui.sync_worker import SyncWorker
         record = self._record(ipod)
         db_path = self.conn.execute("PRAGMA database_list").fetchone()[2]
-        worker = SyncWorker(db_path, ipod, ipod.key, self)
+        worker = SyncWorker(db_path, ipod, ipod.key, self,
+                            remote=request.remote if request is not None else None,
+                            first_time=record.last_sync is None)
         self._sync_worker = worker
+        self._sync_request = request
         self._sync_ipod = ipod
         self._update_device_actions()
         self._sync_first_time = record.last_sync is None
@@ -4118,6 +4234,16 @@ class MainWindow(QMainWindow):
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
+    def _finish_request(self, **result) -> bool:
+        """A sync the phone started ended: tell the phone (remote.SyncRequest).
+        True if there was one (then nothing is shown in a dialog here)."""
+        request = getattr(self, "_sync_request", None)
+        self._sync_request = None
+        if request is None:
+            return False
+        request.finish(**result)
+        return True
+
     def _confirm_sync(self, adding: int, removing: int, removals=()):
         """Asked by the sync before it changes the iPod. Only the first LuxTunes
         sync that takes songs off an iPod (or a very big removal) needs a yes.
@@ -4125,7 +4251,8 @@ class MainWindow(QMainWindow):
         worker = self._sync_worker
         if worker is None:
             return
-        if removing == 0 or (not self._sync_first_time and removing < 100):
+        from luxtunes.ui.sync_worker import needs_confirm
+        if not needs_confirm(self._sync_first_time, removing):
             worker.answer(True)
             return
         from luxtunes.ui.sync_confirm_dialog import SyncConfirmDialog
@@ -4177,6 +4304,7 @@ class MainWindow(QMainWindow):
             self._start_tag_writes()
         if report.cancelled and not (report.added or report.removed or report.imported):
             self._lcd_finished("sync", "Sync cancelled.", 3)
+            self._finish_request(cancelled=True, problems=report.problems)
             # The phone's playlist changes and plays may be in the library already.
             self.reload_library()
             return
@@ -4242,7 +4370,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"{imported:,} song{'s' if imported != 1 else ''} added on “{self._sync_name}” "
                 f"{'were' if imported != 1 else 'was'} added to your library.", 8000)
-        if report.problems and not self._closing_after_sync:
+        by_phone = self._finish_request(added=report.added, removed=report.removed,
+                                        cancelled=bool(report.cancelled),
+                                        problems=report.problems)
+        if report.problems and not self._closing_after_sync and not by_phone:
             QMessageBox.warning(self, "Sync", "Some items couldn't be synced:\n\n"
                                 + "\n".join(report.problems[:20])
                                 + "\n\nThe sync log has the details (Help → Show Sync Logs).")
@@ -4250,6 +4381,8 @@ class MainWindow(QMainWindow):
     def _sync_failed(self, message: str):
         self._lcd_finished("sync", "The sync didn't finish.", 4)
         self.reload_library()             # what the phone sent before it stopped is in
+        if self._finish_request(problems=[f"The sync did not finish: {message}"]):
+            return
         if self._closing_after_sync:
             log.warning("sync didn't finish while closing: %s", message)
             return
@@ -4257,6 +4390,7 @@ class MainWindow(QMainWindow):
                             "\n\nThe sync log has the details (Help → Show Sync Logs).")
 
     def _sync_thread_done(self):
+        self._finish_request(cancelled=True)          # (if nothing said how it ended)
         if self._sync_worker is not None:
             self._sync_worker.deleteLater()
         self._sync_worker = None
@@ -6212,12 +6346,28 @@ class MainWindow(QMainWindow):
     # Remembering window layout between runs
     # ======================================================================
 
+    def _snapped(self) -> bool:
+        """Snapped by the desktop to a half or a quarter of the screen: the
+        window meets three of the screen's working area's edges (a window
+        placed by hand hardly ever does)."""
+        screen = self.screen()
+        if screen is None or self.isMaximized() or self.isFullScreen():
+            return False
+        area, frame = screen.availableGeometry(), self.frameGeometry()
+        near = lambda a, b: abs(a - b) <= 8
+        touching = (near(frame.left(), area.left()), near(frame.right(), area.right()),
+                    near(frame.top(), area.top()), near(frame.bottom(), area.bottom()))
+        return sum(touching) >= 3
+
     def _restore_settings(self):
         s = self.settings
         if s.value("geometry") is not None:
             self.restoreGeometry(s.value("geometry"))
         else:
             self.resize(1280, 800)
+        # Maximized the first time, and whenever it was maximized or snapped on closing.
+        if s.value("start_maximized", True, type=bool):
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
         if s.value("splitter") is not None:
             self.splitter.restoreState(s.value("splitter"))
         self._set_sidebar_visible(s.value("sidebar_visible", True, type=bool), remember=False)
@@ -6301,6 +6451,9 @@ class MainWindow(QMainWindow):
             return
         self._closing = True
         self._device_timer.stop()            # no more looking for iPods and CDs
+        self.network_page.shut_down()             # no more searching for phones
+        from luxtunes.core.android import wifi
+        wifi.disconnect_all()                # phones over Wi-Fi: goodbye
         self._ipod_check_queue.clear()
         if self._ipod_check is not None:
             self._ipod_check.wait(30_000)    # reading an iPod's song list: a few seconds
@@ -6345,6 +6498,9 @@ class MainWindow(QMainWindow):
             lookup.wait(20_000)          # a MusicBrainz lookup gives up within ~15 s
         s = self.settings
         s.setValue("geometry", self.saveGeometry())
+        # Snapped to half (or a quarter) of the screen counts as filling it: the
+        # next start is maximized, not a half-screen window floating on its own.
+        s.setValue("start_maximized", self.isMaximized() or self._snapped())
         s.setValue("splitter", self.splitter.saveState())
         self._header_states[self._header_key()] = self.table.horizontalHeader().saveState()
         for key, state in self._header_states.items():

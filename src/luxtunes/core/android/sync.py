@@ -46,7 +46,7 @@ from pathlib import Path, PurePosixPath
 
 from luxtunes import __version__
 from luxtunes.core import artwork as artwork_reader
-from luxtunes.core import library, organize
+from luxtunes.core import library, organize, podcasts
 from luxtunes.core.android import changes as phone_changes
 from luxtunes.core.android import phonepath
 from luxtunes.core.android.phonepath import PhonePath
@@ -370,9 +370,17 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
             if known is None:
                 known = add_files._known_locations(conn)
             try:
+                details = {"media_kind": "music"}
+                if added.media_kind == "podcast":      # an episode the phone downloaded
+                    # The feed's names and date win, as for an episode downloaded here.
+                    details = {"media_kind": "podcast", "genre": "Podcast",
+                               **library.kind_defaults("podcast"),
+                               **{k: added.details[k] for k in
+                                  ("name", "album", "release_date", "description")
+                                  if added.details.get(k)}}
                 with _on_computer(source) as local:
                     track_id = add_files.add_file(
-                        conn, local, True, media_root, known, details={"media_kind": "music"},
+                        conn, local, True, media_root, known, details=details,
                         persistent_id=added.id, fallback=added.details,
                         date_added=added.date_added)
             except add_files.AlreadyAdded:
@@ -385,6 +393,12 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
                                        f"{getattr(error, 'strerror', None) or error}")
                 continue
             report.imported.append(track_id)
+        if added.podcast is not None:
+            try:                                 # downloaded here too, as far as the feed goes
+                podcasts.link_phone_episode(conn, *added.podcast, track_id,
+                                            added.details.get("name", ""))
+            except (podcasts.FeedError, sqlite3.Error) as error:
+                log.warning("couldn't link %s to its podcast: %s", added.path, error)
         track = conn.execute("SELECT name, artist, album, location FROM tracks WHERE id = ?",
                              (track_id,)).fetchone()
         try:
@@ -396,8 +410,16 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
                            "source_mtime": st.st_mtime_ns, "name": track[0],
                            "artist": track[1], "album": track[2]}
     in_library = {r[0] for r in conn.execute("SELECT persistent_id FROM tracks")}
-    brought = [pid for pid in files if pid in {a.id for a in merged.added}]
+    episodes = {a.id for a in merged.added if a.media_kind == "podcast"}
+    brought_all = [pid for pid in files if pid in {a.id for a in merged.added}]
+    brought = [pid for pid in brought_all if pid not in episodes]
     settings = record.settings
+    if any(pid in episodes for pid in brought_all):
+        # Episodes downloaded on the phone stay on it, whatever the Podcasts tab says.
+        settings.phone_episodes = [p for p in dict.fromkeys(
+            settings.phone_episodes + [p for p in brought_all if p in episodes])
+            if p in in_library]
+        ipod_settings.save_settings(conn, record.id, settings)
     if brought and settings.sync_music and settings.music_mode == "selected":
         settings.phone_songs = [p for p in dict.fromkeys(settings.phone_songs + brought)
                                 if p in in_library]
@@ -407,6 +429,27 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
                                "Music is off for this phone, so they won't stay on it.")
     _save_manifest(root, manifest, conn)
     log.info("songs added on the phone: %d brought in", len(report.imported))
+
+
+def _apply_phone_subscriptions(conn, merged, report) -> None:
+    """Podcasts subscribed to, or unsubscribed from, on the phone (changes.json
+    "podcast_subscriptions"): the same here, without going online. Runs before
+    the episodes the phone downloaded are brought in, which may be from them."""
+    if not merged.subscriptions:
+        return
+    if merged.library_id != library_id(conn):
+        report.problems.append("Podcast subscriptions from the phone were made for a different "
+                               "LuxTunes library, so they weren't taken.")
+        return
+    for sub in merged.subscriptions:
+        try:
+            if sub.action == "subscribe":
+                podcasts.subscribe_from_phone(conn, sub.url, sub.title)
+            else:
+                podcasts.unsubscribe_url(conn, sub.url)
+        except podcasts.FeedError as error:
+            report.problems.append(f"Podcast “{sub.title or sub.url}” from the phone: {error}")
+    log.info("podcast subscriptions from the phone: %d", len(merged.subscriptions))
 
 
 def _phone_value(key: str, value):
@@ -714,7 +757,28 @@ CREATE TABLE reference_playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL, is_sm
 CREATE TABLE reference_items (playlist_id TEXT, track_id TEXT);
 CREATE TABLE equalizer_presets (name TEXT PRIMARY KEY, position INTEGER, preamp REAL,
                                 {eq_columns});
+CREATE TABLE podcast_feeds (url TEXT PRIMARY KEY, title TEXT, author TEXT, description TEXT,
+                            image_url TEXT, added TEXT);
+CREATE TABLE podcast_episodes (feed_url TEXT, guid TEXT, title TEXT, description TEXT,
+                               url TEXT, published TEXT, size INTEGER, duration INTEGER,
+                               track_id TEXT, PRIMARY KEY (feed_url, guid));
 """
+
+
+def _write_podcasts(out, conn) -> None:
+    """The podcasts subscribed to here, and every episode their feeds list
+    (track_id: the episode's id when it's in the library), so the phone can
+    show them and refresh them itself."""
+    feeds = conn.execute("SELECT id, url, title, author, description, image_url, added "
+                         "FROM podcast_feeds").fetchall()
+    out.executemany("INSERT INTO podcast_feeds VALUES (?, ?, ?, ?, ?, ?)",
+                    [tuple(f[1:]) for f in feeds])
+    rows = conn.execute(
+        "SELECT f.url, e.guid, e.title, e.description, e.url, e.published, e.size, e.duration, "
+        "t.persistent_id FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id "
+        "LEFT JOIN tracks t ON t.id = e.track_id").fetchall()
+    out.executemany("INSERT OR IGNORE INTO podcast_episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [tuple(r) for r in rows])
 
 
 def _write_equalizer(out, conn) -> None:
@@ -811,10 +875,14 @@ def build_database(path: str, conn: sqlite3.Connection, placed: dict, covers: di
                 "synced_at": library.now_utc(),
                 # This LuxTunes takes songs added on the phone (changes.json
                 # "added_tracks") and details edited there ("edited_tracks").
-                "phone_imports": "1", "phone_edits": "1"}
+                "phone_imports": "1", "phone_edits": "1",
+                # ...and podcasts: subscriptions and episodes downloaded on the phone
+                # (changes.json "podcast_subscriptions", added_tracks of kind podcast).
+                "podcast_feeds": "1"}
         if declined_name and declined_name != info["library_name"]:
             info["library_name_declined"] = declined_name
         out.executemany("INSERT INTO info VALUES (?, ?)", info.items())
+        _write_podcasts(out, conn)
         by_pid = {t["persistent_id"]: t for t in library.load_tracks(conn)}
         rows = []
         for pid, path_on_phone in placed.items():
@@ -928,6 +996,7 @@ def _sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRe
     merged = phone_changes.read(root)
     report.problems += merged.problems
     _log_phone_changes(conn, root, merged)
+    _apply_phone_subscriptions(conn, merged, report)
     _import_phone_songs(conn, root, merged, manifest, record, report, tell)
     # The equalizer first: a song's preset set on the phone (edits) may be one
     # the phone has just made.
@@ -1315,7 +1384,8 @@ def _finish(conn, root: Path, phone: Phone, record, report: SyncReport, manifest
     by_pid = {t["persistent_id"]: t for t in library.load_tracks(conn) if t.get("persistent_id")}
     def covers_progress(done, total):
         # Stop works during the covers too: the rest are done next time.
-        tell("Adding album covers…", done, total, can_stop=False)
+        # ("Checking": most albums already have theirs; only new or changed ones are sent)
+        tell("Checking album covers…", done, total, can_stop=False)
         if stop is not None and stop.is_set() and not report.cancelled:
             log.info("stopped while adding album covers (%d of %d album folders done)",
                      done, total)
@@ -1364,6 +1434,13 @@ def _finish(conn, root: Path, phone: Phone, record, report: SyncReport, manifest
         report.problems.append(f"The sync record couldn't be saved on the phone "
                                f"({error.strerror or error}). Sync again to finish.")
         return
+    # 8. Wi-Fi sync pairing, over the cable (pairing.py): only for a phone
+    # ticked for it, with Wi-Fi sync allowed.
+    from luxtunes.core.android import pairing
+    try:
+        pairing.exchange(conn, root, phone, report.problems)
+    except OSError as error:
+        log.warning("Wi-Fi sync pairing was not finished: %s", error)
     if not stopped:
         ipod_settings.mark_synced(conn, record.id)      # a rename stays in LuxTunes
     log.info("%s %s: +%d -%d, %d playlists", "stopped syncing" if stopped else "synced",

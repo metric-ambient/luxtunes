@@ -111,7 +111,19 @@ def parse_host(name: str) -> tuple[str, str, str]:
 
 def find_phones(folder: Path | None = None) -> list[Phone]:
     """Every Android device the desktop shows right now (unlocked, in File
-    transfer mode). A phone whose storage can't be seen yet has no storages."""
+    transfer mode), and those connected over Wi-Fi (wifi.py). A phone whose
+    storage can't be seen yet has no storages."""
+    if folder is None:
+        return _usb_phones() + _wifi_phones()
+    return _usb_phones(folder)
+
+
+def _wifi_phones() -> list[Phone]:
+    from luxtunes.core.android import wifi
+    return wifi.connected_phones()
+
+
+def _usb_phones(folder: Path | None = None) -> list[Phone]:
     if WINDOWS and folder is None:
         try:
             from luxtunes.core.android import wpd
@@ -142,6 +154,13 @@ def find_phones(folder: Path | None = None) -> list[Phone]:
 
 def mounted_names(folder: Path | None = None) -> set[str]:
     """The phones' folder names only (cheap: no question to the phones)."""
+    if folder is None:
+        from luxtunes.core.android import wifi
+        return _usb_names() | wifi.names()
+    return _usb_names(folder)
+
+
+def _usb_names(folder: Path | None = None) -> set[str]:
     if WINDOWS and folder is None:
         try:
             from luxtunes.core.android import wpd
@@ -180,7 +199,10 @@ def space(storage: str | None, media_bytes: int = 0) -> Space:
 
 def eject(phone: Phone) -> str | None:
     """Let go of the phone (it can then be unplugged). Returns an error or None."""
-    from luxtunes.core.android import phonepath
+    from luxtunes.core.android import phonepath, wifi
+    if wifi.is_wifi(phone):
+        wifi.disconnect(phone)
+        return None
     if phonepath.is_phone(phone.folder):
         from luxtunes.core.android import wpd
         wpd.eject(phone)
@@ -232,7 +254,7 @@ def unmounted_phones() -> list[str]:
                                 timeout=10)
     except (OSError, subprocess.SubprocessError):
         return []
-    mounted = {name[len(PREFIX):] for name in mounted_names()}
+    mounted = {name[len(PREFIX):] for name in _usb_names()}
     found = []
     for line in result.stdout.splitlines():
         line = line.strip()

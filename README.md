@@ -134,6 +134,16 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   songs added on the phone, details edited there and a song's own equalizer preset come
   back at the next sync
   ([how the folder is laid out](docs/android-library-format.md)).
+- **Wi-Fi sync** (off until you turn it on in Preferences → Network): tick "Sync this phone
+  over Wi-Fi" on a phone's Summary and sync it once by cable to pair it. After that, tap
+  **Sync Now** in the LuxTunes app's Wi-Fi Sync screen to choose what to sync and sync from
+  the phone, with the sync's questions shown on the phone. LuxTunes and the app swap
+  certificates over the cable, so only that phone can connect, and only to that computer.
+  While Wi-Fi sync is on and LuxTunes is open, LuxTunes listens only on the network where
+  its phones were paired, and answers nothing but a paired phone; the connection is
+  encrypted (TLS 1.3, both sides checked) and never reaches the internet. The phone only
+  connects, never listens. It needs a version of the LuxTunes app with Wi-Fi sync
+  ([how it works](docs/wifi-sync-protocol.md)).
 - Choose to sync everything, everything with only some playlists, or just chosen
   playlists, artists, albums and genres. A sync in progress can be stopped with **Stop
   Sync** at any point, even mid-file; what's already copied stays, and the next sync
@@ -145,8 +155,9 @@ LuxTunes asks before it ever goes online, which only happens for CD names, Get T
 Online…, Get Lyrics Online…, podcasts, and checking for updates. There's no account and
 nothing is collected. **Preferences → Network** can let any of those go ahead without asking
 (all off at first); updates can then be checked, and podcasts refreshed, when LuxTunes
-starts. The bottom bar shows whenever LuxTunes connects, only secure (https://) connections
-are made, and LuxTunes never accepts connections from outside.
+starts. The bottom bar shows whenever LuxTunes connects, and only secure (https://)
+connections are made. LuxTunes accepts no connections, with one exception you can turn on:
+**Wi-Fi sync** (see Devices, above).
 
 ## Get LuxTunes
 
@@ -192,8 +203,9 @@ desktop's support for phones plugged in by USB. Most desktops have it; on KDE, i
 For **Windows 10 or 11** (64-bit). FFmpeg comes with it, so movies, conversions and CD
 importing work without installing anything else.
 
-1. On the **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**,
-   download the file ending in **-Setup.exe** (for example, LuxTunes-0.9.7-Setup.exe).
+1. Download **[LuxTunes-Setup.exe](https://github.com/metric-ambient/luxtunes/releases/latest/download/LuxTunes-Setup.exe)**,
+   the newest installer (it is also on the
+   **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**).
 2. Open it. The installer is not signed, so Windows may say it protected your PC: click
    **More info**, then **Run anyway**.
 3. Follow the installer. LuxTunes is then in the Start menu.

@@ -8,7 +8,11 @@ Format version 2 (version 1 files are still read the same way):
                     "items": [track ids]  or  "smart_info"/"smart_criteria" (base64)}],
      "equalizer": {"on", "preset", "manual": {"preamp", "bands"},
                    "presets": [{"name", "preamp", "bands"}]},   (optional)
-     "added_tracks": [{"id", "path", "name", "artist", ..., "date_added"}],  (optional)
+     "added_tracks": [{"id", "path", "name", "artist", ..., "date_added",
+                       "media_kind": "music"|"podcast",
+                       "podcast": {"feed", "guid"}}],                    (optional)
+     "podcast_subscriptions": [{"url", "action": "subscribe"|"unsubscribe",
+                                "title"}],                               (optional)
      "edited_tracks": [{"id", "album": "...", "year": 1971, "equalizer": "Jazz", ...}],
                                                                          (optional)
      "library_name": "..."}                                              (optional)
@@ -21,7 +25,12 @@ can come more than once.
 added_tracks are songs added on the phone: copied into the library at the
 next sync under the phone's id (see sync._import_phone_songs). edited_tracks
 are details changed in the phone's Get Info, saved as if typed into Get Info
-here (see sync._apply_phone_edits).
+here (see sync._apply_phone_edits). A podcast episode downloaded on the phone
+comes as an added track with media_kind "podcast" and, when known, the feed
+and the episode's guid in it, so it counts as downloaded here too.
+podcast_subscriptions are podcasts subscribed to or unsubscribed from on the
+phone (see sync._apply_phone_subscriptions); the phone sends them until a
+library.db shows them done.
 
 Tracks merge with the same rules as an iPod's play counts. Playlists are only
 applied when the file was made against this library, only to playlists
@@ -51,6 +60,9 @@ ID = re.compile(r"^[0-9A-Fa-f]{16}$")
 ACTIONS = ("create", "update", "delete")
 NAME_MAX = 255
 MEDIA_PREFIX = "LuxTunes Media/"
+ADDED_KINDS = ("music", "podcast")           # what the phone may add
+URL_MAX = 2000
+DESCRIPTION_MAX = 20000
 # Details from the phone's own tag reader, used only where LuxTunes' reader finds none.
 ADDED_TEXT = ("name", "artist", "album_artist", "album", "genre", "composer")
 ADDED_NUMBERS = ("year", "track_number", "track_count", "disc_number", "disc_count",
@@ -83,6 +95,16 @@ class AddedTrack:
     details: dict = field(default_factory=dict)   # fallback details
     date_added: str | None = None
     raw: dict = field(default_factory=dict)
+    media_kind: str = "music"                     # or "podcast": an episode the phone downloaded
+    podcast: tuple | None = None                  # (feed address, episode guid)
+
+
+@dataclass
+class Subscription:
+    url: str                                      # the feed's address (https://)
+    action: str                                   # "subscribe" or "unsubscribe"
+    title: str = ""
+    raw: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -104,6 +126,7 @@ class PhoneChanges:
     added: list[AddedTrack] = field(default_factory=list)
     edited: list[EditedTrack] = field(default_factory=list)
     library_name: str | None = None               # renamed on the phone (spaces tidied)
+    subscriptions: list[Subscription] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
 
@@ -213,7 +236,42 @@ def _added(entry, problems: list[str]) -> AddedTrack | None:
             details[key] = value
     added = entry.get("date_added")
     added = str(added) if added and _unix(added) else None
-    return AddedTrack(pid.upper(), path, details, added, raw=entry)
+    kind = entry.get("media_kind") if entry.get("media_kind") in ADDED_KINDS else "music"
+    if kind == "podcast":                       # the feed's date and words for the episode
+        released, words = entry.get("release_date"), entry.get("description")
+        if isinstance(released, str) and _unix(released):
+            details["release_date"] = released.strip()[:40]
+        if isinstance(words, str) and words.strip():
+            details["description"] = words.strip()[:DESCRIPTION_MAX]
+    podcast = None
+    link = entry.get("podcast")
+    if kind == "podcast" and isinstance(link, dict):
+        feed, guid = _feed_url(link.get("feed")), link.get("guid")
+        if feed and isinstance(guid, str) and 0 < len(guid.strip()) <= URL_MAX:
+            podcast = (feed, guid.strip())
+    return AddedTrack(pid.upper(), path, details, added, raw=entry, media_kind=kind,
+                      podcast=podcast)
+
+
+def _feed_url(value) -> str | None:
+    """A feed address from the phone: https:// only, no spaces, not too long."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value.lower().startswith("https://") or len(value) > URL_MAX or \
+            any(c.isspace() for c in value):
+        return None
+    return value
+
+
+def _subscription(entry, problems: list[str]) -> Subscription | None:
+    if isinstance(entry, dict):
+        url, action, title = _feed_url(entry.get("url")), entry.get("action"), entry.get("title")
+        if url and action in ("subscribe", "unsubscribe"):
+            title = " ".join(title.split())[:NAME_MAX] if isinstance(title, str) else ""
+            return Subscription(url, action, title, raw=entry)
+    problems.append("A podcast subscription from the phone was skipped: not understood.")
+    return None
 
 
 def _edited(entry, problems: list[str]) -> EditedTrack | None:
@@ -309,6 +367,11 @@ def read(root: Path) -> PhoneChanges:
         if item is not None and item.id not in seen:            # one entry per song
             seen.add(item.id)
             result.added.append(item)
+    subscriptions = data.get("podcast_subscriptions") or []
+    for entry in subscriptions if isinstance(subscriptions, list) else []:
+        item = _subscription(entry, result.problems)
+        if item is not None:
+            result.subscriptions.append(item)
     edited = data.get("edited_tracks") or []
     seen = set()
     for entry in edited if isinstance(edited, list) else []:
@@ -487,6 +550,13 @@ def emptied(merged: PhoneChanges, now_text: str | None) -> dict:
              and json.dumps(e, sort_keys=True) not in taken] if isinstance(edited, list) else []
     if newer:
         empty["edited_tracks"] = newer
+    # Subscriptions the phone made after the file was read stay for next time.
+    taken = {json.dumps(s.raw, sort_keys=True) for s in merged.subscriptions}
+    subs = data.get("podcast_subscriptions")
+    newer = [e for e in subs if isinstance(e, dict)
+             and json.dumps(e, sort_keys=True) not in taken] if isinstance(subs, list) else []
+    if newer:
+        empty["podcast_subscriptions"] = newer
     # An equalizer the phone wrote after the one taken stays for next time.
     if "equalizer" in data and json.dumps(data["equalizer"], sort_keys=True) != \
             json.dumps(merged.raw_equalizer, sort_keys=True):

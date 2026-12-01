@@ -150,12 +150,13 @@ def _number(text) -> int | None:
 def parse_feed(data: bytes, url: str) -> Feed:
     """Read an RSS or Atom podcast feed. Raises FeedError."""
     head = data[:4096].lower()
-    if b"<!doctype" in head or b"<!entity" in data[:65536].lower():
-        raise FeedError("the feed declares a DOCTYPE, which podcast feeds don't need; "
-                        "LuxTunes doesn't read those, to be safe")
+    # (A web page first: it starts with <!DOCTYPE html>, and saying it's a web page helps more.)
     if b"<html" in head:
         raise FeedError("that's a web page, not a podcast feed (look for an “RSS” "
                         "link on the podcast's site)")
+    if b"<!doctype" in head or b"<!entity" in data[:65536].lower():
+        raise FeedError("the feed declares a DOCTYPE, which podcast feeds don't need; "
+                        "LuxTunes doesn't read those, to be safe")
     try:
         root = ElementTree.fromstring(data)
     except ElementTree.ParseError as error:
@@ -183,7 +184,7 @@ def parse_feed(data: bytes, url: str) -> Feed:
         feed.episodes.append(Episode(
             guid=_text(item, "guid") or address,
             title=_text(item, "title", f"{ITUNES}title") or "Untitled Episode",
-            url=address,
+            url=_secure_address(address),
             published=_when(_text(item, "pubDate")),
             description=_clean(_text(item, f"{ITUNES}summary", "description",
                                      f"{CONTENT}encoded")),
@@ -192,6 +193,15 @@ def parse_feed(data: bytes, url: str) -> Feed:
             kind=(enclosure.get("type") or "").lower()))
     feed.episodes.sort(key=lambda e: e.published or "", reverse=True)
     return feed
+
+
+def _secure_address(address: str) -> str:
+    """Many feeds still list their episodes with http:// addresses that work
+    with https:// too: those are downloaded with https:// (LuxTunes never
+    connects without it). The episode's guid keeps the address as listed."""
+    if address.lower().startswith("http://"):
+        return "https://" + address[len("http://"):]
+    return address
 
 
 def _parse_atom(root, url: str) -> Feed:
@@ -209,7 +219,8 @@ def _parse_atom(root, url: str) -> Feed:
         address = urllib.parse.urljoin(url, enclosure.get("href").strip())
         feed.episodes.append(Episode(
             guid=_text(entry, f"{ATOM}id") or address,
-            title=_text(entry, f"{ATOM}title") or "Untitled Episode", url=address,
+            title=_text(entry, f"{ATOM}title") or "Untitled Episode",
+            url=_secure_address(address),
             published=_when(_text(entry, f"{ATOM}published", f"{ATOM}updated")),
             description=_clean(_text(entry, f"{ATOM}summary", f"{ATOM}content")),
             size=_number(enclosure.get("length")), kind=(enclosure.get("type") or "").lower()))
@@ -348,6 +359,47 @@ def save_feed(conn: sqlite3.Connection, read: Feed) -> tuple[int, list[int]]:
                 "feed_id, guid, first_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (*values, feed_id, e.guid, _now())).lastrowid)
     return feed_id, new
+
+
+def subscribe_from_phone(conn: sqlite3.Connection, url: str, title: str = "") -> int:
+    """A podcast subscribed to on the phone: remembered here, without going
+    online (its episodes are listed at the next Refresh Podcasts). Returns the
+    feed's id (an existing one if already subscribed)."""
+    url = normalize_url(url)
+    with conn:
+        row = conn.execute("SELECT id FROM podcast_feeds WHERE url = ?", (url,)).fetchone()
+        if row is not None:
+            return row[0]
+        return conn.execute("INSERT INTO podcast_feeds (url, title, added) VALUES (?, ?, ?)",
+                            (url, title or "Untitled Podcast", _now())).lastrowid
+
+
+def unsubscribe_url(conn: sqlite3.Connection, url: str) -> bool:
+    """Unsubscribed on the phone: as unsubscribe() (downloads stay). True if it was here."""
+    row = conn.execute("SELECT id FROM podcast_feeds WHERE url = ?", (url,)).fetchone()
+    if row is None:
+        return False
+    unsubscribe(conn, row[0])
+    return True
+
+
+def link_phone_episode(conn: sqlite3.Connection, feed_url: str, guid: str, track_id: int,
+                       title: str = "") -> None:
+    """An episode downloaded on the phone, now in the library: its feed episode
+    counts as downloaded here (so it isn't downloaded again). The feed is
+    remembered if it isn't yet, and the episode listed if the feed wasn't read
+    here since; the next Refresh Podcasts fills in the rest."""
+    feed_id = subscribe_from_phone(conn, feed_url)
+    with conn:
+        row = conn.execute("SELECT id FROM podcast_episodes WHERE feed_id = ? AND guid = ?",
+                           (feed_id, guid)).fetchone()
+        if row is None:
+            conn.execute("INSERT INTO podcast_episodes (feed_id, guid, title, first_seen, "
+                         "track_id) VALUES (?, ?, ?, ?, ?)",
+                         (feed_id, guid, title or "Untitled Episode", _now(), track_id))
+        else:
+            conn.execute("UPDATE podcast_episodes SET track_id = ? WHERE id = ?",
+                         (track_id, row[0]))
 
 
 def note_problem(conn: sqlite3.Connection, feed_id: int, message: str) -> None:

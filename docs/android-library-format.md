@@ -58,6 +58,8 @@ lacked the smart playlist rules, the extra song details, and the reference table
 | `reference_playlists` | `id`, `name`, `is_smart`, `is_folder` |
 | `reference_items` | `playlist_id`, `track_id` |
 | `equalizer_presets` | `name`, `position`, `preamp`, `band_32`, `band_64`, `band_125`, `band_250`, `band_500`, `band_1k`, `band_2k`, `band_4k`, `band_8k`, `band_16k` |
+| `podcast_feeds` | `url`, `title`, `author`, `description`, `image_url`, `added` (LuxTunes 0.9.8 and newer) |
+| `podcast_episodes` | `feed_url`, `guid`, `title`, `description`, `url`, `published`, `size`, `duration` (ms), `track_id` (the episode's `id` when it's in the library, else empty) |
 
 - `id` is the song's persistent ID: 16 hexadecimal digits that never change for that
   song. Use it to match songs between syncs and in `changes.json`.
@@ -102,6 +104,12 @@ Added in LuxTunes 0.7.0, within format version 2 (only new columns, a new table,
 - `info.phone_imports` is `1` from LuxTunes 0.8.2 on: this LuxTunes takes songs added on
   the phone (`added_tracks`, below). Without it, a sync may offer to remove such songs as
   "Not synced by LuxTunes".
+- `info.podcast_feeds` is `1` from LuxTunes 0.9.8 on: the podcast tables above are
+  there, and this LuxTunes takes podcast subscriptions made on the phone and episodes
+  downloaded there (`podcast_subscriptions`, and `added_tracks` of kind `podcast`, below).
+  `podcast_feeds` lists every podcast subscribed to in LuxTunes, and `podcast_episodes`
+  every episode their feeds list, downloaded or not, so a player can show them and check
+  the feeds itself.
 - `info.phone_edits` is `1` from LuxTunes 0.8.2 on: this LuxTunes takes song details
   edited on the phone (`edited_tracks`, below). A player can drop its own copy of the
   edits once a `library.db` arrives after they were sent: it already has the new values.
@@ -165,7 +173,9 @@ is reported in the sync's problems and changes nothing. It's removed from the fi
 taken, unless the phone wrote a newer one meanwhile.
 
 Optional `"added_tracks"` and `"edited_tracks"` keys (LuxTunes 0.8.2 and newer) list songs
-added on the phone and song details edited there; see below.
+added on the phone and song details edited there; see below. An optional
+`"podcast_subscriptions"` key (LuxTunes 0.9.8 and newer) lists podcasts subscribed to or
+unsubscribed from on the phone.
 
 An optional `"library_name"` key (LuxTunes 0.9.4 and newer) is the library renamed on the
 phone, for example `"library_name": "Lantern Valley"`. Spaces are tidied (trimmed, runs of
@@ -212,6 +222,47 @@ again while a sync is reading the file, the newer name stays in the file for the
 - An entry whose file is gone is skipped quietly. One whose `id` is already used by
   another song, that's already in the library, or that can't be read is listed in the
   sync's problems. A different `library_id` skips the whole section (and the sync says so).
+
+**Podcast episodes downloaded on the phone** (LuxTunes 0.9.8 and newer) are added tracks
+with `"media_kind": "podcast"`, filed under `LuxTunes Media/Podcasts/<podcast>/`, and,
+when the player knows them, the feed and the episode's `guid` from the feed:
+
+```json
+{"id": "2B3C4D5E6F708192",
+ "path": "LuxTunes Media/Podcasts/Example Radio Hour/Episode 12.mp3",
+ "media_kind": "podcast",
+ "podcast": {"feed": "https://example.com/feed.xml", "guid": "episode-12"},
+ "name": "Episode 12", "album": "Example Radio Hour", "date_added": "2026-12-01T18:04:11Z"}
+```
+
+- LuxTunes brings it in as a podcast episode (genre Podcast, remembering where you
+  stopped, left out of shuffle). Its `name`, `album`, `release_date`, and `description`
+  (the feed's) win over the file's own tags, as for an episode LuxTunes downloads itself;
+  the other fields only fill gaps. With `podcast` (an `https://` feed address), that feed's
+  episode counts as downloaded in LuxTunes, so LuxTunes won't download it again; a feed
+  LuxTunes doesn't know yet is remembered from it.
+- An episode downloaded on the phone always stays on that phone, whatever its Podcasts
+  choices in LuxTunes are (until it's deleted from the library).
+- Any other `media_kind` is taken as `music`.
+
+### podcast_subscriptions
+
+```json
+"podcast_subscriptions": [
+  {"url": "https://example.com/feed.xml", "action": "subscribe", "title": "Example Radio Hour"},
+  {"url": "https://example.org/other.xml", "action": "unsubscribe"}
+]
+```
+
+- Podcasts subscribed to or unsubscribed from on the phone (LuxTunes 0.9.8 and newer).
+  For the same `library_id`, LuxTunes does the same, without going online: a new
+  subscription's episodes are read at its next Refresh Podcasts. Unsubscribing keeps the
+  episodes already downloaded.
+- `url` must start with `https://`; an entry that isn't understood is skipped and listed
+  in the sync's problems. A different `library_id` skips the whole list.
+- Applied before `added_tracks`, so an episode can come from a podcast subscribed to in
+  the same file. A player keeps sending an entry until a `library.db` shows it done (the
+  feed is in `podcast_feeds`, or is gone from it).
 
 ### edited_tracks
 

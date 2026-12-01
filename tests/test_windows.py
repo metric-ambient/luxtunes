@@ -23,6 +23,11 @@ def test_the_windows_copy_updates_with_the_installer():
     assert release.asset("windows").name == "LuxTunes-1.0.0-Setup.exe"
     assert release.asset("appimage").name.endswith(".AppImage")
     assert release.asset("installed").name.endswith(".whl")
+    # From 0.9.8 the installer has the same name every release (for the website's
+    # permanent link); both names are found.
+    fixed = updater.Release("1.0.1", "v1.0.1", "", "", [
+        updater.Asset("LuxTunes-x86_64.AppImage", "u1"), updater.Asset("LuxTunes-Setup.exe", "u4")])
+    assert fixed.asset("windows").name == "LuxTunes-Setup.exe"
 
 
 def test_the_installers_icon(tmp_path):

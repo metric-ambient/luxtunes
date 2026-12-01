@@ -573,6 +573,9 @@ def playlist_icon(p: dict) -> QIcon:
 
 
 EJECT_WIDTH = 22
+# DEVICES → Network Device (Wi-Fi sync's search page): not a device to eject or rename.
+NETWORK_PREFIX = "wifi:"
+NETWORK_DEVICE = NETWORK_PREFIX + "network"
 
 
 def draw_sync_arrows(painter, color, cx: float, cy: float, angle: float) -> None:
@@ -632,7 +635,8 @@ class SidebarDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         option = _inset(option, index)
         source = index.data(Qt.ItemDataRole.UserRole)
-        if not (isinstance(source, tuple) and source and source[0] == "device"):
+        if not (isinstance(source, tuple) and source and source[0] == "device") \
+                or str(source[1]).startswith(NETWORK_PREFIX):  # (nothing to eject)
             super().paint(painter, option, index)
             return
         opt = QStyleOptionViewItem(option)
@@ -767,9 +771,11 @@ class Sidebar(QTreeWidget):
             section = self._section("DEVICES")
             for key, name in devices:
                 is_cd = key.startswith("cd:")
+                network = key.startswith(NETWORK_PREFIX)
                 icon = cd_icon() if is_cd else \
-                    phone_icon() if key.startswith("android:") else device_icon()
-                self._item(section, name, ("device", key), icon, editable=not is_cd)
+                    phone_icon() if key.startswith("android:") or network else device_icon()
+                self._item(section, name, ("device", key), icon,
+                           editable=not (is_cd or network))
 
         section = self._section("PLAYLISTS")
         self._add_playlist_buttons(section)
@@ -903,7 +909,8 @@ class Sidebar(QTreeWidget):
         """The iPod whose eject button is under `pos`, if any."""
         item = self.itemAt(pos)
         source = item.data(0, Qt.ItemDataRole.UserRole) if item else None
-        if source and source[0] == "device" and pos.x() >= self.viewport().width() - EJECT_WIDTH:
+        if source and source[0] == "device" and pos.x() >= self.viewport().width() - EJECT_WIDTH \
+                and not str(source[1]).startswith(NETWORK_PREFIX):
             return source[1]
         return None
 
@@ -1050,9 +1057,17 @@ class ArtworkPane(QWidget):
             limit = min(limit, max(self._pixmap.width(), self._pixmap.height()))
         return max(64, limit)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._rescale()                  # (shown again after the window was minimized)
+
     def _rescale(self):
         # Square box that follows the sidebar's width, up to max_side().
         side = min(self.width(), self.max_side())
+        if side < 16:
+            # Not laid out (hidden, or the window minimized): a picture scaled to
+            # this would be blank, and stay blank. It is scaled when it shows again.
+            return
         if self.image.height() != side:
             self.image.setFixedHeight(side)
         if self._pixmap is None:

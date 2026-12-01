@@ -374,6 +374,18 @@ tick, or just chosen playlists, artists, albums, and genres.
 Everything goes in one <i>LuxTunes</i> folder that any music player can use.</li>
 <li><b>Delete media not in this selection</b> keeps the phone tidy. LuxTunes only ever
 touches its own folder.</li>
+<li><b>Over Wi-Fi, without the cable:</b> tick <i>Sync phones over Wi-Fi</i> in Preferences →
+Network. Then, with the phone plugged in, tick <b>Sync this phone over Wi-Fi</b> on its Summary and
+sync it once by cable: that pairs it (and turns on Wi-Fi Sync in the LuxTunes app). After that,
+while LuxTunes is open, open the app's <b>Wi-Fi Sync</b> screen and tap <b>Sync Now</b> to choose
+what to sync on the phone and sync from the couch (the questions a sync asks show on the phone),
+or <b>Connect Only</b> to sync it from LuxTunes. LuxTunes listens only while Wi-Fi sync is on, only
+on the network where the phone was paired, and answers nothing but a paired phone; the
+connection is encrypted and stays on your network. <b>Devices → Network Device</b> lists the paired
+phones, with <b>Forget</b>. If the computer's network address changes, sync once by cable. If
+the computer has a firewall turned on, Network Device shows the command that lets phones in; on
+Windows, allow LuxTunes on private networks when Windows asks (as you turn Wi-Fi sync on). It needs a version of the
+LuxTunes app with Wi-Fi sync.</li>
 <li>While it syncs, the phone's <b>Sync</b> button (in the bottom bar) becomes <b>Stop Sync</b>. It stops
 straight away, even partway through a big audiobook or a step like adding album covers;
 what's already copied stays, and the next sync carries on from there.</li>
@@ -446,7 +458,8 @@ whenever it connects.</li>
 <li><b>Preferences → Network</b> lets each of those go ahead without asking (all off at
 first; turning one on tells you what it sends, and to whom). Updates can be checked, and
 podcasts refreshed, when LuxTunes starts. Each connection only lasts as long as that one
-request; LuxTunes never accepts connections from outside.</li>
+request. LuxTunes accepts no connections, except from a phone paired for Wi-Fi sync while
+you search for it, and only if you allow that in Preferences → Network.</li>
 <li><b>Help → Check for Updates…</b> looks for a new version (after asking, or by itself at
 startup if Preferences → Network allows it) and offers to install it; nothing is installed
 without your yes. Every download is checked against the checksum GitHub publishes for it

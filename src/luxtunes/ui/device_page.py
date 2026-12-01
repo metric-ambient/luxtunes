@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QListView,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -344,6 +345,32 @@ class ListHeader(QWidget):
         return self.showing_selected and item.checkState() != Qt.CheckState.Checked
 
 
+class AccentNote(QLabel):
+    """A note in the accent color (drawn again when the theme or accent changes)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ""
+        self.setWordWrap(True)
+
+    def set_note(self, text: str):
+        self._text = text
+        self._paint()
+
+    def _paint(self):
+        from html import escape
+        from luxtunes.ui import theme
+        color = theme.current.get("highlight") or self.palette().color(
+            QPalette.ColorRole.Link).name()
+        self.setText(f'<span style="color: {color};">{escape(self._text)}</span>'
+                     if self._text else "")
+
+    def changeEvent(self, event):
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+            self._paint()
+        super().changeEvent(event)
+
+
 def matches_filter(item: QListWidgetItem, words: list[str]) -> bool:
     if not words:
         return True
@@ -554,6 +581,8 @@ class DevicePage(QWidget):
     format_requested = Signal()        # Format iPod…
     restore_requested = Signal()       # Restore from Firmware…
     eject_requested = Signal()         # Eject (beside Sync)
+    wifi_unpaired = Signal(str)        # "Sync this phone over Wi-Fi" unticked: its device key
+    wifi_allowed = Signal()            # Wi-Fi sync turned on from here
     settings_saved = Signal()
     # What the search box searches on the tab shown ("Search Audiobooks"), or ""
     # when the tab has nothing to search (Summary, Games).
@@ -694,6 +723,21 @@ class DevicePage(QWidget):
         self.storage_label.setVisible(android)
         self.storage.setVisible(android)
         self.delete_unselected.setVisible(android)
+        from luxtunes.core.android import pairing
+        self.wifi_pair.setVisible(android)
+        # Pairing changes at a sync by cable: over Wi-Fi the box only shows how it is.
+        from luxtunes.core.android import wifi
+        over_wifi = android and wifi.is_wifi(self.ipod)
+        self.wifi_pair.setEnabled(not over_wifi)
+        self.wifi_pair.setToolTip(
+            "Connected over Wi-Fi: plug the phone in to change this." if over_wifi else
+            "At the next sync by cable, LuxTunes and the LuxTunes app on the phone swap "
+            "certificates. The phone can then sync over Wi-Fi from the app's Wi-Fi Sync screen. "
+            "Untick it to forget the phone for Wi-Fi sync.")
+        self.wifi_pair.blockSignals(True)
+        self.wifi_pair.setChecked(android and pairing.is_on(self.conn, self.ipod.key))
+        self.wifi_pair.blockSignals(False)
+        self._show_wifi_note()
         hidden = self.hidden_tabs()
         for i, name in enumerate(TABS):
             self.tab_group.button(i).setVisible(name not in hidden)
@@ -1071,15 +1115,70 @@ class DevicePage(QWidget):
         inner.addLayout(lossless_row)
         inner.addWidget(self.convert_note)
         inner.addWidget(self.delete_unselected)
+        # Phones: pair for Wi-Fi sync at the next sync by cable (core/android/pairing.py).
+        # Kept at once, not with Apply: it is about this computer, not what to sync.
+        self.wifi_pair = QCheckBox("Sync this phone over Wi-Fi")
+        self.wifi_pair.setToolTip(
+            "At the next sync by cable, LuxTunes and the LuxTunes app on the phone swap "
+            "certificates. The phone can then sync over Wi-Fi from the app's Wi-Fi Sync screen. "
+            "Untick it to forget the phone for Wi-Fi sync.")
+        self.wifi_pair.toggled.connect(self._wifi_pair_toggled)
+        self.wifi_note = AccentNote()
+        inner.addWidget(self.wifi_pair)
+        inner.addWidget(self.wifi_note)
         inner.addWidget(self.manual)
         inner.addWidget(self.disk_use)
         inner.addWidget(self.rockbox)
+        # Every option row as tall as the one with the bit rate menu, so they are
+        # evenly spaced (a checkbox alone is shorter than a menu).
+        row_height = max(self.convert_kbps.sizeHint().height(),
+                         self.only_checked.sizeHint().height())
+        for widget in (self.only_checked, self.convert, self.delete_unselected, self.wifi_pair,
+                       self.manual, self.disk_use, self.rockbox):
+            widget.setMinimumHeight(row_height)
         column.addWidget(frame)
         column.addStretch(1)
         for widget in (self.only_checked, self.manual, self.disk_use, self.delete_unselected,
                        self.rockbox):
             widget.toggled.connect(self._changed)
         return page
+
+    def _wifi_pair_toggled(self, on: bool):
+        """(Only while the phone is plugged in: over Wi-Fi the box is greyed out,
+        since the pairing is changed at a sync by cable.)"""
+        from luxtunes.core import network_prefs
+        from luxtunes.core.android import pairing
+        if self.conn is None or self.ipod is None:
+            return
+        name = (self.record.name if self.record is not None else "") or self.ipod.name
+        pairing.set_on(self.conn, self.ipod.key, on, name)
+        if on and not network_prefs.allowed(self.conn, "wifi_sync"):
+            # Turn on Wi-Fi sync here and now (as Preferences → Network would ask).
+            answer = QMessageBox.question(
+                self, "Allow Wi-Fi Sync",
+                "Wi-Fi sync is turned off, so this computer cannot reach the phone. Turn it on "
+                f"now?\n\n{network_prefs.SENDS['wifi_sync']}\n\nYou can turn it off in "
+                "Preferences → Network at any time.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes)
+            if answer == QMessageBox.StandardButton.Yes:
+                network_prefs.set_allowed(self.conn, "wifi_sync", True)
+                from luxtunes.ui.preferences import ask_windows_firewall
+                ask_windows_firewall(self.conn)
+                self.wifi_allowed.emit()
+        self._show_wifi_note()
+        if not on:
+            self.wifi_unpaired.emit(self.ipod.key)      # (an open Wi-Fi connection ends)
+
+    def _show_wifi_note(self):
+        """Ticked while Wi-Fi sync is off: say why nothing will happen yet."""
+        from luxtunes.core import network_prefs
+        off = self.is_android and self.wifi_pair.isChecked() and self.conn is not None \
+            and not network_prefs.allowed(self.conn, "wifi_sync")
+        self.wifi_note.set_note(
+            "Wi-Fi sync is turned off, so this computer cannot reach the phone. Turn it on in "
+            "Preferences → Network." if off else "")
+        self.wifi_note.setVisible(off)
 
     def hidden_tabs(self) -> set[str]:
         """Tabs that don't apply: a phone has no Photos or Games; an iPod

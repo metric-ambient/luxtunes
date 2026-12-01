@@ -12,6 +12,9 @@ says when it connects, and the request is logged).
   cd_names          look up an inserted CD's names without the question
   podcasts          Refresh Podcasts without the question
   podcasts_startup  …and refresh them when LuxTunes starts (needs podcasts)
+  wifi_sync         let phones paired by USB sync over the local network (LuxTunes
+                    listens while it is open)
+                    (it never reaches the internet: core/android/wifi.py)
 
 Kept in the library's own settings, so they stay with your library.
 """
@@ -29,7 +32,9 @@ FEATURES = {
     "cd_names": "Look up CD track names without asking",
     "podcasts": "Refresh podcasts without asking",
     "podcasts_startup": "Refresh podcasts when LuxTunes starts",
+    "wifi_sync": "Sync phones over Wi-Fi",
 }
+LOCAL = {"wifi_sync"}           # on your own network only, never the internet
 
 # What each one sends, and to whom (shown when you turn it on).
 SENDS = {
@@ -46,6 +51,12 @@ SENDS = {
                 "see your IP address, as they would for any podcast app.",
     "podcasts_startup": "Each time LuxTunes starts, it checks your podcasts for new episodes "
                         "and downloads them.",
+    "wifi_sync": "A phone paired by cable (tick “Sync this phone over Wi-Fi” on its Summary) "
+                 "can then sync over Wi-Fi from the LuxTunes app. While this is on and LuxTunes "
+                 "is open, LuxTunes listens on your local network, only on the network where "
+                 "its phones were paired, and answers nothing but a paired phone. The "
+                 "connection is encrypted, stays on your own network, and never reaches the "
+                 "internet.",
 }
 
 

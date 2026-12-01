@@ -187,6 +187,11 @@ class Frame:
     def install(self):
         w = self.window
         w.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        # Still a window that can be minimized, maximized, and closed: the desktop
+        # reads these when it decides whether a window may be snapped (tiled).
+        for hint in (Qt.WindowType.WindowMinMaxButtonsHint, Qt.WindowType.WindowCloseButtonHint,
+                     Qt.WindowType.WindowSystemMenuHint):
+            w.setWindowFlag(hint, True)
         w.setMenuWidget(self.title_bar)
         w.setMouseTracking(True)
         self.update_margins()

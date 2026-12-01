@@ -349,6 +349,10 @@ def build_plan(conn: sqlite3.Connection, settings: SyncSettings,
         chosen_episodes += [e for e in podcasts if e["persistent_id"] in picked]
         for e in chosen_episodes:
             wanted[e["id"]] = e
+    kept = set(settings.phone_episodes)          # downloaded on the phone: always stay
+    for e in podcasts if kept else []:
+        if e["persistent_id"] in kept:
+            wanted[e["id"]] = e
 
     if settings.sync_books:
         if settings.books_mode == "selected":

@@ -4,7 +4,9 @@ The sync gets its own connection to the library (SQLite connections can't be
 shared between threads). It reports progress with signals; the main window
 shows them in the Now Playing display. Before changing anything on the iPod
 it may ask the main window to confirm (confirm_needed), and waits for the
-answer.
+answer. A sync started on the phone over Wi-Fi (remote: core/android/remote.py)
+sends its progress and its questions to the phone instead, and the phone can
+cancel it.
 """
 
 from __future__ import annotations
@@ -19,6 +21,17 @@ from luxtunes.core.ipod import settings as ipod_settings, sync as ipod_sync
 from luxtunes.core.ipod.errors import IPodDatabaseError
 
 
+def needs_confirm(first_time: bool, removing: int) -> bool:
+    """Only the first LuxTunes sync that takes songs off a device (or a very
+    big removal) needs a yes."""
+    return removing > 0 and (first_time or removing >= 100)
+
+
+def _bullets(names, most: int = 15) -> str:
+    names = list(names)
+    return "\n".join(f"• {n}" for n in names[:most]) + ("\n…" if len(names) > most else "")
+
+
 class SyncWorker(QThread):
     progress = Signal(str, int, int)          # text, done, total
     confirm_needed = Signal(int, int, object)  # songs to add, to remove, [Removal]
@@ -27,8 +40,11 @@ class SyncWorker(QThread):
     succeeded = Signal(object)                # SyncReport
     failed = Signal(str)
 
-    def __init__(self, db_path: str, ipod, device_key: str, parent=None):
+    def __init__(self, db_path: str, ipod, device_key: str, parent=None, remote=None,
+                 first_time: bool = False):
         super().__init__(parent)
+        self.remote = remote                  # remote.Remote: the phone started this sync
+        self.first_time = first_time
         self.db_path = db_path
         self.ipod = ipod
         self.device_key = device_key
@@ -53,21 +69,52 @@ class SyncWorker(QThread):
     # Runs in the background thread --------------------------------------------------------
     def _progress(self, text, done, total):
         self.progress.emit(text, done, total)
+        if self.remote is not None and not self.remote.progress(text, done, total):
+            self._stop.set()                  # cancelled on the phone
         return not self._stop.is_set()
 
     def _confirm_playlists(self, names):
+        if self.remote is not None:
+            choice = self.remote.ask(
+                f"These playlists were deleted on this phone:\n\n{_bullets(names)}\n\n"
+                "Delete them from the library too? Their songs stay in the library. Keep them, "
+                "and they come back to this phone.",
+                [["delete", "Delete Playlists", "destructive"], ["keep", "Keep Playlists", "normal"]],
+                "keep")
+            return choice == "delete" and not self._stop.is_set()
         self._answered.clear()
         self.playlists_confirm_needed.emit(list(names))
         self._answered.wait()
         return self._answer and not self._stop.is_set()
 
     def _confirm_rename(self, current, new):
+        if self.remote is not None:
+            choice = self.remote.ask(
+                f"The library was renamed on this phone.\n\nOn this phone: “{new}”\n"
+                f"On the computer: “{current}”\n\nUse this phone's name? If you keep the "
+                "computer's name, it comes back to this phone.",
+                [["use", f"Use “{new}”", "normal"], ["keep", f"Keep “{current}”", "normal"]],
+                "keep")
+            return choice == "use" and not self._stop.is_set()
         self._answered.clear()
         self.rename_confirm_needed.emit(current, new)
         self._answered.wait()
         return self._answer and not self._stop.is_set()
 
     def _confirm(self, adding, removing, removals=()):
+        if self.remote is not None:
+            if not needs_confirm(self.first_time, removing):
+                return not self._stop.is_set()
+            details = [f"{r.name} — {r.artist}" + (f" ({r.reason})" if r.reason else "")
+                       for r in removals]
+            choice = self.remote.ask(
+                f"This sync takes {removing:,} item{'s' if removing != 1 else ''} off this phone "
+                f"and adds {adding:,}. Continue?",
+                [["sync", "Sync", "destructive"], ["cancel", "Cancel", "normal"]], "cancel",
+                details)
+            if choice != "sync":
+                self._stop.set()
+            return choice == "sync" and not self._stop.is_set()
         self._answered.clear()
         self.confirm_needed.emit(adding, removing, list(removals))
         self._answered.wait()

@@ -606,7 +606,7 @@ def test_a_failed_recopy_keeps_the_old_copy(tmp_path, monkeypatch):
 
 def test_finishing_a_sync_doesnt_ask_the_phone_about_every_cover(tmp_path, monkeypatch):
     # Asking the phone whether each album's cover is there took a second or more
-    # per album over USB ("Adding album covers…" for many minutes).
+    # per album over USB ("Adding album covers…", as it was called, for many minutes).
     import pathlib
     conn = small_library(tmp_path)
     tags.write_tags(str(tmp_path / "0.mp3"), {}, artworks=[ART])
@@ -1105,7 +1105,7 @@ def test_stop_during_album_covers_picks_up_next_time(tmp_path, monkeypatch):
     stop = __import__("threading").Event()
 
     def progress(text, done, total):
-        if text.startswith("Adding album covers"):
+        if text.startswith("Checking album covers"):
             stop.set()                                  # Stop pressed during the covers
         return not stop.is_set()
     monkeypatch.setattr(sync, "_add_cover", lambda *a, **k: None)   # no cover during copying
@@ -1371,3 +1371,142 @@ def test_the_same_songs_from_another_library_stay_on_the_phone(tmp_path):
     with _db(root) as out:                                    # the phone's database: new ids
         ids = {r[0] for r in out.execute("SELECT id FROM tracks")}
     assert ids == set(manifest["files"])
+
+
+# ---- Podcasts on the phone: subscriptions and episodes downloaded there ------------------
+
+FEED = "https://example.com/radio-hour.xml"
+EPISODE_ID = "2B3C4D5E6F708192"
+EPISODE_PATH = "LuxTunes Media/Podcasts/Example Radio Hour/Episode 12.mp3"
+
+
+def _episode(guid="episode-12", feed=FEED):
+    return {"id": EPISODE_ID, "path": EPISODE_PATH, "media_kind": "podcast",
+            "podcast": {"feed": feed, "guid": guid}, "name": "Episode 12",
+            "album": "Example Radio Hour", "date_added": "2026-12-01T18:04:11Z"}
+
+
+def _subscriptions(root, conn, subscriptions, added=None):
+    _changes(root, conn, added=added)
+    data = json.loads((root / "changes.json").read_text(encoding="utf-8"))
+    data["podcast_subscriptions"] = subscriptions
+    (root / "changes.json").write_text(json.dumps(data))
+
+
+def test_podcasts_go_to_the_phone_in_its_database(tmp_path):
+    from luxtunes.core import podcasts
+    conn = small_library(tmp_path)
+    feed_id = podcasts.subscribe_from_phone(conn, FEED, "Example Radio Hour")
+    conn.execute("INSERT INTO podcast_episodes (feed_id, guid, title, url, published, size, "
+                 "duration, track_id) VALUES (?, 'e1', 'Episode 1', 'https://example.com/1.mp3', "
+                 "'2026-11-01T00:00:00Z', 1000, 60000, 1)", (feed_id,))
+    conn.commit()
+    phone = fake_phone(tmp_path)
+    run(conn, phone)
+    with _db(_phone_root(tmp_path)) as out:
+        assert out.execute("SELECT value FROM info WHERE key = 'podcast_feeds'").fetchone() == \
+            ("1",)
+        assert out.execute("SELECT url, title FROM podcast_feeds").fetchall() == \
+            [(FEED, "Example Radio Hour")]
+        assert out.execute("SELECT feed_url, guid, title, track_id FROM podcast_episodes"
+                           ).fetchall() == [(FEED, "e1", "Episode 1", "ABCDEF0000000000")]
+
+
+def test_subscriptions_made_on_the_phone(tmp_path):
+    from luxtunes.core import podcasts
+    conn = small_library(tmp_path)
+    podcasts.subscribe_from_phone(conn, "https://example.org/old.xml", "Old Show")
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    run(conn, phone)
+    _subscriptions(root, conn, [
+        {"url": FEED, "action": "subscribe", "title": "Example Radio Hour"},
+        {"url": "https://example.org/old.xml", "action": "unsubscribe"},
+        {"url": "http://example.net/insecure.xml", "action": "subscribe"},       # refused
+        {"url": FEED, "action": "follow"}])                                        # refused
+    report = run(conn, phone)
+    assert [f["url"] for f in podcasts.feeds(conn)] == [FEED]
+    assert sum("podcast subscription" in p for p in report.problems) == 2
+    assert "podcast_subscriptions" not in json.loads((root / "changes.json").read_text())
+    # Made for another library: not taken.
+    _subscriptions(root, conn, [{"url": "https://example.org/new.xml", "action": "subscribe"}])
+    data = json.loads((root / "changes.json").read_text())
+    data["library_id"] = "0000000000000000"
+    (root / "changes.json").write_text(json.dumps(data))
+    report = run(conn, phone)
+    assert [f["url"] for f in podcasts.feeds(conn)] == [FEED]
+    assert any("different LuxTunes library" in p for p in report.problems)
+
+
+def test_an_episode_downloaded_on_the_phone_comes_in_and_stays(tmp_path):
+    from luxtunes.core import organize, podcasts
+    conn = small_library(tmp_path)
+    organize.set_media_folder(conn, tmp_path / "Media")
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    run(conn, phone)                                       # (podcasts are off for this phone)
+    _song_on_phone(root, EPISODE_PATH, "Episode 12")
+    _subscriptions(root, conn, [{"url": FEED, "action": "subscribe",
+                                 "title": "Example Radio Hour"}], added=[_episode()])
+    report = run(conn, phone)
+    assert not report.problems, report.problems
+    song = conn.execute("SELECT * FROM tracks WHERE persistent_id = ?", (EPISODE_ID,)).fetchone()
+    assert song["media_kind"] == "podcast" and song["genre"] == "Podcast"
+    assert "Podcasts" in song["location"] and song["bookmarkable"] == 1
+    [feed] = podcasts.feeds(conn)
+    assert feed["title"] == "Example Radio Hour" and feed["downloaded"] == 1
+    [episode] = podcasts.episodes(conn, feed["id"])
+    assert (episode["guid"], episode["track_id"]) == ("episode-12", song["id"])
+    assert podcasts.plan_download(conn, episode["id"]) is None        # not downloaded again
+    # It stays on the phone, though the phone's Podcasts tab chooses nothing.
+    assert settings.load_device(conn, phone.key).settings.phone_episodes == [EPISODE_ID]
+    again = run(conn, phone)
+    assert again.removed == 0 and (root / EPISODE_PATH).exists()
+    assert sync.read_manifest(root)["files"][EPISODE_ID]["path"] == EPISODE_PATH
+
+
+def test_the_feeds_details_win_for_an_episode_from_the_phone(tmp_path):
+    from luxtunes.core import organize
+    conn = small_library(tmp_path)
+    organize.set_media_folder(conn, tmp_path / "Media")
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    run(conn, phone)
+    _song_on_phone(root, EPISODE_PATH, "a file title")
+    _changes(root, conn, added=[{**_episode(), "release_date": "2026-11-20T08:00:00Z",
+                                 "description": "Words about episode 12."}])
+    report = run(conn, phone)
+    assert not report.problems, report.problems
+    song = conn.execute("SELECT * FROM tracks WHERE persistent_id = ?", (EPISODE_ID,)).fetchone()
+    assert (song["name"], song["album"]) == ("Episode 12", "Example Radio Hour")
+    assert song["release_date"] == "2026-11-20T08:00:00Z"
+    assert song["description"] == "Words about episode 12."
+    assert song["artist"] == "Phone Band"                  # the file's own, where the feed has none
+
+
+def test_an_episode_from_a_feed_not_known_here_still_counts(tmp_path):
+    from luxtunes.core import podcasts
+    conn = small_library(tmp_path)
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    run(conn, phone)
+    _song_on_phone(root, EPISODE_PATH, "Episode 12")
+    _changes(root, conn, added=[_episode(feed="https://example.com/other.xml")])
+    report = run(conn, phone)
+    assert not report.problems, report.problems
+    [feed] = podcasts.feeds(conn)                           # remembered from the episode
+    assert feed["url"] == "https://example.com/other.xml" and feed["downloaded"] == 1
+
+
+def test_podcast_details_from_the_phone_are_checked():
+    from luxtunes.core.android import changes
+    problems = []
+    plain = changes._added({"id": EPISODE_ID, "path": EPISODE_PATH, "media_kind": "video"},
+                           problems)
+    assert plain.media_kind == "music" and plain.podcast is None
+    insecure = changes._added({**_episode(feed="http://example.com/feed.xml")}, problems)
+    assert insecure.media_kind == "podcast" and insecure.podcast is None
+    spaced = changes._added({**_episode(feed="https://example.com/a b.xml")}, problems)
+    assert spaced.podcast is None
+    good = changes._added(_episode(), problems)
+    assert good.podcast == (FEED, "episode-12") and not problems

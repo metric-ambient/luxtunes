@@ -161,3 +161,20 @@ def test_every_connection_is_reported(monkeypatch):
     finally:
         net.listeners.remove(seen.append)
     assert seen == ["feeds.example.org"]
+
+
+def test_a_web_page_is_called_a_web_page_and_http_episodes_use_https():
+    page = b"<!DOCTYPE html>\n<html><head><title>A Podcast</title></head><body></body></html>"
+    with pytest.raises(podcasts.FeedError, match="web page"):
+        podcasts.parse_feed(page, "https://example.org/")
+    feed = podcasts.parse_feed(b"""<?xml version="1.0"?><rss version="2.0"><channel>
+        <title>Example Radio Hour</title>
+        <item><title>Old</title>
+          <enclosure url="http://media.example.org/old.mp3" type="audio/mpeg"/></item>
+        <item><title>New</title><guid>new-1</guid>
+          <enclosure url="https://media.example.org/new.mp3" type="audio/mpeg"/></item>
+        </channel></rss>""", "https://example.org/feed.xml")
+    by_title = {e.title: e for e in feed.episodes}
+    assert by_title["Old"].url == "https://media.example.org/old.mp3"       # never http://
+    assert by_title["Old"].guid == "http://media.example.org/old.mp3"       # as listed (kept)
+    assert by_title["New"].url == "https://media.example.org/new.mp3"

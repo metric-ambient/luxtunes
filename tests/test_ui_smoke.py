@@ -35,6 +35,8 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     for settings_format in (QSettings.Format.NativeFormat, QSettings.Format.IniFormat):
         QSettings.setPath(settings_format, QSettings.Scope.UserScope, str(tmp_path / "config"))
+    # The window at its usual size (it starts maximized for a new user), as the tests expect.
+    QSettings("LuxTunes", "LuxTunes").setValue("start_maximized", False)
 
     app = QApplication.instance() or QApplication([])
     # A real CD in this computer's drive mustn't pop up "Import this CD?" mid-test.
@@ -3024,3 +3026,67 @@ def test_sidebar_arrow_hides_and_shows_the_sidebar(window):
     app.processEvents()
     assert not window.left_panel.isHidden() and window.show_sidebar_action.isChecked()
     assert window.settings.value("sidebar_visible", type=bool)
+
+
+def test_network_device(window, monkeypatch):
+    """Wi-Fi sync: DEVICES → Network Device only while Preferences → Network
+    allows it; its page lists the paired phones, and LuxTunes listens only
+    while Wi-Fi sync is on, a phone is paired, and this computer is on the
+    network where it was paired."""
+    from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+
+    from luxtunes.core import network_prefs
+    from luxtunes.core.android import pairing, wifi
+    from luxtunes.ui.widgets import NETWORK_DEVICE
+
+    told = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: told.append(args))
+    window._wifi_sync()
+    assert told and "turned off" in told[0][2]
+    assert not window.sidebar.select_source(("device", NETWORK_DEVICE))
+
+    network_prefs.set_allowed(window.conn, "wifi_sync", True)
+    window._wifi_sync()
+    QApplication.instance().processEvents()
+    page = window.network_page
+    assert window.views.currentWidget() is page
+    assert page.server is None and "No phone is paired" in page.status.text()
+    pairing.set_on(window.conn, "android:SERIAL1", True, "Phone 1")   # ticked, not paired yet
+    page.refresh()
+    assert page.server is None
+    assert any(b.text() == "Forget" for b in page.findChildren(QPushButton))
+
+    class Server:
+        stopped = 0
+
+        def __init__(self, phones, port, address, on_connected, library):
+            self.port, self.address = port, address
+
+        def stop(self):
+            Server.stopped += 1
+    monkeypatch.setattr(wifi, "Server", Server)
+    monkeypatch.setattr(wifi, "local_address", lambda: "192.168.1.20")
+    monkeypatch.setattr(pairing, "paired", lambda conn: {"android:SERIAL1": {
+        "name": "Phone 1", "cert": "PEM", "fingerprint": "ab" * 32, "secret": b"x" * 32,
+        "network": "192.168.1.0/24"}})
+    page.update_listening()
+    assert page.server is not None and "listening on 192.168.1.20" in page.status.text()
+    monkeypatch.setattr(wifi, "local_address", lambda: "10.0.0.7")     # another network
+    page.update_listening()
+    assert page.server is None and Server.stopped == 1
+    assert "not on the network where" in page.status.text()
+    monkeypatch.setattr(wifi, "local_address", lambda: "192.168.1.20")
+    page.update_listening()
+    network_prefs.set_allowed(window.conn, "wifi_sync", False)          # turned off: stops
+    page.update_listening()
+    assert page.server is None and Server.stopped == 2
+    page._connected(type("C", (), {"start": "connect", "device_key": "android:SERIAL1"})())
+    QApplication.instance().processEvents()
+    assert window._select_when_seen == "android:SERIAL1"
+    # Music chosen while Network Device shows (the Music tab, or the sidebar falling
+    # back to Music) shows the songs again, even if Music was the source already.
+    from luxtunes.ui.widgets import SOURCE_MUSIC
+    window.views.setCurrentWidget(page)
+    window._current_source = SOURCE_MUSIC
+    window.show_source(SOURCE_MUSIC)
+    assert window.views.currentWidget() is not page
