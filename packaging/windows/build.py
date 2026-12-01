@@ -56,7 +56,14 @@ def bundle(icon: Path) -> Path:
                     "--specpath", str(WORK),
                     "--collect-submodules", "luxtunes", "--collect-data", "luxtunes",
                     str(HERE / "launcher.py")], check=True)
-    return WORK / "dist" / "LuxTunes"
+    app = WORK / "dist" / "LuxTunes"
+    # The packages with compiled parts must be in the bundle. (0.9.8 shipped
+    # without cryptography, so Wi-Fi sync couldn't pair; this stops the build.)
+    for pattern in ("cryptography/hazmat/bindings/_rust*.pyd", "numpy", "PySide6"):
+        if not list((app / "_internal").glob(pattern)):
+            raise SystemExit(f"{pattern} isn't in the bundle: is it installed (pip install .) "
+                             "for this build?")
+    return app
 
 
 def ffmpeg(folder: Path) -> Path:

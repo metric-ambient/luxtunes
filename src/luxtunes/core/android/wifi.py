@@ -179,7 +179,11 @@ def _crypto():
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import NameOID
-    except ImportError:
+    except ImportError as error:
+        # (The log gets Python's own words too: "missing" can also mean a part
+        # of the package, or something it needs, could not be loaded.)
+        log.warning("Wi-Fi sync: cryptography could not be loaded: %s: %s",
+                    type(error).__name__, error)
         raise WifiError("Wi-Fi sync needs the “cryptography” package, which is missing from "
                         "this copy of LuxTunes. If you run LuxTunes from its source code, "
                         "install it with: pip install cryptography") from None

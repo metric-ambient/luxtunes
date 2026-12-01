@@ -46,6 +46,15 @@ if [ -z "$QT_CORE" ]; then
     exit 1
 fi
 QT_LIB="$(dirname "$QT_CORE")"
+# The packages with compiled parts must be in the bundle (pure-Python ones
+# are inside the executable, out of sight). 0.9.8 shipped without
+# cryptography, so Wi-Fi sync couldn't pair; this stops the build instead.
+for part in "cryptography/hazmat/bindings/_rust*.so" "numpy" "PySide6"; do
+    if ! compgen -G "$BUNDLE/_internal/$part" >/dev/null; then
+        echo "$part isn't in the bundle: is it installed (pip install .) for this build?" >&2
+        exit 1
+    fi
+done
 for dir in "$BUNDLE/_internal" "$QT_LIB"; do
     cp -L "$CURSOR" "$dir/libxcb-cursor.so.0"
 done

@@ -5,7 +5,8 @@ import luxtunes
 
 def test_version():
     import re
-    assert re.fullmatch(r"\d+\.\d+\.\d+", luxtunes.__version__)   # e.g. 0.2.0 (tags are v0.2.0)
+    # e.g. 0.2.0 (tags are v0.2.0), or 0.9.8.1 for a quick fix release
+    assert re.fullmatch(r"\d+\.\d+\.\d+(\.\d+)?", luxtunes.__version__)
 
 
 def test_opened_by_the_desktop_for_a_device():
