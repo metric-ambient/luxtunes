@@ -79,6 +79,7 @@ class RadioBar(QWidget):
     refresh_clicked = Signal()
     discover_toggled = Signal(bool)
     likes_clicked = Signal()
+    back_clicked = Signal()       # Likes & Dislikes → back to PLAYING → Radio Mix
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -94,12 +95,14 @@ class RadioBar(QWidget):
         self.discover.setCheckable(True)
         # "&&": a single & would be taken as a keyboard shortcut marker and vanish.
         self.likes = self._button("Likes && Dislikes…", "Every song you've liked or disliked on a Radio Mix")
-        for button in (self.save, self.refresh, self.discover, self.likes):
+        self.back = self._button("Back to Radio Mix", "Return to PLAYING → Radio Mix")
+        for button in (self.save, self.refresh, self.discover, self.likes, self.back):
             row.addWidget(button)
         self.save.clicked.connect(self.save_clicked)
         self.refresh.clicked.connect(self.refresh_clicked)
         self.discover.toggled.connect(self.discover_toggled)
         self.likes.clicked.connect(self.likes_clicked)
+        self.back.clicked.connect(self.back_clicked)
         self.hide()
 
     def _button(self, text: str, tip: str) -> QToolButton:
@@ -121,6 +124,7 @@ class RadioBar(QWidget):
             button.setVisible(True)
             button.setEnabled(bool(title))
         self.likes.setVisible(True)
+        self.back.setVisible(False)
         self.discover.blockSignals(True)
         self.discover.setChecked(discover)
         self.discover.blockSignals(False)
@@ -128,11 +132,12 @@ class RadioBar(QWidget):
         self.changed.emit()
 
     def show_likes(self, count: int):
-        """For View → Radio Likes & Dislikes: a note, no buttons."""
+        """For View → Radio Likes & Dislikes: a note, and the way back to the radio."""
         self.label.setText("Liked & disliked on radios")
         self.label.setToolTip("Click the heart or circle again (or press Delete) to set "
                               "a song back to neutral.")
         for button in (self.save, self.refresh, self.discover, self.likes):
             button.setVisible(False)
+        self.back.setVisible(True)
         self.show()
         self.changed.emit()

@@ -65,7 +65,7 @@ from luxtunes.core.paths import file_uri, find_file, nearest_existing_folder
 from luxtunes.importer.itunes_xml import import_library
 from luxtunes.ui import formatting, theme
 from luxtunes.ui.player import REPEAT_ALL, REPEAT_OFF, REPEAT_ONE, Player
-from luxtunes.core.albums import albums_in_order, featured_on
+from luxtunes.core.albums import album_key, albums_in_order, featured_on, grid_artists
 from luxtunes.ui.about import AboutDialog
 from luxtunes.ui.album_view import TrackTableView
 from luxtunes.ui.art_cache import ART_CACHE
@@ -995,6 +995,7 @@ class MainWindow(QMainWindow):
         self.radio_bar.refresh_clicked.connect(lambda: self._refresh_radio())
         self.radio_bar.discover_toggled.connect(lambda on: self._refresh_radio(discover=on))
         self.radio_bar.likes_clicked.connect(self._show_radio_likes)
+        self.radio_bar.back_clicked.connect(self._back_to_radio)
         self.player.track_finished.connect(self._on_track_finished)
         self.player.track_skipped.connect(self._on_track_skipped)
         self.player.playing_changed.connect(self._on_playing_changed)
@@ -2013,6 +2014,43 @@ class MainWindow(QMainWindow):
         if show_grid:
             self.views.setCurrentIndex(1)
             self._refresh_views()
+
+    # ---- Go To → Artist / Album (a song's right-click menu) ------------------------
+
+    def _go_to_menu(self, parent: QMenu, track: dict) -> QMenu:
+        """Go To: the song's artist (each of them, for a song with several) or
+        its album, opened in Music's Grid view."""
+        menu = QMenu("Go To", parent)
+        artists = [name for name in grid_artists(track) if name] or [""]
+        if len(artists) == 1:
+            menu.addAction("Go To Artist", lambda: self._go_to_group("artists", artists[0].casefold()))
+        else:
+            for name in artists:
+                menu.addAction(f"Go To Artist: {name}".replace("&", "&&"),
+                               lambda key=name.casefold(): self._go_to_group("artists", key))
+        menu.addAction("Go To Album", lambda: self._go_to_group("albums", album_key(track)))
+        return menu
+
+    def _go_to_group(self, grouping: str, key):
+        """Show Music in Grid view with this artist's or album's tile open.
+        Your chosen view for Music is not changed: it comes back next time."""
+        if self._current_source != SOURCE_MUSIC:
+            self.sidebar.select_source(SOURCE_MUSIC)
+        if self._current_source != SOURCE_MUSIC:
+            self.show_source(SOURCE_MUSIC)
+        if self.search.text():
+            self.search.clear()                  # a search could hide some of its songs
+        if self.view_mode != "grid" or self._drilled:
+            self._set_view_mode("grid", remember=False)
+        if self.grid.grouping != grouping:
+            self.grid.set_grouping(grouping)
+        self.grid.set_tracks(self.model.visible_tracks())
+        self._grid_source = self._current_source
+        group = next((g for g in self.grid.model.groups if g["key"] == key), None)
+        if group is None:
+            self.statusBar().showMessage("That isn't in Music.", 5000)
+            return
+        self._open_grid_group(group)
 
     # ---- Go to Current Song (Ctrl+L) -------------------------------------------
 
@@ -3177,6 +3215,8 @@ class MainWindow(QMainWindow):
             start.addAction("From This Song", lambda: self._start_radio("song", clicked))
             start.addAction("From This Album", lambda: self._start_radio("album", clicked))
             start.addAction("From This Artist", lambda: self._start_radio("artist", clicked))
+        if (clicked.get("media_kind") or "music") == "music" and clicked.get("id") is not None:
+            menu.addMenu(self._go_to_menu(menu, clicked))
         menu.addSeparator()
 
         menu.addAction("Get Info", self._get_info)
@@ -5550,6 +5590,12 @@ class MainWindow(QMainWindow):
         self.sidebar.clearSelection()
         self.sidebar.blockSignals(False)
         self.show_source(SOURCE_RADIO_LIKES)
+
+    def _back_to_radio(self):
+        """Likes & Dislikes → Back to Radio Mix."""
+        self.sidebar.select_source(SOURCE_RADIO)
+        if self._current_source != SOURCE_RADIO:     # (the sidebar already had it selected)
+            self.show_source(SOURCE_RADIO)
 
     # ---- Display Duplicates -------------------------------------------------------
 

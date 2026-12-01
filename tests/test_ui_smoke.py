@@ -2741,13 +2741,47 @@ def test_radio_screens(window, monkeypatch):
     liked_or_not = 1 if removed["id"] == first["id"] else 2
     assert window._current_source == SOURCE_RADIO_LIKES and window.model.rowCount() == liked_or_not
     assert not window.table.isColumnHidden(RADIO_FROM_COLUMN)
+    assert window.radio_bar.back.isVisible() and not window.radio_bar.likes.isVisible()
     window.grab()
+    window.radio_bar.back.click()                            # Back to Radio Mix
+    app.processEvents()
+    assert window._current_source == SOURCE_RADIO
+    assert window.radio_bar.likes.isVisible() and not window.radio_bar.back.isVisible()
+    window._show_radio_likes()
+    app.processEvents()
     window.table.selectAll()
     window._delete_selection()                               # back to neutral, not deleted
     assert window.model.rowCount() == 0 and library.load_track(window.conn, first["id"])
     window.show_source(("library", "music"))
     app.processEvents()
     assert not window.radio_bar.isVisible() and window.table.isColumnHidden(RADIO_OPINION_COLUMN)
+
+
+def test_go_to_artist_and_album(window):
+    """A song's right-click Go To opens its artist or album in Music's Grid view,
+    without changing the view Music is set to."""
+    from PySide6.QtWidgets import QApplication
+    from luxtunes.core import library
+    from luxtunes.ui.widgets import SOURCE_MUSIC, SOURCE_UP_NEXT
+    app = QApplication.instance()
+    window.sidebar.select_source(SOURCE_MUSIC)
+    window._set_view_mode("list")
+    window.show_source(SOURCE_UP_NEXT)
+    app.processEvents()
+    row = window.conn.execute("SELECT id FROM tracks WHERE media_kind = 'music' LIMIT 1").fetchone()
+    seed = library.load_track(window.conn, row[0])
+    for wanted, grouping in (("Go To Album", "albums"), ("Go To Artist", "artists")):
+        menu = window._song_menu([seed], seed, seed["name"], lambda: None)
+        go = next(a.menu() for a in menu.actions() if a.text() == "Go To")
+        action = next(a for a in go.actions() if a.text().startswith(wanted))
+        action.trigger()
+        app.processEvents()
+        menu.deleteLater()
+        assert window._current_source == SOURCE_MUSIC and window.view_mode == "grid"
+        assert window._drilled and window.grid.grouping == grouping
+        assert window.model.row_of(seed["id"]) >= 0
+    assert window.settings.value("view_mode/" + window._view_key()) == "list"
+    window.grab()
 
 
 def test_garbage_is_collected_on_the_window_thread():
