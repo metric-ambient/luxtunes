@@ -88,6 +88,27 @@ def test_clearing_and_player_comments_survive(tmp_path):
     assert tags.read_details(path)["artworks"] == []
 
 
+def test_id3v1_comment_is_shown_and_replaced(tmp_path):
+    path = make_mp3(tmp_path / "old.mp3")
+    v1 = (b"TAG" + b"Example Song".ljust(30, b"\x00") + b"Example Band".ljust(30, b"\x00")
+          + b"Example Album".ljust(30, b"\x00") + b"2001" + b"Old note".ljust(28, b"\x00")
+          + b"\x00\x03" + b"\x11")
+    with open(path, "ab") as f:
+        f.write(v1)
+    assert tags.read_fields(path)["comments"] == "Old note"
+    assert tags.read_details(path)["comments"] == "Old note"
+    assert tags.id3v1_comment(path) == "Old note"
+    assert tags.id3v1_comment(make_mp3(tmp_path / "none.mp3")) == ""
+    assert tags.id3v1_comment(str(tmp_path / "missing.mp3")) == ""
+    tags.write_tags(path, {"name": "Renamed"})      # other edits keep it
+    assert tags.read_fields(path)["comments"] == "Old note"
+    tags.write_tags(path, {"comments": "New note"})
+    from mutagen.id3 import ID3
+    assert [(c.desc, c.text) for c in ID3(path).getall("COMM")] == [("", ["New note"])]
+    tags.write_tags(path, {"comments": ""})
+    assert not tags.read_fields(path).get("comments")
+
+
 def test_flac_round_trip(tmp_path):
     path = make_flac(tmp_path / "song.flac")
     tags.write_tags(path, FIELDS, lyrics="La la", artworks=[PNG])

@@ -6,8 +6,9 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QIcon, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPen,
+                           QPixmap, QPolygonF)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -33,14 +34,6 @@ from PySide6.QtWidgets import (
 from luxtunes.core import library
 from luxtunes.ui.formatting import format_duration, name_with_featured
 from luxtunes.ui.track_model import TRACK_IDS_MIME, TrackRole, track_ids_from_mime
-
-
-def themed_icon(names: list[str], fallback: QStyle.StandardPixmap) -> QIcon:
-    """An icon from the desktop's icon theme (Mint-Y etc.), or a Qt built-in."""
-    for name in names:
-        if QIcon.hasThemeIcon(name):
-            return QIcon.fromTheme(name)
-    return QApplication.style().standardIcon(fallback)
 
 
 # ---- Star ratings ----------------------------------------------------------
@@ -248,19 +241,23 @@ class ScrollingLabel(QWidget):
 # ---- The LCD ---------------------------------------------------------------
 
 class NowPlayingDisplay(QFrame):
-    """The display in the middle of the toolbar: the song name, then
-    "Artist — Album", then a progress bar you can click or drag to seek.
+    """The display in the middle of the top bar: what LuxTunes is doing.
 
     While something runs in the background (an iPod sync, a CD import) it
-    shows that progress instead. With several at once, the button on the left
-    steps through each of them and then Now Playing, round and round; the ✕
-    on the right stops the one on show. Each task has a key ("sync",
-    "import"), and its progress is kept up to date even while it isn't shown."""
+    shows that progress. With several at once, the button on the left steps
+    through each of them, round and round; the ✕ on the right stops the one
+    on show. Each task has a key ("sync", "import"), and its progress is kept
+    up to date even while it isn't shown.
+
+    Short messages (a device connected, a CD imported, "Saved…") show here
+    too, over the rest, for as long as the window keeps them (show_message).
+    Otherwise it shows "LuxTunes". The playing song is in the media bar, at
+    the bottom left; the position slider here is the one the media bar shows."""
 
     seek_requested = Signal(int)
     stop_requested = Signal(str)        # the key of the task on show
 
-    IDLE, TRACK, SYNC = 0, 1, 2
+    IDLE, TRACK, SYNC, MESSAGE = 0, 1, 2, 3
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -269,8 +266,9 @@ class NowPlayingDisplay(QFrame):
         self.setFixedHeight(46)
         self._playing_page = self.IDLE      # what "Now Playing" shows (idle or the song)
         self._tasks: dict[str, dict] = {}   # key -> title, detail, bar, stop_tip, stoppable, done
-        self._shown: str | None = None      # the task on show, or None for Now Playing
+        self._shown: str | None = None      # the task on show, or None for none
         self._end_timers: dict[str, QTimer] = {}
+        self._message = ""                  # a short message, shown over the rest
 
         self._pages = QStackedWidget(self)
         idle = QLabel("LuxTunes")
@@ -318,6 +316,11 @@ class NowPlayingDisplay(QFrame):
         sync_layout.addWidget(self.sync_bar)
         self._pages.addWidget(sync_page)
 
+        # A short message (what the status bar used to show).
+        self.message = self._label("lcdMessage")
+        self.message.setWordWrap(True)
+        self._pages.addWidget(self.message)
+
         self.toggle_button = QToolButton()
         self.toggle_button.setObjectName("lcdButton")
         self.toggle_button.setText("⇆")
@@ -350,18 +353,28 @@ class NowPlayingDisplay(QFrame):
     # ---- Now Playing ---------------------------------------------------------------
 
     def show_track(self, track: dict):
+        """A song starts: the position slider follows it. (Its name is shown
+        in the media bar, beside the art.)"""
         self.title.setText(name_with_featured(track))
         parts = [t for t in (track.get("artist"), track.get("album")) if t]
         self.subtitle.setText(" — ".join(parts))
         self.update_position(0, track.get("total_time") or 0)
-        self._playing_page = self.TRACK
-        if self._shown is None:
-            self._pages.setCurrentIndex(self.TRACK)
 
     def clear(self):
-        self._playing_page = self.IDLE
-        if self._shown is None:
-            self._pages.setCurrentIndex(self.IDLE)
+        self.update_position(0, 0)
+
+    # ---- Messages ----------------------------------------------------------------
+
+    def show_message(self, text: str):
+        """A short message over the rest ("" takes it away)."""
+        self._message = text or ""
+        self.message.setText(self._message)
+        self.message.setToolTip(self._message)
+        self._show(self._shown)
+
+    @property
+    def message_text(self) -> str:
+        return self._message
 
     def update_position(self, position: int, duration: int):
         if self.slider.isSliderDown():
@@ -375,7 +388,7 @@ class NowPlayingDisplay(QFrame):
 
     @property
     def showing_task(self) -> str | None:
-        """The key of the task on show, or None while Now Playing shows."""
+        """The key of the task on show, or None while none is."""
         return self._shown
 
     def start_task(self, key: str, title: str, detail: str, stop_tip: str):
@@ -443,22 +456,26 @@ class NowPlayingDisplay(QFrame):
         position = keys.index(key)
         del self._tasks[key]
         if self._shown == key:
-            # The next task in the round, or Now Playing when none are left.
+            # The next task in the round, or none when none are left.
             rest = list(self._tasks)
             self._show(rest[position] if position < len(rest) else (rest[0] if rest else None))
         else:
             self._update_buttons()
 
     def toggle(self):
-        """Step to the next task, then Now Playing, then round again."""
-        round_ = list(self._tasks) + [None]
+        """Step to the next task, round and round."""
+        round_ = list(self._tasks)
+        if not round_:
+            return
         position = round_.index(self._shown) if self._shown in round_ else -1
         self._show(round_[(position + 1) % len(round_)])
 
     def _show(self, key: str | None):
         self._shown = key if key in self._tasks else None
-        if self._shown is None:
-            self._pages.setCurrentIndex(self._playing_page)
+        if self._message:
+            self._pages.setCurrentIndex(self.MESSAGE)
+        elif self._shown is None:
+            self._pages.setCurrentIndex(self.IDLE)
         else:
             self._refresh(self._shown)
             self._pages.setCurrentIndex(self.SYNC)
@@ -477,11 +494,12 @@ class NowPlayingDisplay(QFrame):
         self._update_buttons()
 
     def _update_buttons(self):
-        self.toggle_button.setVisible(bool(self._tasks))
+        showing = not self._message
+        self.toggle_button.setVisible(showing and len(self._tasks) > 1)
         names = [t["title"] for t in self._tasks.values()]
-        self.toggle_button.setToolTip("Show the next: " + ", ".join(names + ["Now Playing"]))
+        self.toggle_button.setToolTip("Show the next: " + ", ".join(names))
         task = self._tasks.get(self._shown) if self._shown else None
-        self.stop_button.setVisible(task is not None and not task["done"])
+        self.stop_button.setVisible(showing and task is not None and not task["done"])
         if task is not None:
             self.stop_button.setEnabled(task["stoppable"])
             self.stop_button.setToolTip(task["stop_tip"])
@@ -500,8 +518,9 @@ SOURCE_RADIO_LIKES = ("view", "radio_feedback")  # View → Radio Likes & Dislik
 
 
 def device_icon() -> QIcon:
-    return themed_icon(["multimedia-player-apple-ipod", "multimedia-player", "drive-removable-media"],
-                       QStyle.StandardPixmap.SP_DriveHDIcon)
+    """An iPod (a click wheel), in the text color, like the phone's icon."""
+    from luxtunes.ui import line_icons, theme
+    return line_icons.icon("ipod", theme.current["text"], 16)
 
 
 def phone_icon() -> QIcon:
@@ -513,8 +532,9 @@ def phone_icon() -> QIcon:
 
 
 def cd_icon() -> QIcon:
-    return themed_icon(["media-optical-audio", "media-optical-cd-audio", "media-optical"],
-                       QStyle.StandardPixmap.SP_DriveCDIcon)
+    """An audio CD, in the text color, like the phone's icon."""
+    from luxtunes.ui import line_icons, theme
+    return line_icons.icon("disc", theme.current["text"], 16)
 
 
 def radio_icon() -> QIcon:
@@ -566,7 +586,7 @@ def playlist_icon(p: dict) -> QIcon:
     bolt in the accent color (smart) or the playlist icon (QueueMusic)."""
     from luxtunes.ui import line_icons, theme
     if p["is_folder"]:
-        return themed_icon(["folder"], QStyle.StandardPixmap.SP_DirIcon)
+        return line_icons.icon("folder", theme.current["text"], 16)
     if p["is_smart"]:
         return line_icons.icon("bolt", theme.current["highlight"], 16)
     return line_icons.icon("queue_music", theme.current["text"], 16)
@@ -673,6 +693,10 @@ class SidebarDelegate(QStyledItemDelegate):
             painter.restore()
 
 
+PLAYLIST_MIME = "application/x-luxtunes-playlist-id"   # a playlist dragged in the sidebar
+IS_FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
 class Sidebar(QTreeWidget):
     """LIBRARY / PLAYING / DEVICES / PLAYLISTS. Emits the chosen source:
     ("library", "music"), ("library", "movie"), ("queue", "up_next"), ("radio", "current"),
@@ -687,6 +711,9 @@ class Sidebar(QTreeWidget):
     eject_requested = Signal(str)           # device key (the eject button next to an iPod)
     new_playlist_requested = Signal()       # the + beside PLAYLISTS
     new_smart_playlist_requested = Signal()  # the bolt beside PLAYLISTS
+    new_folder_requested = Signal()          # the folder beside PLAYLISTS
+    playlist_moved = Signal(int, object)     # playlist id, folder id (None: the top level)
+    folders_folded = Signal()                # a folder was folded shut or opened (remembered)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -724,6 +751,15 @@ class Sidebar(QTreeWidget):
         self._spin_timer = QTimer(self)
         self._spin_timer.setInterval(50)
         self._spin_timer.timeout.connect(self._spin)
+        # Dragging a playlist (or folder) onto a folder puts it in there; onto
+        # PLAYLISTS (or a playlist not in a folder) takes it out again.
+        self._press_item: QTreeWidgetItem | None = None
+        self._press_pos = None
+        self._drop_target: QTreeWidgetItem | None = None
+        self._playlists_section: QTreeWidgetItem | None = None
+        # Folders folded shut by a click on their icon (playlist ids), kept when
+        # the list is rebuilt, and remembered by the main window for next time.
+        self.collapsed_folders: set[int] = set()
 
     def populate(self, playlists: list[dict], has_movies: bool, section_color, queue_length=0,
                  devices: list[tuple[str, str]] = (), has_tv_shows: bool = False,
@@ -737,29 +773,25 @@ class Sidebar(QTreeWidget):
         # entries stay here, hidden, so choosing a tab selects them as before.
         section.setHidden(True)
         # Songs dropped on a section move there (those already in it stay as they are).
-        self._item(section, "Music", SOURCE_MUSIC,
-                   themed_icon(["audio-x-generic"], QStyle.StandardPixmap.SP_MediaVolume),
-                   droppable=True)
+        # Their icons are the tabs' (View Options shows the one chosen).
+        from luxtunes.ui import line_icons, theme
+        tab_icon = lambda shape: line_icons.icon(shape, theme.current["text"], 16)
+        self._item(section, "Music", SOURCE_MUSIC, tab_icon("music"), droppable=True)
         if has_movies:
-            self._item(section, "Movies", SOURCE_MOVIES,
-                       themed_icon(["video-x-generic"], QStyle.StandardPixmap.SP_MediaPlay),
-                       droppable=True)
+            self._item(section, "Movies", SOURCE_MOVIES, tab_icon("movie"), droppable=True)
         if has_tv_shows:
-            self._item(section, "TV Shows", SOURCE_TV_SHOWS,
-                       themed_icon(["video-display", "computer"], QStyle.StandardPixmap.SP_DesktopIcon),
-                       droppable=True)
+            self._item(section, "TV Shows", SOURCE_TV_SHOWS, tab_icon("tv_filled"), droppable=True)
         if has_podcasts:
-            self._item(section, "Podcasts", SOURCE_PODCASTS,
-                       themed_icon(["podcast", "application-rss+xml", "network-wireless"],
-                                   QStyle.StandardPixmap.SP_MediaVolume), droppable=True)
+            self._item(section, "Podcasts", SOURCE_PODCASTS, tab_icon("mic"), droppable=True)
         if has_audiobooks:
-            self._item(section, "Audiobooks", SOURCE_AUDIOBOOKS,
-                       themed_icon(["accessories-dictionary", "x-office-address-book",
-                                    "x-office-document"], QStyle.StandardPixmap.SP_FileIcon),
+            self._item(section, "Audiobooks", SOURCE_AUDIOBOOKS, tab_icon("audiobooks"),
                        droppable=True)
 
-        from luxtunes.ui import line_icons, theme
+        # Up Next and Radio Mix are buttons at the bottom right now, and the
+        # devices are in Devices at the top: their entries stay here, hidden,
+        # so choosing them selects these as before.
         section = self._section("PLAYING")
+        section.setHidden(True)
         self._up_next_item = self._item(
             section, "Up Next", SOURCE_UP_NEXT,
             line_icons.icon("queue_music", theme.current["text"], 16),
@@ -767,8 +799,9 @@ class Sidebar(QTreeWidget):
         self.set_queue_length(queue_length)
         self._item(section, "Radio Mix", SOURCE_RADIO, radio_icon())
 
-        if devices:     # iPods and phones (rename like a playlist) and audio CDs: (key, name)
+        if devices:     # iPods and phones and audio CDs: (key, name)
             section = self._section("DEVICES")
+            section.setHidden(True)
             for key, name in devices:
                 is_cd = key.startswith("cd:")
                 network = key.startswith(NETWORK_PREFIX)
@@ -778,6 +811,7 @@ class Sidebar(QTreeWidget):
                            editable=not (is_cd or network))
 
         section = self._section("PLAYLISTS")
+        self._playlists_section = section
         self._add_playlist_buttons(section)
         by_persistent_id = {}
         for p in playlists:
@@ -789,6 +823,7 @@ class Sidebar(QTreeWidget):
             renamable = mine or bool(p["is_folder"]) or bool(p["is_smart"] and not p["distinguished_kind"])
             item = self._item(parent, p["name"], ("playlist", p["id"]), playlist_icon(p),
                               droppable=mine, editable=renamable)
+            item.setData(0, IS_FOLDER_ROLE, bool(p["is_folder"]))
             by_persistent_id[p["persistent_id"]] = item
 
         if not self.show_icons:
@@ -797,12 +832,22 @@ class Sidebar(QTreeWidget):
                 item = stack.pop()
                 item.setIcon(0, QIcon())
                 stack.extend(item.child(i) for i in range(item.childCount()))
-        self.expandAll()
+        # Everything open, except the folders you folded shut. (Each item on its
+        # own: expandAll() can open them all again after a folder was shut.)
+        stack = [self.topLevelItem(i) for i in range(self.topLevelItemCount())]
+        while stack:
+            item = stack.pop()
+            if item.childCount():
+                source = item.data(0, Qt.ItemDataRole.UserRole)
+                folded = bool(item.data(0, IS_FOLDER_ROLE)) and source[1] in self.collapsed_folders
+                item.setExpanded(not folded)
+            stack.extend(item.child(i) for i in range(item.childCount()))
         self.blockSignals(False)
 
     def _add_playlist_buttons(self, section: QTreeWidgetItem):
-        """+ (New Playlist) and a bolt (New Smart Playlist, in the accent, as smart
-        playlists are) at the right of the PLAYLISTS heading."""
+        """+ (New Playlist), a bolt (New Smart Playlist, in the accent, as smart
+        playlists are) and a folder (New Playlist Folder) at the right of the
+        PLAYLISTS heading."""
         from luxtunes.ui import line_icons, theme
         holder = QWidget()
         row = QHBoxLayout(holder)
@@ -812,7 +857,9 @@ class Sidebar(QTreeWidget):
         color = theme.current["text"]
         for shape, tip, signal in (("plus", "New Playlist", self.new_playlist_requested),
                                    ("bolt", "New Smart Playlist…",
-                                    self.new_smart_playlist_requested)):
+                                    self.new_smart_playlist_requested),
+                                   ("folder_plus", "New Playlist Folder",
+                                    self.new_folder_requested)):
             button = QToolButton()
             button.setObjectName("sidebarHeaderButton")
             button.setIcon(line_icons.icon(
@@ -852,6 +899,91 @@ class Sidebar(QTreeWidget):
             flags |= Qt.ItemFlag.ItemIsEditable
         item.setFlags(flags)
         return item
+
+    # ---- Moving playlists into and out of folders ----------------------------
+
+    def _playlist_target(self, pos):
+        """Where a playlist dropped at pos goes: (True, folder item) for a folder,
+        (True, None) for the top level, (False, None) for nowhere."""
+        item = self.itemAt(pos)
+        if item is None:                              # below the last playlist
+            return True, None
+        if item is self._playlists_section:
+            return True, None
+        source = item.data(0, Qt.ItemDataRole.UserRole)
+        if not source or source[0] != "playlist":
+            return False, None
+        if item.data(0, IS_FOLDER_ROLE):
+            return True, item
+        parent = item.parent()                        # beside a playlist: into its folder
+        if parent is not None and parent.data(0, IS_FOLDER_ROLE):
+            return True, parent
+        return True, None
+
+    def _set_drop_target(self, item):
+        if item is not self._drop_target:
+            self._drop_target = item
+            self.viewport().update()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(PLAYLIST_MIME):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasFormat(PLAYLIST_MIME):
+            ok, folder = self._playlist_target(event.position().toPoint())
+            self._set_drop_target(folder if ok else None)
+            if ok:
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+            return
+        super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event):
+        self._set_drop_target(None)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        data = event.mimeData()
+        if data.hasFormat(PLAYLIST_MIME):
+            self._set_drop_target(None)
+            ok, folder = self._playlist_target(event.position().toPoint())
+            if ok:
+                playlist_id = int(bytes(data.data(PLAYLIST_MIME)).decode())
+                folder_id = folder.data(0, Qt.ItemDataRole.UserRole)[1] if folder else None
+                event.acceptProposedAction()
+                # After the drag has ended: moving rebuilds this list.
+                QTimer.singleShot(0, lambda: self.playlist_moved.emit(playlist_id, folder_id))
+            else:
+                event.ignore()
+            return
+        super().dropEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._drop_target is not None:            # the folder a playlist would go into
+            rect = self.visualItemRect(self._drop_target).adjusted(2, 1, -2, -1)
+            painter = QPainter(self.viewport())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Highlight), 2))
+            painter.setBrush(QColor(0, 0, 0, 0))
+            painter.drawRoundedRect(QRectF(rect), 4, 4)
+            painter.end()
+
+    def _start_playlist_drag(self, item):
+        source = item.data(0, Qt.ItemDataRole.UserRole)
+        data = QMimeData()
+        data.setData(PLAYLIST_MIME, str(source[1]).encode())
+        drag = QDrag(self)
+        drag.setMimeData(data)
+        icon = item.icon(0)
+        if not icon.isNull():
+            drag.setPixmap(icon.pixmap(16, 16))
+        drag.exec(Qt.DropAction.MoveAction)
+        self._set_drop_target(None)
 
     # ---- Receiving dropped songs -------------------------------------------
 
@@ -914,15 +1046,65 @@ class Sidebar(QTreeWidget):
             return source[1]
         return None
 
+    def _folder_icon_hit(self, pos) -> QTreeWidgetItem | None:
+        """The folder whose icon is under pos (a click there folds it open or shut)."""
+        item = self.itemAt(pos)
+        if item is None or not item.data(0, IS_FOLDER_ROLE):
+            return None
+        depth, parent = 0, item.parent()
+        while parent is not None:
+            depth, parent = depth + 1, parent.parent()
+        left = self.visualItemRect(item).left() + INDENT * depth
+        return item if left <= pos.x() < left + self.iconSize().width() + 8 else None
+
+    def toggle_folder(self, item: QTreeWidgetItem):
+        """Fold a playlist folder shut (its playlists hidden), or open again."""
+        source = item.data(0, Qt.ItemDataRole.UserRole)
+        expanded = not item.isExpanded()
+        item.setExpanded(expanded)
+        if expanded:
+            self.collapsed_folders.discard(source[1])
+        else:
+            self.collapsed_folders.add(source[1])
+        self.folders_folded.emit()
+
+    def mouseDoubleClickEvent(self, event):
+        folder = self._folder_icon_hit(event.position().toPoint())
+        if folder is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.toggle_folder(folder)            # (a quick second click: not a rename)
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event):
+        folder = self._folder_icon_hit(event.position().toPoint())
+        if folder is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.toggle_folder(folder)
+            return
         key = self._eject_hit(event.position().toPoint())
         if key is not None and event.button() == Qt.MouseButton.LeftButton:
             if not self.is_busy(key):                # no ejecting mid-sync / mid-import
                 self.eject_requested.emit(key)
             return
+        self._press_item, self._press_pos = None, None
+        if event.button() == Qt.MouseButton.LeftButton:
+            item = self.itemAt(event.position().toPoint())
+            source = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+            if source and source[0] == "playlist":    # may be dragged into a folder
+                self._press_item, self._press_pos = item, event.position().toPoint()
         super().mousePressEvent(event)
 
+    def mouseReleaseEvent(self, event):
+        self._press_item, self._press_pos = None, None
+        super().mouseReleaseEvent(event)
+
     def mouseMoveEvent(self, event):
+        if self._press_item is not None and event.buttons() & Qt.MouseButton.LeftButton \
+                and self.state() != QAbstractItemView.State.EditingState \
+                and (event.position().toPoint() - self._press_pos).manhattanLength() \
+                >= QApplication.startDragDistance():
+            item, self._press_item = self._press_item, None
+            self._start_playlist_drag(item)
+            return
         hit = self._eject_hit(event.position().toPoint())
         tip = ""
         if hit:
@@ -941,9 +1123,17 @@ class Sidebar(QTreeWidget):
         super().keyPressEvent(event)
 
     def rename_source(self, source):
-        """Open the in-place name editor with the whole name selected (new playlists)."""
+        """Open the in-place name editor with the whole name selected (new
+        playlists), scrolled into view (and its folders opened) first."""
         if self.select_source(source):
-            self.editItem(self.currentItem(), 0)
+            item = self.currentItem()
+            parent = item.parent()
+            while parent is not None:                # inside a folder folded shut
+                if parent.data(0, IS_FOLDER_ROLE) and not parent.isExpanded():
+                    self.toggle_folder(parent)
+                parent = parent.parent()
+            self.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+            self.editItem(item, 0)
 
     def _on_item_changed(self, item, column):
         source = item.data(0, Qt.ItemDataRole.UserRole)
@@ -957,7 +1147,18 @@ class Sidebar(QTreeWidget):
         while iterator_stack:
             item = iterator_stack.pop(0)
             if item.data(0, Qt.ItemDataRole.UserRole) == source:
+                # Choosing an item scrolls to it, and Qt opens every folder
+                # above it to do that: a folder you folded shut would open
+                # whenever the list is rebuilt with a playlist in it chosen.
+                parent, folded = item.parent(), False
+                while parent is not None:
+                    folded = folded or not parent.isExpanded()
+                    parent = parent.parent()
+                scroll = self.hasAutoScroll()
+                if folded:
+                    self.setAutoScroll(False)
                 self.setCurrentItem(item)
+                self.setAutoScroll(scroll)
                 return True
             iterator_stack.extend(item.child(i) for i in range(item.childCount()))
         return False
@@ -974,20 +1175,15 @@ class Sidebar(QTreeWidget):
 
 class ArtworkPane(QWidget):
     """The square album art box in the bottom-left. Its size follows the
-    sidebar's width. Click the header to switch between the selected song
-    and the song that's playing."""
+    sidebar's width. It shows whatever happened last: a song starting, or
+    you clicking one."""
 
-    header_clicked = Signal()
     image_clicked = Signal()
     view_requested = Signal()          # right-click → View Full Size Album Art
+    shrink_clicked = Signal()          # the arrow in its corner: back to the thumbnail
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.header = QLabel("Selected Item")
-        self.header.setObjectName("artHeader")
-        self.header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.header.installEventFilter(self)
         self.image = QLabel()
         self.image.setObjectName("artImage")
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -998,8 +1194,16 @@ class ArtworkPane(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.header)
         layout.addWidget(self.image)
+        # Shows in the picture's top-right corner while the pointer is over it.
+        self.shrink_button = QToolButton(self)
+        self.shrink_button.setObjectName("artCornerButton")
+        self.shrink_button.setToolTip("Show the album art smaller")
+        self.shrink_button.setAccessibleName("Show the album art smaller")
+        self.shrink_button.setFixedSize(24, 24)
+        self.shrink_button.setIconSize(QSize(14, 14))
+        self.shrink_button.clicked.connect(self.shrink_clicked)
+        self.shrink_button.hide()
         self._pixmap: QPixmap | None = None
         self._placeholder = "No Artwork"
         self.data: bytes | None = None    # the picture as it is in the file (full size)
@@ -1015,16 +1219,10 @@ class ArtworkPane(QWidget):
         if event.type() == QEvent.Type.MouseButtonRelease:
             if getattr(event, "button", lambda: None)() == Qt.MouseButton.RightButton:
                 return True
-            if obj is self.header:
-                self.header_clicked.emit()
-                return True
             if obj is self.image:
                 self.image_clicked.emit()
                 return True
         return super().eventFilter(obj, event)
-
-    def set_title(self, text: str):
-        self.header.setText(text)
 
     def picture(self) -> QPixmap | None:
         """The art at full size (for the media bar's thumbnail), or None."""
@@ -1041,6 +1239,20 @@ class ArtworkPane(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._rescale()
+        self._place_shrink()
+
+    def _place_shrink(self):
+        self.shrink_button.move(self.width() - self.shrink_button.width() - 4, 4)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._place_shrink()
+        self.shrink_button.show()
+        self.shrink_button.raise_()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.shrink_button.hide()
 
     def screen_limit(self) -> int:
         """A quarter of the screen's width (and at most half its height).

@@ -12,7 +12,6 @@ import json
 from typing import NamedTuple
 
 from PySide6.QtCore import QAbstractTableModel, QMimeData, QModelIndex, Qt, Signal
-from PySide6.QtWidgets import QApplication, QStyle
 
 from luxtunes.core.library import EDITABLE_NUMBER_FIELDS, EDITABLE_TEXT_FIELDS
 from luxtunes.ui import formatting, theme
@@ -91,6 +90,9 @@ COLUMNS = [
     Column("radio_from", "From Radio", 180),
     # Each artist of a song by several ("Lümen; Grayfield").
     Column("artists", "Artists", 180),
+    # How far into a podcast, audiobook or other long item you are ("40%"),
+    # or "Played" once it was played to the end (shown in Podcasts and Audiobooks).
+    Column("progress", "Progress", 70, True),
 ]
 COLUMN_INDEX = {c.key: i for i, c in enumerate(COLUMNS)}
 ENABLED_COLUMN = COLUMN_INDEX["enabled"]
@@ -112,6 +114,7 @@ FIXED_COLUMNS = {ENABLED_COLUMN, NAME_COLUMN} | ALBUM_VIEW_COLUMNS | RADIO_COLUM
 SORT_ARROW_PAD = "\u2002\u2002\u2002"
 
 RIGHT_ALIGNED = (Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter).value
+MISSING_COLOR = "#E0A030"      # the mark beside a song whose file is missing
 
 # Drag-and-drop format: a JSON list of track ids, in the order shown.
 TRACK_IDS_MIME = "application/x-luxtunes-track-ids"
@@ -142,7 +145,9 @@ _DRAWN = ("enabled", "rating", "album_group", "radio_opinion")   # a checkbox / 
 # Cells whose text comes from other fields too ("3 of 12", Album List's "#").
 _SOURCES = {"name": ("name", "featured_artist"),
             "track_number": ("track_number", "track_count"),
-            "disc_number": ("disc_number", "disc_count"), "album_track": ("track_number",)}
+            "disc_number": ("disc_number", "disc_count"), "album_track": ("track_number",),
+            "progress": ("bookmark_time", "total_time", "bookmarkable", "play_count",
+                         "media_kind")}
 
 
 class TrackTableModel(QAbstractTableModel):
@@ -161,6 +166,7 @@ class TrackTableModel(QAbstractTableModel):
         self._sort_order = Qt.SortOrder.AscendingOrder
         self._now_playing_id: int | None = None
         self._missing_ids: set[int] = set()   # songs we tried to play but couldn't find
+        self._group_albums = False            # Album List: an album's songs stay together
         self._speaker_icon = None
         self._missing_icon = None
 
@@ -216,7 +222,25 @@ class TrackTableModel(QAbstractTableModel):
         else:
             key = formatting.sort_key(COLUMNS[self._sort_column].key)
         rows.sort(key=key, reverse=self._sort_order == Qt.SortOrder.DescendingOrder)
+        if self._group_albums and self._sort_column >= 0:
+            # Album List: each album's songs together (in the sorted order),
+            # the albums in the order of their first song, so sorting by
+            # Release Date shows a podcast's newest episodes under one picture
+            # rather than broken up by another podcast's.
+            from luxtunes.core.albums import album_key
+            first: dict = {}
+            for position, track in enumerate(rows):
+                first.setdefault(album_key(track), position)
+            rows = [track for _, track in sorted(
+                enumerate(rows), key=lambda pair: (first[album_key(pair[1])], pair[0]))]
         self._rows = rows
+
+    def set_group_albums(self, on: bool):
+        """Album List keeps each album's songs together; List doesn't."""
+        if on == self._group_albums:
+            return
+        self._group_albums = on
+        self.resort()
 
     def resort(self):
         """Re-apply the sort (and search) after songs were edited, keeping the
@@ -294,17 +318,15 @@ class TrackTableModel(QAbstractTableModel):
                 and self._now_playing_id is not None:
             return theme.now_playing_color()        # the accent, as in the app
         if role == _DECORATION and column.key == "name":
-            if track["id"] == self._now_playing_id:
-                if self._speaker_icon is None:
-                    self._speaker_icon = QApplication.style().standardIcon(
-                        QStyle.StandardPixmap.SP_MediaVolume
-                    )
-                return self._speaker_icon
+            from luxtunes.ui import line_icons
+            if track["id"] == self._now_playing_id:      # a speaker, in the accent
+                color = theme.now_playing_color().name()
+                if self._speaker_icon is None or self._speaker_icon[0] != color:
+                    self._speaker_icon = (color, line_icons.icon("volume", color, 14))
+                return self._speaker_icon[1]
             if track["id"] in self._missing_ids:  # "!" for a missing file
                 if self._missing_icon is None:
-                    self._missing_icon = QApplication.style().standardIcon(
-                        QStyle.StandardPixmap.SP_MessageBoxWarning
-                    )
+                    self._missing_icon = line_icons.icon("warning", MISSING_COLOR, 14)
                 return self._missing_icon
         if role == _TOOLTIP and column.key == "name" and track.get("_problem"):
             location = track.get("location") or "no location"

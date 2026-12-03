@@ -1,8 +1,11 @@
-"""File → Podcasts…: the podcasts you subscribe to and every episode their
-feeds list, to download older ones by hand, refresh, or unsubscribe.
+"""All Episodes: the podcasts you subscribe to and every episode their feeds
+list, to download older ones by hand (or all of a podcast's at once), or
+unsubscribe (right-click a podcast). Played episodes are greyed, with how far
+into one you are. Also Podcast Settings (refreshing, and when old episodes
+go) and the Podcasts section's buttons.
 
 This window never goes online itself: its buttons ask the main window, which
-asks you first (unless Preferences → Network allows podcasts without asking).
+asks you first (unless Podcast Settings allows refreshing without asking).
 """
 
 from __future__ import annotations
@@ -10,13 +13,19 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
+    QDialogButtonBox,
+    QGridLayout,
+    QSpinBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSplitter,
@@ -44,11 +53,14 @@ class PodcastWindow(QDialog):
         super().__init__(parent)
         self.conn = conn
         self.window = window              # the MainWindow: it does the going online
-        self.setWindowTitle("Podcasts")
+        self.setWindowTitle("All Episodes")
         self.resize(880, 520)
 
         self.feed_list = QListWidget()
         self.feed_list.currentRowChanged.connect(lambda _: self._show_episodes())
+        self.feed_list.setToolTip("Right-click a podcast to unsubscribe from it")
+        self.feed_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.feed_list.customContextMenuRequested.connect(self._feed_menu)
         self.about = QLabel()
         self.about.setWordWrap(True)
         self.about.setObjectName("deviceNote")
@@ -70,20 +82,30 @@ class PodcastWindow(QDialog):
         splitter.addWidget(right)
         splitter.setSizes([260, 620])
 
-        self.subscribe_button = QPushButton("Subscribe…")
-        self.unsubscribe_button = QPushButton("Unsubscribe")
-        self.refresh_button = QPushButton("Refresh All")
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.setToolTip("Check this podcast for new episodes and download them "
+                                       "(Refresh in the Podcasts section checks them all)")
+        self.refresh_button.clicked.connect(self._refresh_one)
         self.download_button = QPushButton("Download")
+        self.download_all_button = QPushButton("Download All")
+        self.download_all_button.setToolTip("Download every episode of this podcast that isn't "
+                                            "in your library")
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setToolTip("Stop checking or downloading. Episodes already "
+                                      "downloaded stay in your library.")
         self.status = QLabel()
         self.status.setObjectName("deviceNote")
-        self.subscribe_button.clicked.connect(lambda: self.window.subscribe_to_podcast())
-        self.unsubscribe_button.clicked.connect(self._unsubscribe)
-        self.refresh_button.clicked.connect(lambda: self.window.refresh_podcasts())
         self.download_button.clicked.connect(self._download)
+        self.download_all_button.clicked.connect(self._download_all)
+        self.cancel_button.clicked.connect(lambda: self.window.cancel_podcasts())
+        # Refresh (bottom left) checks just the podcast shown; Subscribe… and
+        # Refresh for all of them are at the top of the Podcasts section (and in
+        # File → Podcasts); Unsubscribe is on a podcast's right-click menu.
         buttons = QHBoxLayout()
-        for button in (self.subscribe_button, self.unsubscribe_button, self.refresh_button):
-            buttons.addWidget(button)
+        buttons.addWidget(self.refresh_button)
         buttons.addWidget(self.status, 1)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.download_all_button)
         buttons.addWidget(self.download_button)
 
         layout = QVBoxLayout(self)
@@ -121,8 +143,9 @@ class PodcastWindow(QDialog):
         self.episode_list.clear()
         info = podcasts.feed(self.conn, feed_id) if feed_id is not None else None
         if info is None:
-            self.about.setText("You don't subscribe to any podcasts yet. Click Subscribe… and "
-                               "paste a podcast's feed address (its RSS link).")
+            self.about.setText("You do not subscribe to any podcasts yet. Click Subscribe… at "
+                               "the top of the Podcasts section and paste a podcast's feed "
+                               "address (its RSS link).")
             self._update_buttons()
             return
         lines = [f"<b>{_html(info['title'] or '')}</b>"
@@ -132,22 +155,30 @@ class PodcastWindow(QDialog):
         elif info["last_checked"]:
             lines.append(f"Checked {_date(info['last_checked'])}")
         self.about.setText("<br>".join(lines))
+        dim = QBrush(self.palette().color(self.palette().ColorGroup.Disabled,
+                                          self.palette().ColorRole.Text))
         for e in podcasts.episodes(self.conn, feed_id):
             length = formatting.format_duration(e["duration"]) if e["duration"] else ""
-            state = "In Library" if e["track_id"] else ""
+            done = formatting.progress_text({"bookmarkable": 1, "bookmark_time": e["position"],
+                                             "total_time": e["total"], "play_count": e["plays"],
+                                             "media_kind": "podcast"})
+            state = "In Library" if e["track_id"] else "Removed" if e["removed"] else ""
+            state = " · ".join(part for part in (state, done) if part)
             row = QTreeWidgetItem([e["title"] or "Untitled Episode", _date(e["published"]),
                                    length, state])
             row.setData(0, Qt.ItemDataRole.UserRole, e["id"])
             row.setData(0, Qt.ItemDataRole.UserRole + 1, bool(e["track_id"]))
             row.setToolTip(0, (e["description"] or "")[:600])
+            if e["plays"]:                     # played: greyed
+                for column in range(4):
+                    row.setForeground(column, dim)
             self.episode_list.addTopLevelItem(row)
         self._update_buttons()
 
     def set_busy(self, busy: bool, text: str = ""):
         """While podcasts are being refreshed or downloaded: one job at a time."""
-        for button in (self.subscribe_button, self.refresh_button, self.unsubscribe_button):
-            button.setEnabled(not busy)
         self.status.setText(text)
+        self.cancel_button.setVisible(busy)
         self._update_buttons()
 
     def _update_buttons(self):
@@ -155,7 +186,25 @@ class PodcastWindow(QDialog):
         wanted = [i for i in self.episode_list.selectedItems()
                   if not i.data(0, Qt.ItemDataRole.UserRole + 1)]
         self.download_button.setEnabled(bool(wanted) and not busy)
-        self.unsubscribe_button.setEnabled(self._current_feed() is not None and not busy)
+        self.download_all_button.setEnabled(bool(self._not_downloaded()) and not busy)
+        self.refresh_button.setEnabled(self._current_feed() is not None and not busy)
+
+    def _refresh_one(self):
+        """Refresh: only the podcast shown."""
+        feed_id = self._current_feed()
+        if feed_id is not None and not self.window.podcasts_busy():
+            self.window.refresh_podcasts(feed_ids=[feed_id])
+
+    def _feed_menu(self, pos):
+        """Right-clicking a podcast: Unsubscribe…"""
+        item = self.feed_list.itemAt(pos)
+        if item is None:
+            return
+        self.feed_list.setCurrentItem(item)
+        menu = QMenu(self)
+        menu.addAction("Unsubscribe…", self._unsubscribe).setEnabled(
+            not self.window.podcasts_busy())
+        menu.exec(self.feed_list.viewport().mapToGlobal(pos))
 
     # ---- Doing -------------------------------------------------------------------------------
 
@@ -165,10 +214,36 @@ class PodcastWindow(QDialog):
         if ids and not self.window.podcasts_busy():
             self.window.download_episodes(ids)
 
+    def _not_downloaded(self) -> list[int]:
+        """The shown podcast's episodes that aren't in the library."""
+        return [self.episode_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+                for i in range(self.episode_list.topLevelItemCount())
+                if not self.episode_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 1)]
+
+    def _download_all(self):
+        """Every episode of this podcast that isn't in the library, after saying
+        how much room they'll take."""
+        ids = self._not_downloaded()
+        if not ids or self.window.podcasts_busy():
+            return
+        info = podcasts.feed(self.conn, self._current_feed()) or {}
+        count = len(ids)
+        size = podcasts.download_size(self.conn, ids)
+        answer = QMessageBox.question(
+            self, "Download All",
+            f"Download {count:,} episode{'s' if count != 1 else ''} of "
+            f"“{info.get('title') or 'this podcast'}”?\n\n"
+            + (f"They take about {formatting.format_size(size)} of space on this computer."
+               if size else "The podcast doesn't say how large they are."),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        if answer == QMessageBox.StandardButton.Yes:
+            self.window.download_episodes(ids)
+
     def _unsubscribe(self):
         feed_id = self._current_feed()
         info = podcasts.feed(self.conn, feed_id) if feed_id is not None else None
-        if info is None:
+        if info is None or self.window.podcasts_busy():
             return
         answer = QMessageBox.question(
             self, "Unsubscribe",
@@ -182,8 +257,9 @@ class PodcastWindow(QDialog):
 
 
 class PodcastBar(QWidget):
-    """The Podcasts section's buttons, in the media bar beside the playback
-    buttons: Subscribe…, Refresh and Podcasts… (as in the File menu). Its label
+    """The Podcasts section's buttons, at the right of the screen's header:
+    Subscribe…, Refresh (Cancel while podcasts are being checked or
+    downloaded), All Episodes…, and Settings… (Podcast Settings). Its label
     isn't shown here: the window shows it under the volume."""
     changed = Signal()            # the label's text changed
 
@@ -198,15 +274,17 @@ class PodcastBar(QWidget):
         self.label.hide()
         self.subscribe = self._button("Subscribe…", "Subscribe to a podcast: paste a podcast's feed address "
                                       "(its RSS link) to get its episodes")
-        self.refresh = self._button("Refresh", "Check every podcast for new episodes "
-                                    "and download them")
-        self.manage = self._button("Podcasts…", "Every episode your podcasts offer, to download "
-                                   "older ones, or unsubscribe")
-        for button in (self.subscribe, self.refresh, self.manage):
+        self.refresh = self._button("Refresh", REFRESH_TIP)
+        self.episodes = self._button("All Episodes…", "Every episode your podcasts offer, to "
+                                     "download older ones, or unsubscribe")
+        self.settings = self._button("Settings…", "Podcast Settings: refreshing, and when old "
+                                     "episodes are removed to save space")
+        for button in (self.subscribe, self.refresh, self.episodes, self.settings):
             row.addWidget(button)
         self.subscribe.clicked.connect(lambda: window.subscribe_to_podcast())
-        self.refresh.clicked.connect(lambda: window.refresh_podcasts())
-        self.manage.clicked.connect(lambda: window._show_podcast_window())
+        self.refresh.clicked.connect(lambda: window.refresh_or_cancel_podcasts())
+        self.episodes.clicked.connect(lambda: window._show_podcast_window())
+        self.settings.clicked.connect(lambda: window.show_podcast_settings())
         self.hide()
 
     @staticmethod
@@ -226,10 +304,131 @@ class PodcastBar(QWidget):
                            f"{count:,} podcast subscription{'s' if count != 1 else ''}" if count
                            else "No podcast subscriptions yet")
         self.subscribe.setEnabled(not busy)
-        self.refresh.setEnabled(not busy and count > 0)
+        self.refresh.setText("Cancel" if busy else "Refresh")
+        self.refresh.setToolTip(CANCEL_TIP if busy else REFRESH_TIP)
+        self.refresh.setEnabled(busy or count > 0)
         self.changed.emit()
+
+
+REFRESH_TIP = "Check every podcast for new episodes and download them"
+CANCEL_TIP = "Stop checking or downloading. Episodes already downloaded stay in your library."
 
 
 def _html(text: str) -> str:
     import html
     return html.escape(text or "")
+
+
+def _heading(text: str) -> QLabel:
+    label = QLabel(f"<b>{text}</b>")
+    return label
+
+
+class PodcastSettingsDialog(QDialog):
+    """Podcast Settings, everything about podcasts in one place:
+
+    Refreshing: without asking, and when LuxTunes starts (each asks to confirm
+    when turned on, as everything that lets LuxTunes go online does; kept with
+    the rest of what may go online, network_prefs).
+
+    Removing old episodes, on their own, to save space: unplayed ones some
+    days after they were downloaded; played ones (played to the end) some days
+    after they were played. Each can be turned off. An episode you're partway
+    through stays. The phone's LuxTunes app has these too, kept the same by
+    syncing."""
+
+    def __init__(self, conn, parent=None):
+        super().__init__(parent)
+        self.conn = conn
+        self.setWindowTitle("Podcast Settings")
+        from luxtunes.core import network_prefs
+        self.refresh_box = QCheckBox("Refresh podcasts without asking")
+        self.startup_box = QCheckBox("Refresh podcasts when LuxTunes starts")
+        self.refresh_box.setChecked(network_prefs.allowed(conn, "podcasts"))
+        self.startup_box.setChecked(network_prefs.allowed(conn, "podcasts_startup"))
+        self.startup_box.setEnabled(self.refresh_box.isChecked())
+        self.refresh_box.toggled.connect(lambda on: self._going_online("podcasts", on))
+        self.startup_box.toggled.connect(lambda on: self._going_online("podcasts_startup", on))
+        refreshing = QVBoxLayout()
+        refreshing.setSpacing(6)
+        refreshing.addWidget(self.refresh_box)
+        indent = QHBoxLayout()
+        indent.addSpacing(24)
+        indent.addWidget(self.startup_box)
+        indent.addStretch(1)
+        refreshing.addLayout(indent)
+        unplayed, played = podcasts.removal_days(conn)
+        grid = QGridLayout()
+        self.unplayed_box = QCheckBox("Remove unplayed episodes after")
+        self.played_box = QCheckBox("Remove played episodes after")
+        self.unplayed_days, self.played_days = QSpinBox(), QSpinBox()
+        for box, spin, days, default in ((self.unplayed_box, self.unplayed_days, unplayed,
+                                          podcasts.UNPLAYED_DAYS),
+                                         (self.played_box, self.played_days, played,
+                                          podcasts.PLAYED_DAYS)):
+            spin.setRange(1, podcasts.DAYS_MAX)
+            spin.setSuffix(" days")
+            spin.setFixedWidth(110)
+            spin.setValue(days or default)
+            box.setChecked(days is not None)
+            spin.setEnabled(days is not None)
+            box.toggled.connect(spin.setEnabled)
+        grid.addWidget(self.unplayed_box, 0, 0)
+        grid.addWidget(self.unplayed_days, 0, 1)
+        grid.addWidget(self.played_box, 1, 0)
+        grid.addWidget(self.played_days, 1, 1)
+        grid.setColumnStretch(2, 1)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        note = QLabel("Unplayed episodes count from when they were downloaded, played ones "
+                      "(played to the end) from when they were last played. An episode you are "
+                      "partway through stays. Removed episodes leave your library and this "
+                      "computer, and are still listed in All Episodes…, where you can download them "
+                      "again; their plays and place come back with them.")
+        note.setWordWrap(True)
+        note.setObjectName("deviceNote")
+        # A set width, so the note's height is known and none of it is cut off.
+        note.setFixedWidth(480)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+        layout.addWidget(_heading("Refreshing"))
+        layout.addLayout(refreshing)
+        layout.addSpacing(8)
+        layout.addWidget(_heading("Removing old episodes"))
+        layout.addLayout(grid)
+        layout.addWidget(note)
+        layout.addSpacing(4)
+        layout.addWidget(buttons)
+        layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize)
+
+    def _going_online(self, feature: str, on: bool):
+        """Turning one on asks to confirm, saying what it sends; No leaves it off."""
+        box = self.refresh_box if feature == "podcasts" else self.startup_box
+        if on:
+            from luxtunes.ui.preferences import confirm_going_online
+            if not confirm_going_online(self, feature):
+                box.blockSignals(True)
+                box.setChecked(False)
+                box.blockSignals(False)
+                on = False
+        if feature == "podcasts":
+            self.startup_box.setEnabled(on)
+            if not on:
+                self.startup_box.setChecked(False)
+
+    def values(self) -> tuple[int | None, int | None]:
+        return (self.unplayed_days.value() if self.unplayed_box.isChecked() else None,
+                self.played_days.value() if self.played_box.isChecked() else None)
+
+    def accept(self):
+        from luxtunes.core import network_prefs
+        podcasts.set_removal_days(self.conn, *self.values())
+        network_prefs.set_allowed(self.conn, "podcasts", self.refresh_box.isChecked())
+        network_prefs.set_allowed(self.conn, "podcasts_startup",
+                                  self.refresh_box.isChecked() and self.startup_box.isChecked())
+        super().accept()

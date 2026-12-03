@@ -55,6 +55,7 @@ def bundle(icon: Path) -> Path:
                     "--distpath", str(WORK / "dist"), "--workpath", str(WORK / "pyinstaller"),
                     "--specpath", str(WORK),
                     "--collect-submodules", "luxtunes", "--collect-data", "luxtunes",
+                    "--hidden-import", "truststore",
                     str(HERE / "launcher.py")], check=True)
     app = WORK / "dist" / "LuxTunes"
     # The packages with compiled parts must be in the bundle. (0.9.8 shipped
@@ -63,6 +64,12 @@ def bundle(icon: Path) -> Path:
         if not list((app / "_internal").glob(pattern)):
             raise SystemExit(f"{pattern} isn't in the bundle: is it installed (pip install .) "
                              "for this build?")
+    # truststore is plain Python, so it is inside PyInstaller's archive, not a
+    # folder: check that it is installed for this build. (Without it, update
+    # checks failed with "unable to get local issuer certificate".)
+    import importlib.util
+    if importlib.util.find_spec("truststore") is None:
+        raise SystemExit("truststore isn't installed for this build (pip install .)")
     return app
 
 

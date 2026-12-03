@@ -7,7 +7,7 @@ accent (with a dot under it, so on/off isn't told by color alone) while on.
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 
 STROKE = ('fill="none" stroke="{c}" stroke-width="{w}" stroke-linecap="round" '
           'stroke-linejoin="round"')
@@ -32,11 +32,21 @@ SHAPES = {
     "sleep": '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
     "volume": '<path d="M11 5L6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
+    "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    "folder_plus": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
+                   '<path d="M12 10.5v5M9.5 13h5"/>',
     "up": '<path d="M6 15l6-6 6 6"/>',
     # Filled, as Material icons (what the LuxTunes app uses for playback).
     "skip_previous": '<path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>',
     "skip_next": '<path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>',
     "play": '<path d="M8 5v14l11-7z"/>',
+    "fast_rewind": '<path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/>',
+    "fast_forward": '<path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/>',
+    "volume_low": '<path d="M11 5L6 9H2v6h4l5 4z"/>',
+    "ipod": '<rect x="6" y="2" width="12" height="20" rx="2.5"/><rect x="8.5" y="4.5" width="7" '
+            'height="5" rx="0.5"/><circle cx="12" cy="15.5" r="3.2"/>',
+    "disc": '<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2.5"/>',
+    "warning": '<path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.3"/>',
     "pause": '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>',
     "stop": '<path d="M6 6h12v12H6z"/>',
     "bedtime": '<path d="M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 '
@@ -60,22 +70,37 @@ SHAPES = {
     "down": '<path d="M6 9l6 6 6-6"/>',
     "left": '<path d="M15 6l-6 6 6 6"/>',
     "right": '<path d="M9 6l6 6-6 6"/>',
+    # The playlists column (the button that shows or hides it), Radio Mix,
+    # the Equalizer, and the album art's grow and shrink arrows.
+    "sidebar": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+    "radio": '<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4'
+             'M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/>',
+    "equalizer": '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+    "grow": '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+    "shrink": '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
 }
 
 
 FILLED = {"skip_previous", "skip_next", "play", "pause", "stop", "bedtime",
+          "fast_rewind", "fast_forward",
           "movie", "tv_filled", "mic", "queue_music", "bolt"}
 DOT_ROOM = 8                 # below a toggle's glyph: where its "on" dot goes
+LABEL_ROOM = 11              # below the sleep timer's moon: the time left
 
 
 def _render(name: str, color: str, size: int, dot: str | None = None,
-            room: bool = False, width: float = 2) -> QPixmap:
+            room: bool = False, width: float = 2, label: str = "",
+            label_width: int = 0) -> QPixmap:
     """The icon at size × size (twice that, for sharp screens). room: the
-    pixmap is DOT_ROOM taller, the glyph the same size either way, and the
-    dot (if any) drawn in that room: on and off are the same size."""
+    pixmap has DOT_ROOM above and below the glyph, so the glyph stays in the
+    middle, in line with icons without a dot, and the dot (if any) is drawn
+    below it: on and off are the same size. label: a few words under the
+    glyph the same way, in label_width wide, LABEL_ROOM above and below."""
     scale = 2
-    height = size + (DOT_ROOM if room else 0)
-    pixmap = QPixmap(size * scale, height * scale)
+    extra = LABEL_ROOM if label_width else DOT_ROOM if room else 0
+    full_width = max(size, label_width)
+    height = size + 2 * extra
+    pixmap = QPixmap(full_width * scale, height * scale)
     pixmap.setDevicePixelRatio(scale)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -88,14 +113,22 @@ def _render(name: str, color: str, size: int, dot: str | None = None,
         svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
                + style + '>' + SHAPES[name] + '</svg>')
         QSvgRenderer(QByteArray(svg.encode())).render(
-            painter, QRectF((size - glyph) / 2, 0, glyph, glyph))
+            painter, QRectF((full_width - glyph) / 2, extra, glyph, glyph))
     except ImportError:                     # no QtSvg: a plain mark rather than nothing
         painter.setPen(QColor(color))
-        painter.drawText(QRectF(0, 0, size, glyph), Qt.AlignmentFlag.AlignCenter, "•")
+        painter.drawText(QRectF((full_width - size) / 2, extra, size, glyph),
+                         Qt.AlignmentFlag.AlignCenter, "•")
     if dot:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(dot))
-        painter.drawEllipse(QRectF(size / 2 - 2.5, size + DOT_ROOM / 2 - 1.5, 5, 5))
+        painter.drawEllipse(QRectF(full_width / 2 - 2.5, extra + size + DOT_ROOM / 2 - 1.5, 5, 5))
+    if label:
+        font = QFont(painter.font())
+        font.setPixelSize(10)
+        painter.setFont(font)
+        painter.setPen(QColor(color))
+        painter.drawText(QRectF(0, extra + size, full_width, LABEL_ROOM),
+                         Qt.AlignmentFlag.AlignCenter, label)
     painter.end()
     return pixmap
 
@@ -108,13 +141,39 @@ def toggle_icon(name: str, off_color: str, on_color: str, size: int = 22,
                 dot_when_on: bool = True, on_width: float = 2) -> QIcon:
     """Dim while off; the on color plus a dot under it while on (a checkable
     button's state), its lines on_width wide. Both the same size: size wide,
-    size + DOT_ROOM tall."""
+    size + 2 × DOT_ROOM tall (the glyph in the middle) with a dot, else size tall."""
     result = QIcon()
     result.addPixmap(_render(name, off_color, size, room=dot_when_on),
                      QIcon.Mode.Normal, QIcon.State.Off)
     result.addPixmap(_render(name, on_color, size, on_color if dot_when_on else None,
                              room=dot_when_on, width=on_width), QIcon.Mode.Normal, QIcon.State.On)
     return result
+
+
+def labeled_icon(name: str, off_color: str, on_color: str, size: int, label: str,
+                 label_width: int) -> QIcon:
+    """Like toggle_icon, with label (e.g. the time left) under the glyph in place
+    of the dot: label_width wide, size + 2 × LABEL_ROOM tall, the glyph in the
+    middle either way."""
+    result = QIcon()
+    result.addPixmap(_render(name, off_color, size, label=label, label_width=label_width),
+                     QIcon.Mode.Normal, QIcon.State.Off)
+    result.addPixmap(_render(name, on_color, size, label=label, label_width=label_width),
+                     QIcon.Mode.Normal, QIcon.State.On)
+    return result
+
+
+def set_media_icons(buttons: dict, labels: dict = None, size: int = 20) -> None:
+    """The Pop-Out Player's, Mini Player's and video's controls in the app's
+    own line icons, in the theme's text color: buttons {QToolButton: shape},
+    labels {QLabel: shape} (the small volume ends). Called again when the
+    theme changes."""
+    from luxtunes.ui import theme
+    color = theme.current["text"]
+    for button, shape in buttons.items():
+        button.setIcon(icon(shape, color, size))
+    for label, shape in (labels or {}).items():
+        label.setPixmap(icon(shape, color, 14).pixmap(14, 14))
 
 
 def tab_icon(name: str, off_color: str, on_color: str, size: int = 20) -> QIcon:

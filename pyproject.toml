@@ -15,6 +15,7 @@ dependencies = [
     "mutagen>=1.47",
     "numpy>=1.26",
     "comtypes>=1.4; sys_platform == 'win32'",     # Android phones on Windows (core/android/wpd.py)
+    "truststore>=0.9; sys_platform == 'win32'",   # Windows' own certificate check (core/net.py)
     "cryptography>=42",                           # Wi-Fi sync's certificate (core/android/wifi.py)
 ]
 

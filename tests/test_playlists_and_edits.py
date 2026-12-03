@@ -174,3 +174,24 @@ def test_upgrade_to_schema_7_fills_tv_fields(tmp_path):
     conn = db.connect(tmp_path / "new.db")
     row = conn.execute("SELECT media_kind, show, season, episode_number, episode_id FROM tracks").fetchone()
     assert tuple(row) == ("tvshow", "The Office", 2, 3, "S2E3")
+
+
+def test_playlists_move_into_and_out_of_folders(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    road = library.create_playlist(conn, "Road Trip")
+    outer, inner = library.create_folder(conn), library.create_folder(conn)
+    parent = lambda i: conn.execute(
+        "SELECT p.id FROM playlists c LEFT JOIN playlists p "
+        "ON c.parent_persistent_id = p.persistent_id WHERE c.id = ?", (i,)).fetchone()[0]
+    assert library.move_playlist(conn, road, outer) and parent(road) == outer
+    assert library.move_playlist(conn, inner, outer) and parent(inner) == outer
+    assert not library.move_playlist(conn, outer, inner)    # not into a folder inside it
+    assert not library.move_playlist(conn, outer, outer)    # nor into itself
+    assert not library.move_playlist(conn, outer, road)     # a playlist isn't a folder
+    assert library.move_playlist(conn, road, None) and parent(road) is None
+    library.move_playlist(conn, road, inner)
+    library.delete_playlist(conn, outer)                     # what was in it stays
+    assert {p["id"] for p in library.load_playlists(conn)} == {road, inner}
+    assert parent(inner) is None and parent(road) == inner
+    library.delete_playlist(conn, inner)
+    assert parent(road) is None

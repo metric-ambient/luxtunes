@@ -118,7 +118,7 @@ def test_ffmpeg_stopping_says_why_not_broken_pipe(tmp_path, monkeypatch, drive):
     fake.write_text("import sys\nsys.stderr.write(\"Unknown input format: 's16le'\\n\")\n"
                     "sys.exit(1)\n")
     launcher = tmp_path / "ffmpeg"
-    launcher.write_text(f"#!/bin/sh\nexec {sys.executable} {fake} \"$@\"\n")
+    launcher.write_text(f"#!/bin/sh\nexec \"{sys.executable}\" \"{fake}\" \"$@\"\n")
     launcher.chmod(0o755)
     monkeypatch.setattr(paths, "find_program", lambda name: str(launcher))
     monkeypatch.setattr(cd, "WINDOWS", True)

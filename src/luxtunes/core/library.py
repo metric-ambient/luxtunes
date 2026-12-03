@@ -179,6 +179,18 @@ def delete_tracks(conn: sqlite3.Connection, track_ids: list[int]) -> None:
             touched.update(r[0] for r in conn.execute(
                 f"SELECT DISTINCT playlist_id FROM playlist_items "
                 f"WHERE track_id IN ({','.join('?' * len(chunk))})", chunk))
+        for start in range(0, len(ids), 500):
+            # A podcast episode keeps its plays, place and rating with its feed
+            # (podcasts.py), for if it's downloaded again.
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" * len(chunk))
+            conn.execute(
+                "UPDATE podcast_episodes SET "
+                "play_count = (SELECT play_count FROM tracks WHERE id = track_id), "
+                "play_date = (SELECT play_date FROM tracks WHERE id = track_id), "
+                "bookmark_time = (SELECT bookmark_time FROM tracks WHERE id = track_id), "
+                "rating = (SELECT rating FROM tracks WHERE id = track_id) "
+                f"WHERE track_id IN ({marks})", chunk)
         conn.executemany("DELETE FROM tracks WHERE id = ?", [(i,) for i in ids])
         # Close the gaps left in the playlists that held them.
         for playlist_id in sorted(touched):
@@ -487,16 +499,16 @@ def rename_equalizer_preset(conn: sqlite3.Connection, old: str, new: str | None)
 
 def delete_playlist(conn: sqlite3.Connection, playlist_id: int) -> None:
     """Delete a playlist (its songs stay in the library). Deleting a folder
-    deletes the playlists and folders inside it too."""
-    doomed, todo = [], [playlist_id]
-    while todo:
-        current = todo.pop()
-        doomed.append(current)
-        todo.extend(r[0] for r in conn.execute(
-            "SELECT c.id FROM playlists c JOIN playlists p "
-            "ON c.parent_persistent_id = p.persistent_id WHERE p.id = ?", (current,)))
+    keeps what was in it: its playlists and folders move up to where the
+    folder was (the top level, for a folder at the top)."""
+    row = conn.execute("SELECT persistent_id, parent_persistent_id FROM playlists WHERE id = ?",
+                       (playlist_id,)).fetchone()
+    if row is None:
+        return
     with conn:
-        conn.executemany("DELETE FROM playlists WHERE id = ?", [(i,) for i in doomed])
+        conn.execute("UPDATE playlists SET parent_persistent_id = ? WHERE "
+                     "parent_persistent_id = ?", (row[1], row[0]))
+        conn.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
 
 
 def create_folder(conn: sqlite3.Connection) -> int:
@@ -513,6 +525,36 @@ def create_folder(conn: sqlite3.Connection) -> int:
             "(SELECT COALESCE(MAX(position) + 1, 0) FROM playlists))",
             (new_persistent_id(), name))
     return cursor.lastrowid
+
+
+def move_playlist(conn: sqlite3.Connection, playlist_id: int, folder_id: int | None) -> bool:
+    """Put a playlist (or a folder, with what is in it) into a folder, or with
+    folder_id None, at the top level. False (nothing changed) if folder_id is
+    not a folder, or is the playlist itself or a folder inside it."""
+    row = conn.execute("SELECT persistent_id, is_master FROM playlists WHERE id = ?",
+                       (playlist_id,)).fetchone()
+    if row is None or row["is_master"]:
+        return False
+    parent = None
+    if folder_id is not None:
+        folder = conn.execute("SELECT persistent_id, is_folder, parent_persistent_id "
+                              "FROM playlists WHERE id = ?", (folder_id,)).fetchone()
+        if folder is None or not folder["is_folder"]:
+            return False
+        # Not into itself, or into a folder inside it.
+        ancestor = folder
+        while ancestor is not None:
+            if ancestor["persistent_id"] == row["persistent_id"]:
+                return False
+            ancestor = conn.execute("SELECT persistent_id, parent_persistent_id FROM playlists "
+                                    "WHERE persistent_id = ?",
+                                    (ancestor["parent_persistent_id"],)).fetchone() \
+                if ancestor["parent_persistent_id"] else None
+        parent = folder["persistent_id"]
+    with conn:
+        conn.execute("UPDATE playlists SET parent_persistent_id = ? WHERE id = ?",
+                     (parent, playlist_id))
+    return True
 
 
 def playlist_name_for(tracks: list[dict]) -> str | None:

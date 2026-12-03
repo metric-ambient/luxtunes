@@ -1,6 +1,6 @@
-"""The page an audio CD shows when you click it under DEVICES:
+"""The page an audio CD shows when you choose it in Devices:
 its tracks with checkboxes; Get Track Names, Import Settings… and Import CD
-are in the media bar while it's shown. Names, artists, the album and the genre can be corrected before
+are in the screen's header while it's shown. Names, artists, the album and the genre can be corrected before
 importing (the album and genre apply to the whole disc). While importing,
 each track shows an orange "importing" mark, then a green tick.
 """
@@ -103,7 +103,7 @@ class CdPage(QWidget):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
         self.table.itemChanged.connect(self._on_item_changed)
 
-        # The buttons live in the window's media bar while this page is shown
+        # The buttons live in the screen's header while this page is shown
         # (main_window puts them there); the status shows under the volume.
         self.actions = QWidget()
         self.actions.setObjectName("barGroup")

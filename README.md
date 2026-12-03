@@ -34,7 +34,7 @@ an iPod or a phone in step with it.
 LuxTunes is that program:
 
 - **Bring your library with you.** It imports a full iTunes library, so your ratings, play
-  counts, dates and playlists (smart ones too) come along, not just the files.
+  counts, dates, and playlists (smart ones too) come along, not just the files.
 - **Your music stays yours.** Everything lives on your computer. No account, no streaming,
   no ads, no tracking. LuxTunes only goes online when you say so.
 - **Your devices keep working.** Classic iPods sync like they always did, and Android
@@ -47,117 +47,99 @@ Made for Linux Mint, and it runs on most recent Linux systems.
 
 ### The window
 
-- **Three looks, as on the phone:** View → Appearance… offers Dark, Material (the
-  default) and Light, each with your own background, text and accent colours, or an
-  accent picked from the playing song's album art.
-- Music, Movies, TV Shows, Podcasts and Audiobooks are tabs along the top, with the song
-  playing in the middle and the views and search on the right. Along the bottom: the album
-  art, the sleep timer, the playback controls, the buttons for what's on screen (Sync,
-  Display All, the Radio Mix's and podcasts' buttons) and the volume. The sidebar folds
-  away with one click when the list needs the room.
-- On Linux, LuxTunes draws its own title bar in the look's colours, with the menus in it
-  (it can be turned off in View → Appearance…).
+- **Three looks, as on the phone:** Dark, Material (the default), and Light, each with your
+  own background, text, and accent colors, or an accent taken from the playing song's album
+  art (View → Appearance…).
+- Music, Movies, TV Shows, Podcasts, and Audiobooks are tabs along the top. The display in
+  the middle shows what LuxTunes is doing, and the views and search are on the right.
+- Along the bottom: the album art and the song playing, the playback controls, and Up Next,
+  Radio Mix, the sleep timer, and the equalizer beside the volume.
+- Each screen's own buttons (Sync, Display All, Radio Mix's, the podcasts') sit above its
+  list. The playlists fold away with one click (Ctrl+P) when the list needs the room.
+- On Linux, LuxTunes draws its own title bar in the look's colors, with the menus in it
+  (you can turn this off).
 
 ### Your library
 
-- List, Album, Grid and Carousel views. Each Library section keeps its own view,
-  columns and sort; search everything or just artists, albums, composers or song names.
-  Accents and capitals don't matter: "beyonce" finds Beyoncé.
-- Music, Movies, TV Shows, Podcasts and Audiobooks, kept apart.
-- **Podcast subscriptions:** paste a podcast's feed address (no account needed), then
-  **Refresh Podcasts** downloads new episodes; **File → Podcasts…** lists older ones to
-  download.
-- Playlists and live **smart playlists**, plus an **Up Next** queue.
-- **Get Info** for editing details, artwork and lyrics (and show, season and episode for
-  movies and TV shows), for one song or many at once. Your edits are written into the
-  files' tags. Add **featured artists** and they show after the song's name, "Song (ft.
-  Ann, Bo)", on iPods and the phone too. A song by **several artists** keeps its Artist as
-  you want it shown ("Lümen & Grayfield") and lists each of them, so browsing finds it under
-  both. Genres, featured artists and artists are shown as pills. While you type an artist,
-  album or genre, what's already in your library is suggested, and genres come from a
-  built-in list of about 3,300 (a song can have several).
-- **Get Track Info Online…** suggests corrections, genres and missing covers from
-  MusicBrainz (a credit like "Lümen & Grayfield feat. Ann" fills in the artists and the
-  featured artist), and **Get Lyrics Online…** fills in lyrics from LRCLIB, both only for
-  the songs you choose and only after you say yes (or without the question, if you allow it
-  in Preferences → Network).
-- **Keeps your files tidy:** everything you add is copied (or, if you like, moved) into one
-  LuxTunes Media folder, named and filed as Artist / Album / *Track Name*, and follows
-  your edits.
-- **Cut, copy, paste and Undo**, including moving songs between Library sections.
-- **Import CDs** as MP3, AAC, Apple Lossless, AIFF or WAV, with track names looked up
-  online if you agree.
-- Make MP3 and AAC versions of songs, and iPod-ready copies of videos.
-- **Find duplicates and missing files**, and point LuxTunes at moved files in one go.
-- **A weekly backup** of your library, with the last four weeks kept.
+- **List, Album, Grid, and Carousel views.** Each library section keeps its own view,
+  columns, and sort. Album view shows each album's length, and its size for podcasts and
+  videos.
+- **Search** everything, or just artists, albums, composers, or song names. Accents and
+  capitals don't matter: "beyonce" finds Beyoncé.
+- **Playlists**, playlist folders, live **smart playlists**, and an **Up Next** queue.
+- **Get Info** edits details, artwork, and lyrics, for one song or many at once, and writes
+  your edits into the files' tags. A song can have **featured artists** ("Song (ft. Ann)",
+  on iPods and phones too), **several artists**, and several genres. Names already in your
+  library, and about 3,300 known genres, are suggested as you type.
+- **Get Track Info Online…** suggests corrections, genres, and missing covers from
+  MusicBrainz, and **Get Lyrics Online…** fills in lyrics from LRCLIB. Both only work on the
+  songs you choose, and only after you say yes.
+- **Podcasts:** paste a podcast's feed address (no account needed). **Refresh** downloads
+  new episodes, **All Episodes…** lists older ones, and old episodes can be removed on their
+  own to save space.
+- **Tidy files:** everything you add is copied (or moved) into one LuxTunes Media folder,
+  filed as Artist / Album / Song, and follows your edits.
+- **Cut, copy, paste, and Undo**, including moving songs between library sections.
+- **Import CDs** as MP3, AAC, Apple Lossless, AIFF, or WAV. Make MP3 and AAC versions of
+  songs, and iPod-ready copies of videos.
+- **Find duplicates and missing files**, and a **weekly backup** of your library (the last
+  four weeks are kept).
 
 ### Listening
 
 - A **10-band equalizer** with presets, and a preset of its own for any song.
-- **Crossfade**, **gapless playback** and **Sound Check** (every song at about the same
+- **Crossfade**, **gapless playback**, and **Sound Check** (every song at about the same
   volume).
-- **Radio Mix:** right-click a song, album or artist to start an endless mix of related songs
-  from your own library, by genre and your listening. Like (♥) or skip for good (⊘) songs,
-  turn on Discover for songs you rarely play, or save a mix as a playlist. Worked out on your
-  computer; nothing goes online.
-- A **shuffle** that leans towards albums you haven't been listening to lately and keeps an
-  artist's or album's songs well apart, plus **Up Next** with Add to Queue (play next) and Add
-  to End of Queue.
+- **Radio Mix:** start an endless mix of related songs from your own library, from a song,
+  album, or artist. Like (♥) or skip for good (⊘) songs, turn on Discover for songs you
+  rarely play, or save the mix as a playlist. It's all worked out on your computer.
+- A **shuffle** that spreads out artists and albums and favors what you haven't heard
+  lately, plus **Up Next** (Add to Queue and Add to End of Queue).
 - A **Mini Player**, a **Pop-Out Player** with big artwork and lyrics (the line being sung
-  highlighted, with lyrics from LRCLIB), and a **sleep timer**.
+  is highlighted), and a **sleep timer**.
+- Podcasts and audiobooks remember where you stopped.
 - Media keys and the desktop's sound menu work as you'd expect.
 
 ### Devices
 
-- **iPods:** Supports all Classics, Minis, Nanos, and Shuffles. Sync
-  music, podcasts, audiobooks, and, on models that show them, videos and photos. Play
-  counts and ratings come back from the iPod, and missing album artwork is put back at the
-  next sync. An iPod synced with another computer? LuxTunes offers to add its songs that
-  aren't in your library, with their play counts and ratings. Before every sync, LuxTunes
-  keeps a copy of the iPod's song list in case it needs to be put back.
-  Keep FLACs in your library: songs the iPod can't play are converted as they sync, to AAC
-  or (your choice) Apple Lossless, and your library's files are never changed.
-  (The iPod touch can't be supported.)
-- **LuxTunes' own iPod engine:** LuxTunes writes the iPod's song list, album artwork, photos,
-  and signatures itself (ported from ZenPod), so iPod sync needs nothing extra installed. It
-  checks what it wrote by reading it back.
-- **iPods that also run Rockbox or RepriseOS:** one normal sync serves every firmware on the
-  iPod. RepriseOS is built on Apple's own software and reads the same song list; it's
-  expected to work but hasn't been tested yet. For Rockbox, LuxTunes also writes your
-  playlists into the iPod's `Playlists` folder, gives the iPod's copies of your songs their
-  details and a cover Rockbox can show (your library's files are never changed), and adds
-  plays from Rockbox's scrobbler log to your library.
-- **Android phones,** over a USB cable: songs, videos, podcasts, audiobooks, artwork,
-  lyrics, playlists and your equalizer go into one `LuxTunes` folder on the phone, which
-  any music player can use. With the companion
-  [LuxTunes app for Android](https://github.com/metric-ambient/luxtunes-mobile), plays, ratings, playlist changes, equalizer presets,
-  songs added on the phone, details edited there and a song's own equalizer preset come
-  back at the next sync
+- **iPods:** every iPod classic, mini, nano, and shuffle (not the iPod touch). Sync music,
+  podcasts, audiobooks, and, on models that show them, videos and photos. Play counts and
+  ratings come back from the iPod.
+  - Keep FLACs in your library: songs the iPod can't play are converted as they sync, to AAC
+    or Apple Lossless. Your library's files are never changed.
+  - An iPod from another computer? LuxTunes offers to copy its songs into your library.
+  - LuxTunes writes the iPod's song list, artwork, photos, and signatures itself (its engine
+    is ported from ZenPod), so nothing else needs installing. It keeps a copy of the song
+    list before every sync and checks what it wrote.
+  - **Rockbox** on the iPod too? One sync serves both: LuxTunes also writes your playlists
+    and the songs' details for Rockbox, and adds Rockbox plays to your library. (RepriseOS
+    reads Apple's song list, so it should work too, but hasn't been tested yet.)
+- **Android phones,** by USB cable: songs, videos, podcasts, audiobooks, artwork, lyrics,
+  playlists, and your equalizer go into one `LuxTunes` folder that any music player can use.
+  With the [LuxTunes app for Android](https://github.com/metric-ambient/luxtunes-mobile),
+  plays, ratings, playlists, places in podcasts, songs added on the phone, and edits made
+  there come back at the next sync
   ([how the folder is laid out](docs/android-library-format.md)).
-- **Wi-Fi sync** (off until you turn it on in Preferences → Network): tick "Sync this phone
-  over Wi-Fi" on a phone's Summary and sync it once by cable to pair it. After that, tap
-  **Sync Now** in the LuxTunes app's Wi-Fi Sync screen to choose what to sync and sync from
-  the phone, with the sync's questions shown on the phone. LuxTunes and the app swap
-  certificates over the cable, so only that phone can connect, and only to that computer.
-  While Wi-Fi sync is on and LuxTunes is open, LuxTunes listens only on the network where
-  its phones were paired, and answers nothing but a paired phone; the connection is
-  encrypted (TLS 1.3, both sides checked) and never reaches the internet. The phone only
-  connects, never listens. It needs a version of the LuxTunes app with Wi-Fi sync
+- **Wi-Fi sync** (off until you turn it on in Preferences → Network): pair a phone by syncing
+  it once by cable, then sync from the LuxTunes app's Wi-Fi Sync screen. Only paired phones
+  can connect, only on your own network, and the connection is encrypted (TLS 1.3, both
+  sides checked). It never reaches the internet
   ([how it works](docs/wifi-sync-protocol.md)).
-- Choose to sync everything, everything with only some playlists, or just chosen
-  playlists, artists, albums and genres. A sync in progress can be stopped with **Stop
-  Sync** at any point, even mid-file; what's already copied stays, and the next sync
-  carries on. Each sync keeps a log (Help → Show Sync Logs).
+- Sync everything, or just chosen playlists, artists, albums, and genres. **Stop Sync**
+  works at any point; what's already copied stays, and the next sync carries on. Each sync
+  keeps a log (Help → Show Sync Logs).
 
 ### Privacy
 
-LuxTunes asks before it ever goes online, which only happens for CD names, Get Track Info
-Online…, Get Lyrics Online…, podcasts, and checking for updates. There's no account and
-nothing is collected. **Preferences → Network** can let any of those go ahead without asking
-(all off at first); updates can then be checked, and podcasts refreshed, when LuxTunes
-starts. The bottom bar shows whenever LuxTunes connects, and only secure (https://)
-connections are made. LuxTunes accepts no connections, with one exception you can turn on:
-**Wi-Fi sync** (see Devices, above).
+LuxTunes only goes online when you say yes, and only for CD names, Get Track Info Online…,
+Get Lyrics Online…, podcasts, and checking for updates. There's no account, and nothing is
+collected.
+
+- **Preferences → Network** can let any of those go ahead without asking (all off at first).
+  For podcasts, this is in Podcast Settings.
+- The display at the top shows whenever LuxTunes connects, and only secure (https://)
+  connections are made.
+- LuxTunes accepts no connections, with one exception you can turn on: **Wi-Fi sync**.
 
 ## Get LuxTunes
 
@@ -180,27 +162,27 @@ short guides to everything.
 
 | Install | For |
 |---|---|
-| `ffmpeg` | movies and TV shows, MP3, AAC and iPod versions, Sound Check, covers for Rockbox |
+| `ffmpeg` | movies and TV shows; MP3, AAC, and iPod versions; Sound Check; covers for Rockbox |
 | `cdparanoia` | importing CDs |
 
 **Updating:** Help → Check for Updates…. LuxTunes asks before it goes online, downloads
 the new version, and uses it the next time you open LuxTunes. To have it check by itself
 each time it starts, turn that on in Preferences → Network; it still asks before installing.
 
-**Removing it:** Help → Remove LuxTunes from This Computer…. Your library, settings and
+**Removing it:** Help → Remove LuxTunes from This Computer…. Your library, settings, and
 music are kept.
 
 **On your phone:** get the [LuxTunes app for Android](https://github.com/metric-ambient/luxtunes-mobile) to keep plays, ratings,
-playlists and edits in step both ways.
+playlists, and edits in step both ways.
 
 **Other Linux systems:** the AppImage should run on most systems at least as new as
-Ubuntu 24.04, such as Fedora 40+, Debian 13 and Arch. Phone sync needs gvfs, the
+Ubuntu 24.04, such as Fedora 40+, Debian 13, and Arch. Phone sync needs gvfs, the
 desktop's support for phones plugged in by USB. Most desktops have it; on KDE, install your distribution's `gvfs-mtp` or
 `gvfs-backends` package.
 
 ### Windows
 
-For **Windows 10 or 11** (64-bit). FFmpeg comes with it, so movies, conversions and CD
+For **Windows 10 or 11** (64-bit). FFmpeg comes with it, so movies, conversions, and CD
 importing work without installing anything else.
 
 1. Download **[LuxTunes-Setup.exe](https://github.com/metric-ambient/luxtunes/releases/latest/download/LuxTunes-Setup.exe)**,
@@ -214,7 +196,7 @@ importing work without installing anything else.
 replaces LuxTunes and opens it again.
 
 **Removing it:** Windows Settings → Apps → Installed apps → LuxTunes → Uninstall. Your
-library, settings and music are kept.
+library, settings, and music are kept.
 
 **Phones:** plug the phone in, unlock it, and choose **File transfer** in its USB
 notification. The first sync after plugging it in can wait a few minutes before it starts
@@ -224,7 +206,7 @@ copying: the status line says "Waiting for the phone to answer" meanwhile.
 
 | What | Where |
 |---|---|
-| Your library (songs' details, ratings, plays, playlists) | `~/.local/share/luxtunes/library.db` |
+| Your library (songs' details, ratings, plays, and playlists) | `~/.local/share/luxtunes/library.db` |
 | Weekly backups of it | `~/.local/share/luxtunes/Backups/` |
 | Window and preference settings | `~/.config/LuxTunes/LuxTunes.conf` |
 | Your music files (by default) | `~/Music/LuxTunes/LuxTunes Media` |

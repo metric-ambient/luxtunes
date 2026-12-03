@@ -3,9 +3,13 @@
 Format version 2 (version 1 files are still read the same way):
 
     {"version": 2, "library_id": "...",
-     "tracks": [{"id", "plays", "last_played", "skips", "last_skipped", "rating"}],
+     "tracks": [{"id", "plays", "last_played", "skips", "last_skipped", "rating",
+                 "position"}],
      "playlists": [{"id", "action": "create"|"update"|"delete", "name", "is_smart",
-                    "items": [track ids]  or  "smart_info"/"smart_criteria" (base64)}],
+                    "items": [track ids]  or  "smart_info"/"smart_criteria" (base64),
+                    "folder": folder id or null}],                 ("folder" optional)
+     "folders": [{"id", "action": "create"|"update"|"delete", "name",
+                  "parent": folder id or null}],                          (optional)
      "equalizer": {"on", "preset", "manual": {"preamp", "bands"},
                    "presets": [{"name", "preamp", "bands"}]},   (optional)
      "added_tracks": [{"id", "path", "name", "artist", ..., "date_added",
@@ -15,7 +19,19 @@ Format version 2 (version 1 files are still read the same way):
                                 "title"}],                               (optional)
      "edited_tracks": [{"id", "album": "...", "year": 1971, "equalizer": "Jazz", ...}],
                                                                          (optional)
+     "podcast_settings": {"remove_unplayed_days": 30 or null,
+                          "remove_played_days": 7 or null},             (optional)
      "library_name": "..."}                                              (optional)
+
+A track's "position" (milliseconds, optional) is where you stopped in a
+podcast, audiobook or other item that remembers its place, sent when it
+changed on the phone since the last sync: it becomes the place here too.
+folders are playlist folders made, renamed, moved or deleted on the phone
+(see apply_folders): deleting one keeps what was in it, one level up. A
+playlist's "folder" puts it in that folder (null: the top level); without
+it, a playlist stays where it is.
+podcast_settings are Podcast Settings changed on the phone (after how many
+days unplayed and played episodes go; null for never): taken as if set here.
 
 library_name is the library renamed on the phone (Settings → Library & Sync →
 Rename Library…): taken as if renamed here (see sync._apply_phone_library_name).
@@ -55,6 +71,7 @@ from luxtunes.core import library, smart
 from luxtunes.core.ipod import stats
 
 CHANGES = "changes.json"
+POSITION_MAX = 7 * 24 * 3600 * 1000          # a week: no place in anything is further
 VERSION = 2
 ID = re.compile(r"^[0-9A-Fa-f]{16}$")
 ACTIONS = ("create", "update", "delete")
@@ -86,6 +103,17 @@ class PlaylistChange:
     smart_info: bytes | None = None
     smart_criteria: bytes | None = None
     raw: dict = field(default_factory=dict)       # as the phone wrote it
+    folder: str | None = None                     # the folder it goes in (with move_folder)
+    move_folder: bool = False                     # "folder" was given: put it there
+
+
+@dataclass
+class FolderChange:
+    id: str
+    action: str                                   # "create", "update" or "delete"
+    name: str | None = None
+    parent: str | None = None                     # None: the top level
+    raw: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -121,12 +149,16 @@ class PhoneChanges:
     tracks: list = field(default_factory=list)    # stats.IPodTrackStats
     raw_tracks: list = field(default_factory=list)
     playlists: list[PlaylistChange] = field(default_factory=list)
+    folders: list[FolderChange] = field(default_factory=list)
     equalizer: object = None                      # equalizer.Settings made on the phone
     raw_equalizer: object = None                  # as the phone wrote it
     added: list[AddedTrack] = field(default_factory=list)
     edited: list[EditedTrack] = field(default_factory=list)
     library_name: str | None = None               # renamed on the phone (spaces tidied)
     subscriptions: list[Subscription] = field(default_factory=list)
+    positions: dict = field(default_factory=dict)  # persistent id -> where you stopped (ms)
+    podcast_settings: tuple | None = None          # (unplayed days, played days), None = never
+    raw_podcast_settings: object = None
     problems: list[str] = field(default_factory=list)
 
 
@@ -136,6 +168,7 @@ class PlaylistResult:
     updated: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)         # deletions you said no to
+    folders: list[str] = field(default_factory=list)      # folders made or changed (names)
     new_ids: list[str] = field(default_factory=list)      # persistent ids of created ones
 
 
@@ -190,6 +223,11 @@ def _playlist(entry, problems: list[str]) -> PlaylistChange | None:
     change = PlaylistChange(pid.upper(), action, raw=entry)
     if action == "delete":
         return change
+    if "folder" in entry:                         # where it goes: a folder, or the top level
+        folder = entry.get("folder")
+        if folder is None or ID.match(str(folder)):
+            change.move_folder = True
+            change.folder = str(folder).upper() if folder is not None else None
     name = entry.get("name")
     change.name = str(name).strip()[:NAME_MAX] if isinstance(name, str) and name.strip() else None
     change.is_smart = bool(entry.get("is_smart"))
@@ -210,6 +248,24 @@ def _playlist(entry, problems: list[str]) -> PlaylistChange | None:
             items = []
         change.items = [str(i).upper() for i in items if ID.match(str(i))]
     return change
+
+
+def _folder(entry, problems: list[str]) -> FolderChange | None:
+    if not isinstance(entry, dict):
+        return None
+    fid = str(entry.get("id") or "")
+    action = entry.get("action")
+    parent = entry.get("parent")
+    if not ID.match(fid) or action not in ACTIONS or \
+            (parent is not None and not ID.match(str(parent))):
+        label = entry.get("name") or fid or "a folder"
+        problems.append(f"Folder change from the phone skipped ({label}): not understood.")
+        return None
+    name = entry.get("name")
+    return FolderChange(fid.upper(), action,
+                        str(name).strip()[:NAME_MAX] if isinstance(name, str) and name.strip()
+                        else None,
+                        str(parent).upper() if parent is not None else None, raw=entry)
 
 
 def _added(entry, problems: list[str]) -> AddedTrack | None:
@@ -356,6 +412,25 @@ def read(root: Path) -> PhoneChanges:
         if item is not None:
             result.tracks.append(item)
             result.raw_tracks.append(entry)
+            position = entry.get("position")
+            if isinstance(position, int) and not isinstance(position, bool) \
+                    and 0 <= position <= POSITION_MAX:
+                result.positions[str(entry["id"]).upper()] = position
+    settings = data.get("podcast_settings")
+    if isinstance(settings, dict):
+        def days(value):
+            if value is None:
+                return None
+            if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 3650:
+                return value
+            raise ValueError(value)
+        try:
+            result.podcast_settings = (days(settings.get("remove_unplayed_days")),
+                                       days(settings.get("remove_played_days")))
+            result.raw_podcast_settings = settings
+        except ValueError:
+            result.problems.append("The phone's Podcast Settings couldn't be read; they were "
+                                   "left as they are here.")
     if "equalizer" in data:
         result.equalizer = _equalizer(data["equalizer"], result.problems)
         if result.equalizer is not None:
@@ -380,6 +455,13 @@ def read(root: Path) -> PhoneChanges:
             seen.add(item.id)
             result.edited.append(item)
     seen = set()
+    folders = data.get("folders") or []
+    for entry in folders if isinstance(folders, list) else []:
+        change = _folder(entry, result.problems)
+        if change is not None and change.id not in seen:      # one entry per folder
+            seen.add(change.id)
+            result.folders.append(change)
+    seen = set()
     for entry in data.get("playlists") or []:
         change = _playlist(entry, result.problems)
         if change is not None and change.id not in seen:      # one entry per playlist
@@ -400,6 +482,58 @@ def editable(row) -> bool:
 def _row(conn, pid: str):
     return conn.execute("SELECT * FROM playlists WHERE upper(persistent_id) = ?",
                         (pid,)).fetchone()
+
+
+def _folder_id(conn, pid: str | None) -> int | None:
+    """The library id of the folder with this persistent id, or None."""
+    if pid is None:
+        return None
+    row = _row(conn, pid)
+    return row["id"] if row is not None and row["is_folder"] else None
+
+
+def apply_folders(conn: sqlite3.Connection, changes: PhoneChanges,
+                  problems: list[str] | None = None) -> list[str]:
+    """Playlist folders made, renamed, moved or deleted on the phone. Deleting a
+    folder keeps what was in it: its playlists and folders move up a level.
+    Returns the names of the folders made or changed."""
+    problems = problems if problems is not None else []
+    done = []
+    for change in changes.folders:
+        row = _row(conn, change.id)
+        if row is not None and not row["is_folder"]:
+            problems.append(f"The phone tried to change “{row['name']}” as a folder; left as "
+                            "it is.")
+            continue
+        if change.action == "delete":
+            if row is None:
+                continue                                         # already gone
+            with conn:
+                conn.execute("UPDATE playlists SET parent_persistent_id = ? WHERE "
+                             "parent_persistent_id = ?",
+                             (row["parent_persistent_id"], row["persistent_id"]))
+                conn.execute("DELETE FROM playlists WHERE id = ?", (row["id"],))
+            done.append(row["name"])
+            continue
+        if row is None:                                          # create (or a gone one)
+            name = change.name or "untitled folder"
+            with conn:
+                cursor = conn.execute(
+                    "INSERT INTO playlists (persistent_id, name, is_folder, position) VALUES "
+                    "(?, ?, 1, (SELECT COALESCE(MAX(position) + 1, 0) FROM playlists))",
+                    (change.id, name))
+            folder_id = cursor.lastrowid
+        else:
+            folder_id, name = row["id"], change.name or row["name"]
+            if name != row["name"]:
+                with conn:
+                    conn.execute("UPDATE playlists SET name = ? WHERE id = ?", (name, folder_id))
+        parent = _folder_id(conn, change.parent)
+        if not library.move_playlist(conn, folder_id, parent):   # never into itself
+            problems.append(f"The folder “{name}” couldn't go where the phone put it; it "
+                            "stays where it was.")
+        done.append(name)
+    return done
 
 
 def deletions(conn: sqlite3.Connection, changes: PhoneChanges, sent: set[str]) -> list[str]:
@@ -464,6 +598,8 @@ def apply_playlists(conn: sqlite3.Connection, changes: PhoneChanges, sent: set[s
                     conn.execute("UPDATE playlists SET name = ? WHERE id = ?",
                                  (change.name, playlist_id))
             result.updated.append(change.name or row["name"])
+        if change.move_folder:                                   # into a folder, or out
+            library.move_playlist(conn, playlist_id, _folder_id(conn, change.folder))
         if change.is_smart:
             with conn:
                 conn.execute("UPDATE playlists SET is_smart = 1, smart_info = ?, "
@@ -529,7 +665,9 @@ def emptied(merged: PhoneChanges, now_text: str | None) -> dict:
         left["skips"] = _count(entry.get("skips")) - _count(before.get("skips"))
         if "rating" in entry and entry.get("rating") == before.get("rating"):
             left.pop("rating")
-        if left["plays"] > 0 or left["skips"] > 0 or "rating" in left:
+        if "position" in entry and entry.get("position") == before.get("position"):
+            left.pop("position")
+        if left["plays"] > 0 or left["skips"] > 0 or "rating" in left or "position" in left:
             left["plays"], left["skips"] = max(0, left["plays"]), max(0, left["skips"])
             empty["tracks"].append(left)
     applied = {json.dumps(c.raw, sort_keys=True) for c in merged.playlists}
@@ -550,6 +688,17 @@ def emptied(merged: PhoneChanges, now_text: str | None) -> dict:
              and json.dumps(e, sort_keys=True) not in taken] if isinstance(edited, list) else []
     if newer:
         empty["edited_tracks"] = newer
+    # Podcast Settings changed on the phone after the file was read stay too.
+    later_settings = data.get("podcast_settings")
+    if later_settings is not None and later_settings != merged.raw_podcast_settings:
+        empty["podcast_settings"] = later_settings
+    # Folder changes the phone made after the file was read stay for next time.
+    taken = {json.dumps(f.raw, sort_keys=True) for f in merged.folders}
+    folders = data.get("folders")
+    newer = [e for e in folders if isinstance(e, dict)
+             and json.dumps(e, sort_keys=True) not in taken] if isinstance(folders, list) else []
+    if newer:
+        empty["folders"] = newer
     # Subscriptions the phone made after the file was read stay for next time.
     taken = {json.dumps(s.raw, sort_keys=True) for s in merged.subscriptions}
     subs = data.get("podcast_subscriptions")

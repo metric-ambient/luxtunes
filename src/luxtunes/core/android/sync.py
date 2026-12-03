@@ -431,6 +431,30 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
     log.info("songs added on the phone: %d brought in", len(report.imported))
 
 
+def _apply_phone_positions(conn: sqlite3.Connection, merged) -> None:
+    """Where you stopped in a podcast or audiobook on the phone: the place here too."""
+    if not merged.positions:
+        return
+    with conn:
+        changed = 0
+        for pid, position in merged.positions.items():
+            changed += conn.execute(
+                "UPDATE tracks SET bookmark_time = ? WHERE persistent_id = ? "
+                "AND bookmarkable AND COALESCE(bookmark_time, 0) != ?",
+                (position or None, pid, position)).rowcount
+    if changed:
+        log.info("from the phone: %d playback place(s)", changed)
+
+
+def _apply_phone_podcast_settings(conn: sqlite3.Connection, merged) -> None:
+    """Podcast Settings changed on the phone: taken as if set here."""
+    if merged.podcast_settings is None:
+        return
+    from luxtunes.core import podcasts
+    podcasts.set_removal_days(conn, *merged.podcast_settings)
+    log.info("from the phone: Podcast Settings %s", merged.podcast_settings)
+
+
 def _apply_phone_subscriptions(conn, merged, report) -> None:
     """Podcasts subscribed to, or unsubscribed from, on the phone (changes.json
     "podcast_subscriptions"): the same here, without going online. Runs before
@@ -632,13 +656,17 @@ def _apply_phone_library_name(conn, merged, report, manifest: dict, confirm_rena
 
 def _apply_phone_playlists(conn, root: Path, merged, manifest: dict, record, report,
                            confirm_playlists) -> None:
-    """Playlists made, changed or deleted on the phone (format v2)."""
-    if not merged.playlists:
+    """Playlists and folders made, changed or deleted on the phone (format v2)."""
+    if not merged.playlists and not merged.folders:
         return
     if merged.library_id != library_id(conn):
         report.problems.append("Playlist changes on the phone were made for a different "
                                "LuxTunes library, so they weren't applied.")
         return
+    # Folders first: a playlist made on the phone may go into a folder made there too.
+    folders = phone_changes.apply_folders(conn, merged, report.problems)
+    if folders:
+        log.info("phone folders: %d made or changed", len(folders))
     sent = {p.upper() for p in manifest.get("sent_playlists") or []}
     on_phone = {pid.upper() for pid in manifest["files"]}
     doomed = phone_changes.deletions(conn, merged, sent)
@@ -646,6 +674,7 @@ def _apply_phone_playlists(conn, root: Path, merged, manifest: dict, record, rep
     if doomed and confirm_playlists is not None:
         allow = bool(confirm_playlists(doomed))
     result = phone_changes.apply_playlists(conn, merged, sent, on_phone, allow, report.problems)
+    result.folders = folders
     report.phone_playlists = result
     settings = record.settings
     if result.new_ids:
@@ -749,7 +778,10 @@ SCHEMA = """
 CREATE TABLE info (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE tracks (id TEXT PRIMARY KEY, path TEXT NOT NULL, artwork TEXT, {columns});
 CREATE TABLE playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL, is_smart INTEGER,
-                        position INTEGER, file TEXT, smart_info BLOB, smart_criteria BLOB);
+                        position INTEGER, file TEXT, smart_info BLOB, smart_criteria BLOB,
+                        folder_id TEXT);
+CREATE TABLE playlist_folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT,
+                               position INTEGER);
 CREATE TABLE playlist_items (playlist_id TEXT, position INTEGER, track_id TEXT);
 CREATE INDEX playlist_items_by_list ON playlist_items (playlist_id, position);
 CREATE TABLE reference_playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL, is_smart INTEGER,
@@ -761,24 +793,45 @@ CREATE TABLE podcast_feeds (url TEXT PRIMARY KEY, title TEXT, author TEXT, descr
                             image_url TEXT, added TEXT);
 CREATE TABLE podcast_episodes (feed_url TEXT, guid TEXT, title TEXT, description TEXT,
                                url TEXT, published TEXT, size INTEGER, duration INTEGER,
-                               track_id TEXT, PRIMARY KEY (feed_url, guid));
+                               track_id TEXT, plays INTEGER, position INTEGER,
+                               removed TEXT, PRIMARY KEY (feed_url, guid));
 """
+
+
+def _write_folders(out, conn) -> dict:
+    """Every playlist folder, A-Z, with the folder it's in (parent_id, None at
+    the top level). Returns {playlist persistent id: its folder's persistent id}
+    for the playlists that are in one."""
+    rows = conn.execute("SELECT persistent_id, name, is_folder, parent_persistent_id "
+                        "FROM playlists WHERE is_master = 0").fetchall()
+    folders = sorted((r for r in rows if r["is_folder"]), key=lambda r: r["name"].casefold())
+    ids = {r["persistent_id"] for r in folders}
+    out.executemany("INSERT INTO playlist_folders VALUES (?, ?, ?, ?)",
+                    [(r["persistent_id"], r["name"],
+                      r["parent_persistent_id"] if r["parent_persistent_id"] in ids else None, i)
+                     for i, r in enumerate(folders)])
+    return {r["persistent_id"]: r["parent_persistent_id"] for r in rows
+            if not r["is_folder"] and r["parent_persistent_id"] in ids}
 
 
 def _write_podcasts(out, conn) -> None:
     """The podcasts subscribed to here, and every episode their feeds list
-    (track_id: the episode's id when it's in the library), so the phone can
-    show them and refresh them itself."""
+    (track_id: the episode's id when it's in the library; plays and position:
+    from the library, or kept from before it was removed; removed: when Podcast
+    Settings removed it), so the phone can show them (played ones greyed) and
+    refresh them itself."""
     feeds = conn.execute("SELECT id, url, title, author, description, image_url, added "
                          "FROM podcast_feeds").fetchall()
     out.executemany("INSERT INTO podcast_feeds VALUES (?, ?, ?, ?, ?, ?)",
                     [tuple(f[1:]) for f in feeds])
     rows = conn.execute(
         "SELECT f.url, e.guid, e.title, e.description, e.url, e.published, e.size, e.duration, "
-        "t.persistent_id FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id "
+        "t.persistent_id, COALESCE(t.play_count, e.play_count, 0), "
+        "COALESCE(t.bookmark_time, e.bookmark_time, 0), e.removed "
+        "FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id "
         "LEFT JOIN tracks t ON t.id = e.track_id").fetchall()
-    out.executemany("INSERT OR IGNORE INTO podcast_episodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [tuple(r) for r in rows])
+    out.executemany("INSERT OR IGNORE INTO podcast_episodes VALUES "
+                    "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [tuple(r) for r in rows])
 
 
 def _write_equalizer(out, conn) -> None:
@@ -878,7 +931,17 @@ def build_database(path: str, conn: sqlite3.Connection, placed: dict, covers: di
                 "phone_imports": "1", "phone_edits": "1",
                 # ...and podcasts: subscriptions and episodes downloaded on the phone
                 # (changes.json "podcast_subscriptions", added_tracks of kind podcast).
-                "podcast_feeds": "1"}
+                "podcast_feeds": "1",
+                # ...and where you stopped (tracks' "position") and Podcast
+                # Settings ("podcast_settings"), with these as they are here.
+                "positions": "1",
+                # ...and playlist folders (playlist_folders, playlists.folder_id, and
+                # changes.json "folders" and a playlist's "folder").
+                "playlist_folders": "1"}
+        from luxtunes.core import podcasts
+        unplayed, played = podcasts.removal_days(conn)
+        info["podcast_remove_unplayed_days"] = str(unplayed) if unplayed else ""
+        info["podcast_remove_played_days"] = str(played) if played else ""
         if declined_name and declined_name != info["library_name"]:
             info["library_name_declined"] = declined_name
         out.executemany("INSERT INTO info VALUES (?, ?)", info.items())
@@ -893,13 +956,15 @@ def build_database(path: str, conn: sqlite3.Connection, placed: dict, covers: di
             rows.append((pid, path_on_phone, cover, *(track.get(c) for c in columns)))
         marks = ", ".join("?" for _ in range(3 + len(columns)))
         out.executemany(f"INSERT INTO tracks VALUES ({marks})", rows)
+        folder_of = _write_folders(out, conn)
         for position, entry in enumerate(playlists):
             blobs = conn.execute("SELECT smart_info, smart_criteria FROM playlists WHERE "
                                  "persistent_id = ? AND is_smart", (entry["persistent_id"],)
                                  ).fetchone() or (None, None)
-            out.execute("INSERT INTO playlists VALUES (?, ?, ?, ?, ?, ?, ?)",
+            out.execute("INSERT INTO playlists VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         (entry["persistent_id"], entry["name"], int(entry.get("is_smart") or 0),
-                         position, lists_files.get(entry["persistent_id"]), blobs[0], blobs[1]))
+                         position, lists_files.get(entry["persistent_id"]), blobs[0], blobs[1],
+                         folder_of.get(entry["persistent_id"])))
             ids = [t["persistent_id"] for t in library.load_tracks_by_ids(conn, entry["track_ids"])]
             out.executemany("INSERT INTO playlist_items VALUES (?, ?, ?)",
                             [(entry["persistent_id"], i, pid) for i, pid in enumerate(ids)
@@ -1006,6 +1071,8 @@ def _sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRe
     report.stats = stats.merge(conn, merged.tracks)
     log.info("from the phone: %d plays, %d skips, %d ratings added to the library",
              report.stats.plays, report.stats.skips, report.stats.ratings)
+    _apply_phone_positions(conn, merged)
+    _apply_phone_podcast_settings(conn, merged)
     _apply_phone_playlists(conn, root, merged, manifest, record, report, confirm_playlists)
     _empty_changes(root, merged)
 

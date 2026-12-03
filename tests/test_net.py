@@ -46,3 +46,28 @@ def test_approval():
     for no in (False, None, 1, "yes"):
         with pytest.raises(net.NotApproved, match="This needs your OK first"):
             net.require(no, "This")
+
+
+def test_certificates_are_always_checked(monkeypatch):
+    import ssl
+    import sys
+    import types
+    context = net.tls_context()
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    # On Windows: Windows' own check (truststore), or Python's if it is missing.
+    made = []
+    fake = types.ModuleType("truststore")
+    fake.SSLContext = lambda protocol: made.append(protocol) or context
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "truststore", fake)
+    assert net.tls_context() is context and made == [ssl.PROTOCOL_TLS_CLIENT]
+    monkeypatch.setitem(sys.modules, "truststore", None)          # not installed: Python's own
+    monkeypatch.setattr(ssl, "create_default_context", lambda: "python's own")
+    assert net.tls_context() == "python's own"
+
+
+def test_both_openers_use_that_check():
+    import urllib.request
+    for opener in (net._opener, net._podcast_opener):
+        handler = next(h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler))
+        assert handler._context is net._tls

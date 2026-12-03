@@ -19,7 +19,7 @@ from __future__ import annotations
 import copy
 from datetime import date, datetime, time as dtime
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,

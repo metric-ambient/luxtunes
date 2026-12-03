@@ -2,7 +2,8 @@
 
 In Album List view every run of songs from the same album gets one tall
 "Album by Artist" cell on the left (a QTableView *span*), showing the art,
-album name, artist and album rating. A line separates albums, and albums
+album name, artist, album rating, and how long the album is (and, for
+anything but music, how much space it takes). A line separates albums, and albums
 with only a few songs get a taller last row so the art always fits; that
 row's song is drawn at the top, as high as the others, and the room under it
 is left blank (TopStripDelegate, TrackTableView.paintEvent).
@@ -12,12 +13,13 @@ those extras on.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QPoint, QRect, QRectF, Qt
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QDrag, QFont, QPainter, QPainterPath, QPalette, QPen,
                            QPixmap)
 from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QTableView
 
 from luxtunes.core import albums
+from luxtunes.ui import formatting
 from luxtunes.ui.art_cache import ART_CACHE
 from luxtunes.ui.header_view import TrackHeaderView
 from luxtunes.ui.track_model import ALBUM_GROUP_COLUMN, TrackRole
@@ -78,6 +80,14 @@ class AlbumCellDelegate(QStyledItemDelegate):
         painter.drawText(QRect(text_x, rect.y() + PAD + 2 * line, width, line),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                          "★" * stars + "☆" * (5 - stars))
+        # The album's length under the stars (and its size under that, for
+        # podcasts, movies…).
+        totals = view.album_totals(index.row()) if hasattr(view, "album_totals") else []
+        for n, text in enumerate(totals):
+            painter.drawText(QRect(text_x, rect.y() + PAD + (3 + n) * line, width, line),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                             option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight,
+                                                           width))
         painter.restore()
 
 
@@ -146,7 +156,9 @@ class TopStripDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
         r = option.rect
-        opt.rect = QRect(r.x(), r.y(), r.width(), min(r.height(), ROW_HEIGHT))
+        view = self.parent()
+        normal = view.normal_row_height() if hasattr(view, "normal_row_height") else ROW_HEIGHT
+        opt.rect = QRect(r.x(), r.y(), r.width(), min(r.height(), normal))
         self.used = True
         self.inner.paint(painter, opt, index)
 
@@ -160,8 +172,11 @@ class TrackTableView(QTableView):
         self.setHorizontalHeader(TrackHeaderView(Qt.Orientation.Horizontal, self))
         self.album_mode = False
         self._group_starts: dict[int, int] = {}   # first row -> number of rows
+        self._group_totals: dict[int, list] = {}  # first row -> ["1 hr 12 min", size]
         self._tall_rows: list[int] = []
         self._tall_set: set[int] = set()
+        self._heights_moved = False          # tall rows were set: any row may be tall now
+        self._wanted: dict[int, int] = {}    # row -> height, for the taller rows
         self._painting = False
         self._top_strip = TopStripDelegate(self)
         self._album_delegate = AlbumCellDelegate(self)
@@ -169,6 +184,12 @@ class TrackTableView(QTableView):
         self.clicked.connect(self._on_clicked)
 
     def setModel(self, model):
+        # Before the list's order changes, the tall rows go back to the usual
+        # height. This is connected before Qt's own (in super().setModel), so it
+        # runs first: Qt notes each row's height then and moves it along with
+        # the row, and a tall height used to land on another song.
+        if model is not None:
+            model.layoutAboutToBeChanged.connect(self._flatten_tall_rows)
         super().setModel(model)
         # Rebuild the album cells whenever the list's contents or order change.
         model.modelReset.connect(self.refresh_album_layout)
@@ -177,6 +198,16 @@ class TrackTableView(QTableView):
     def set_album_mode(self, on: bool):
         self.album_mode = on
         self.refresh_album_layout()
+
+    def normal_row_height(self) -> int:
+        """A song's row height: ROW_HEIGHT, or more if Qt keeps rows taller
+        than that for the font in use (its smallest section size)."""
+        return max(ROW_HEIGHT, self.verticalHeader().minimumSectionSize())
+
+    def album_totals(self, row: int) -> list[str]:
+        """The length (and size) of the album whose block holds row, a line each."""
+        group = self.group_at(row)
+        return self._group_totals.get(group[0], []) if group else []
 
     def group_at(self, row: int) -> tuple[int, int] | None:
         """(first_row, count) of the album run containing `row`."""
@@ -187,29 +218,61 @@ class TrackTableView(QTableView):
 
     def refresh_album_layout(self, *args):
         self.clearSpans()
-        header = self.verticalHeader()
         rows = self.model().rowCount() if self.model() is not None else 0
-        for row in self._tall_rows:
-            if row < rows:
-                header.resizeSection(row, ROW_HEIGHT)
-        self._tall_rows = []
-        self._tall_set = set()
         self._group_starts = {}
-        if not self.album_mode or rows == 0:
-            self.viewport().update()
-            return
-        tracks = self.model().visible_tracks()
-        for start, count in albums.consecutive_groups(tracks):
-            self._group_starts[start] = count
-            if count > 1:
-                self.setSpan(start, ALBUM_GROUP_COLUMN, count, 1)
-            missing = ALBUM_BLOCK_HEIGHT - count * ROW_HEIGHT
-            if missing > 0:     # short album: make its last row taller so the art fits
-                last = start + count - 1
-                header.resizeSection(last, ROW_HEIGHT + missing)
-                self._tall_rows.append(last)
-        self._tall_set = set(self._tall_rows)
+        self._group_totals = {}
+        wanted: dict[int, int] = {}          # row -> its height, for the taller ones
+        normal = self.normal_row_height()
+        if self.album_mode and rows:
+            tracks = self.model().visible_tracks()
+            for start, count in albums.consecutive_groups(tracks):
+                self._group_starts[start] = count
+                self._group_totals[start] = formatting.album_totals(tracks[start:start + count])
+                if count > 1:
+                    self.setSpan(start, ALBUM_GROUP_COLUMN, count, 1)
+                missing = ALBUM_BLOCK_HEIGHT - count * normal
+                if missing > 0:     # short album: make its last row taller so the art fits
+                    wanted[start + count - 1] = normal + missing
+        self._set_row_heights(rows, wanted)
+        self._tall_rows = sorted(wanted)
+        self._tall_set = set(wanted)
+        self._wanted = wanted
         self.viewport().update()
+        if wanted or self._heights_moved:
+            # Once the change is fully done: Qt can put rows' old heights back
+            # after this (when the list is re-sorted), so look at them again.
+            QTimer.singleShot(0, self._recheck_heights)
+
+    def _flatten_tall_rows(self, *args):
+        header = self.verticalHeader()
+        count = self.model().rowCount() if self.model() is not None else 0
+        normal = self.normal_row_height()
+        for row in (range(count) if self._heights_moved else self._tall_rows):
+            if header.sectionSize(row) != normal:
+                header.resizeSection(row, normal)
+
+    def _recheck_heights(self):
+        rows = self.model().rowCount() if self.model() is not None else 0
+        wanted = {r: h for r, h in self._wanted.items() if r < rows}
+        if wanted or self._heights_moved:
+            self._heights_moved = True                # (look at every row)
+            self._set_row_heights(rows, wanted)
+
+    def _set_row_heights(self, rows: int, wanted: dict[int, int]):
+        """Every row the usual height, except those in `wanted`. Every row is
+        looked at: when the list is re-sorted, Qt moves each row's height along
+        with the row (it notes them before the change, so they can't be put
+        back first), so a tall height can turn up on any row (uneven rows in
+        every view, until this)."""
+        header = self.verticalHeader()
+        if not self._tall_rows and not wanted and not self._heights_moved:
+            return                           # (nothing tall before or now: nothing moved)
+        normal = self.normal_row_height()
+        for row in range(rows):
+            height = wanted.get(row, normal)
+            if header.sectionSize(row) != height:
+                header.resizeSection(row, height)
+        self._heights_moved = bool(wanted)
 
     def _on_clicked(self, index):
         # Clicking the album cell selects the whole album.
@@ -271,14 +334,15 @@ class TrackTableView(QTableView):
             # from the album's own cell on the left. Only once the song has
             # been drawn at the top (TopStripDelegate), never over it.
             if self._top_strip.used:
+                normal = self.normal_row_height()
                 base = self.palette().color(QPalette.ColorRole.Base)
                 width = self.viewport().width()
                 album_x = self.columnViewportPosition(ALBUM_GROUP_COLUMN)
                 album_w = 0 if self.isColumnHidden(ALBUM_GROUP_COLUMN) \
                     else self.columnWidth(ALBUM_GROUP_COLUMN)
                 for row in self._tall_rows:
-                    y = self.rowViewportPosition(row) + ROW_HEIGHT
-                    height = self.rowHeight(row) - ROW_HEIGHT
+                    y = self.rowViewportPosition(row) + normal
+                    height = self.rowHeight(row) - normal
                     if height <= 0 or y > self.viewport().height() or y + height < 0:
                         continue
                     if album_w:

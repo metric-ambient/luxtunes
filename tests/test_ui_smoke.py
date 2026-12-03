@@ -338,7 +338,7 @@ def test_about_and_icon(window):
 
 def test_ipod_device_page(window, tmp_path):
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QToolButton
 
     from luxtunes.core.ipod import device
     from test_ipod_core import make_ipod
@@ -352,27 +352,29 @@ def test_ipod_device_page(window, tmp_path):
     app.processEvents()
     page = window.device_page
     assert window.views.currentWidget() is page
-    # The little eject button at the right end of the iPod's row.
-    from PySide6.QtCore import QPoint
-    sidebar = window.sidebar
-    rect = sidebar.visualItemRect(sidebar.currentItem())
-    assert sidebar._eject_hit(QPoint(sidebar.viewport().width() - 5, rect.center().y())) == ipod.key
-    assert sidebar._eject_hit(QPoint(10, rect.center().y())) is None
-    # While it syncs, the button spins and clicking it doesn't eject.
-    ejected = []
-    sidebar.eject_requested.connect(ejected.append)
-    sidebar.set_syncing(ipod.key)
-    sidebar._spin()
-    window.grab()
-    from PySide6.QtCore import QPointF
-    from PySide6.QtGui import QMouseEvent
-    from PySide6.QtCore import QEvent
-    click = QPointF(sidebar.viewport().width() - 5, rect.center().y())
-    sidebar.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, click, click,
-                                        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
-                                        Qt.KeyboardModifier.NoModifier))
-    assert ejected == []
-    sidebar.set_syncing(None)
+    # Devices (top left) shows while something is plugged in, ticked while a
+    # device is on show; the header says Devices, with a button for each device,
+    # its own buttons, and ⋯ (Sync, Rename…, Eject).
+    assert not window.devices_button.isHidden() and window.devices_button.count == 1
+    assert window.devices_button.isChecked() and window.screen_title.text() == "Devices"
+    chips = window.device_chips.findChildren(QToolButton, "deviceChip")
+    assert [c.text() for c in chips] == [window._device_name(ipod)] and chips[0].isChecked()
+    assert page.actions.parent() is window.bar_actions and window.screen_more.isVisibleTo(window)
+    window._fill_screen_more_menu()
+    labels = [a.text() for a in window.screen_more_menu.actions()]
+    assert "Sync" in labels and "Rename…" in labels and "Eject" in labels
+    # While it syncs, its button says so.
+    window.sidebar.set_syncing(ipod.key)
+    window._refresh_device_chips()
+    app.processEvents()
+    chips = window.device_chips.findChildren(QToolButton, "deviceChip")
+    assert any("Syncing" in c.text() for c in chips)
+    window.sidebar.set_syncing(None)
+    # Back on Music, Devices opens on the device last shown.
+    window._pick_library_tab(("library", "music"))
+    window.devices_button.click()
+    app.processEvents()
+    assert window._current_source == ("device", ipod.key)
     for i in range(page.pages.count()):              # every tab paints
         page.tab_group.button(i).click()
         app.processEvents()
@@ -390,7 +392,7 @@ def test_ipod_device_page(window, tmp_path):
         page.playlist_list.item(0).setCheckState(Qt.CheckState.Checked)
     app.processEvents()
     assert page.dirty and not page.apply_button.isHidden()
-    assert page.actions.isVisible()                  # its buttons are in the media bar
+    assert page.actions.isVisible()                  # its buttons are in the header
     page.revert()
     assert not page.dirty and not page.sync_button.isHidden()
     window._on_device_renamed(ipod.key, "Alex's iPod")
@@ -403,19 +405,22 @@ def test_ipod_device_page(window, tmp_path):
 
 def test_sync_progress_in_the_display(window):
     lcd = window.lcd
-    lcd.show_track({"name": "Rovers", "artist": "The 1987", "total_time": 1000})
+    lcd.show_track({"name": "Rovers", "artist": "Example Band", "total_time": 1000})
+    assert lcd._pages.currentIndex() == lcd.IDLE                # the song is in the media bar
     lcd.start_task("sync", "Syncing “Test iPod”", "Preparing to sync…", "Stop syncing")
-    assert lcd.showing_task == "sync" and lcd.toggle_button.isVisibleTo(lcd)
+    assert lcd.showing_task == "sync" and lcd.stop_button.isVisibleTo(lcd)
+    assert not lcd.toggle_button.isVisibleTo(lcd)               # (one task: nothing to step to)
     lcd.update_count("sync", "Copying “Rovers”", 0, 3)
     lcd.show_track({"name": "Caramel", "total_time": 1000})     # a new song doesn't hide the sync
     assert lcd.showing_task == "sync"
-    lcd.toggle()
-    assert lcd.showing_task is None and lcd.title.text() == "Caramel"
-    lcd.toggle()
-    assert lcd.showing_task == "sync"
+    # A short message shows over it while it lasts, then the sync again.
+    lcd.show_message("“Test iPod” was plugged in.")
+    assert lcd._pages.currentIndex() == lcd.MESSAGE and not lcd.stop_button.isVisibleTo(lcd)
+    lcd.show_message("")
+    assert lcd._pages.currentIndex() == lcd.SYNC and lcd.showing_task == "sync"
     lcd.finish_task("sync", "iPod sync is complete.")
     lcd.end_task("sync")
-    assert lcd.showing_task is None and not lcd.toggle_button.isVisibleTo(lcd)
+    assert lcd.showing_task is None and lcd._pages.currentIndex() == lcd.IDLE
 
 
 def test_display_steps_through_a_sync_and_an_import(window):
@@ -423,14 +428,14 @@ def test_display_steps_through_a_sync_and_an_import(window):
     lcd.show_track({"name": "Rovers", "total_time": 1000})
     lcd.start_task("sync", "Syncing “Test iPod”", "Preparing to sync…", "Stop syncing")
     lcd.start_task("import", "Importing “The Quay”", "Starting…", "Stop importing")
-    assert lcd.showing_task == "import"
+    assert lcd.showing_task == "import" and lcd.toggle_button.isVisibleTo(lcd)
     lcd.update_count("sync", "Copying “Rovers”", 4, 10)      # kept up to date while hidden
     seen = []
-    for _ in range(6):
+    for _ in range(4):
         lcd.toggle()
         seen.append(lcd.showing_task)
-    assert seen == [None, "sync", "import", None, "sync", "import"]
-    lcd.toggle(); lcd.toggle()
+    assert seen == ["sync", "import", "sync", "import"]
+    lcd.toggle()
     assert lcd.showing_task == "sync" and lcd.sync_detail.text() == "Copying “Rovers” (5 of 10)"
     stopped = []
     lcd.stop_requested.connect(stopped.append)
@@ -439,7 +444,7 @@ def test_display_steps_through_a_sync_and_an_import(window):
     lcd.end_task("sync")                                      # the next one takes its place
     assert lcd.showing_task == "import" and lcd.sync_title.text() == "Importing “The Quay”"
     lcd.end_task("import")
-    assert lcd.showing_task is None and lcd.title.text() == "Rovers"
+    assert lcd.showing_task is None and lcd._pages.currentIndex() == lcd.IDLE
 
 
 def test_one_ipod_syncs_at_a_time(window, monkeypatch):
@@ -708,7 +713,8 @@ def test_network_preferences_and_podcasts_window(window, monkeypatch):
     assert not lyrics.isChecked()
     lyrics.setChecked(True)
     assert lyrics.isChecked()
-    assert not dialog.network_boxes["podcasts_startup"].isEnabled()   # needs "podcasts" first
+    assert "podcasts" not in dialog.network_boxes          # in Podcast Settings instead
+    assert "asks first" in dialog.podcast_network_note.text()
     dialog._save()
     assert network_prefs.allowed(conn, "lyrics") and not network_prefs.allowed(conn, "updates")
     asked.clear()
@@ -739,7 +745,7 @@ def test_network_preferences_and_podcasts_window(window, monkeypatch):
     app.processEvents()
     bar = window.podcast_bar
     assert bar.isVisibleTo(window) and bar.label.text() == "1 podcast subscription"
-    assert bar.parent() is window.bar_actions                  # in the media bar
+    assert bar.parent() is window.bar_actions                  # in the screen's header
     window.statusBar().clearMessage()                          # ("Connecting to…" above)
     assert window.summary_label.text().startswith("1 podcast subscription")
     assert bar.refresh.isEnabled() and bar.subscribe.isEnabled()
@@ -1144,6 +1150,35 @@ def test_get_track_info_online(window, monkeypatch):
     assert shown == [1]
     saved = library.load_track(window.conn, track["id"])
     assert saved["year"] == 2001 and saved["name"] == track["name"]    # only the ticked change
+
+
+def test_track_info_boxes_tick_a_change_for_every_song(window):
+    """Get Track Info Online: the Name box above the list ticks every song's
+    new name at once (and back); it shows a dash while only some are ticked."""
+    from PySide6.QtCore import Qt
+
+    from luxtunes.core import musicbrainz
+    from luxtunes.ui.track_info_dialog import TrackInfoDialog
+    songs = [{"id": 1, "name": "Paper Kite"}, {"id": 2, "name": "Glass Harbor"}]
+    album = musicbrainz.AlbumProposal("Example Band — Small Hours (2020)")
+    for song in songs:
+        album.songs.append(musicbrainz.SongProposal(song, [
+            musicbrainz.Change("name", song["name"], song["name"].upper()),   # unticked
+            musicbrainz.Change("genre", None, "Indie")]))                      # ticked
+    dialog = TrackInfoDialog(musicbrainz.LookupResult(albums=[album]), window)
+    names, genres = dialog.all_boxes["name"], dialog.all_boxes["genre"]
+    assert names.checkState() == Qt.CheckState.Unchecked
+    assert genres.checkState() == Qt.CheckState.Checked
+    names.click()                                       # every new name
+    assert dialog.chosen()[0] == {1: {"name": "PAPER KITE", "genre": "Indie"},
+                                  2: {"name": "GLASS HARBOR", "genre": "Indie"}}
+    genres.click()                                      # no genres
+    assert all("genre" not in fields for fields in dialog.chosen()[0].values())
+    dialog._by_kind["genre"][0].setCheckState(0, Qt.CheckState.Checked)
+    assert genres.checkState() == Qt.CheckState.PartiallyChecked    # some: a dash
+    genres.click()                                      # from a dash: all of them
+    assert genres.checkState() == Qt.CheckState.Checked
+    dialog.deleteLater()
 
 
 def test_import_settings_dialogs(window):
@@ -2784,6 +2819,189 @@ def test_go_to_artist_and_album(window):
     window.grab()
 
 
+def test_cancelling_podcasts(window, monkeypatch):
+    """Cancel stops a refresh: the episodes it found are not downloaded."""
+    class Stand_in:
+        stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+        def deleteLater(self):
+            pass
+    worker = Stand_in()
+    window._podcast_silent = True
+    window._podcast_report = {"new": 1, "added": 0, "problems": [], "subscribed": None}
+    window._podcast_downloads = [(1, "Example Show")]
+    window._podcast_worker = worker
+    window.podcast_bar.update_state(window.conn)
+    assert window.podcast_bar.refresh.text() == "Cancel"          # Refresh is Cancel now
+    window._update_file_menu()
+    assert window.refresh_podcasts_action.text() == "Cancel"
+    started = []
+    monkeypatch.setattr(window, "_download_podcast_episodes", lambda ids: started.append(ids))
+    window.cancel_podcasts()
+    assert worker.stopped
+    window._feeds_done()                                     # the refresh thread ends
+    assert not started and not window.podcasts_busy()
+    assert "cancelled" in window.statusBar().currentMessage()
+    assert window.podcast_bar.refresh.text() == "Refresh"
+
+
+def test_devices_hides_with_nothing_plugged_in(window):
+    """Devices goes with nothing plugged in, unless Wi-Fi sync is on: then it's
+    there with no number, and opens Network Device."""
+    from PySide6.QtWidgets import QApplication
+
+    from luxtunes.core import network_prefs
+    from luxtunes.ui.widgets import NETWORK_DEVICE
+    window.reload_library()
+    assert window.devices_button.isHidden()                  # (the test window has none)
+    network_prefs.set_allowed(window.conn, "wifi_sync", True)
+    window.reload_library()
+    assert not window.devices_button.isHidden() and window.devices_button.count == 0
+    window.devices_button.click()
+    QApplication.processEvents()
+    assert window._current_source == ("device", NETWORK_DEVICE)
+    assert window.views.currentWidget() is window.network_page
+    network_prefs.set_allowed(window.conn, "wifi_sync", False)
+
+
+def test_album_list_keeps_an_album_together_and_progress_shows(window):
+    """Album List sorted by a column (Release Date, say) keeps each album's
+    songs together; the Progress column says how far into an episode you are."""
+    from PySide6.QtCore import Qt
+
+    from luxtunes.ui.track_model import COLUMN_INDEX
+    tracks = [
+        {"id": 901, "name": "Show A 3", "album": "Show A", "artist": "A", "release_date": "2026-03-03",
+         "media_kind": "podcast", "bookmarkable": 1, "bookmark_time": 300, "total_time": 1000},
+        {"id": 902, "name": "Show B 2", "album": "Show B", "artist": "B", "release_date": "2026-03-02",
+         "media_kind": "podcast", "play_count": 1, "total_time": 1000},
+        {"id": 903, "name": "Show A 1", "album": "Show A", "artist": "A", "release_date": "2026-03-01",
+         "media_kind": "podcast", "total_time": 1000},
+    ]
+    model = window.model
+    model.set_tracks([dict(t) for t in tracks], COLUMN_INDEX["release_date"],
+                     Qt.SortOrder.DescendingOrder)
+    names = lambda: [model.track_at(i)["name"] for i in range(model.rowCount())]
+    assert names() == ["Show A 3", "Show B 2", "Show A 1"]          # List: by date only
+    model.set_group_albums(True)
+    assert names() == ["Show A 3", "Show A 1", "Show B 2"]          # Album List: A together
+    progress = COLUMN_INDEX["progress"]
+    assert model.data(model.index(0, progress)) == "30%"
+    assert model.data(model.index(2, progress)) == "Played"
+    # Short albums get a taller last row in Album List, so their art fits. When
+    # the list is sorted again, or goes back to List, every other row stays the
+    # usual height (they used to pick up the tall heights).
+    table = window.table
+    ROW_HEIGHT = table.normal_row_height()      # (Qt keeps rows at least as tall as the font needs)
+    header = table.verticalHeader()
+    table.set_album_mode(True)
+    assert any(header.sectionSize(r) > ROW_HEIGHT for r in range(model.rowCount()))
+    from PySide6.QtWidgets import QApplication
+    for column in ("name", "release_date", "artist"):
+        model.sort(COLUMN_INDEX[column], Qt.SortOrder.DescendingOrder)
+        QApplication.processEvents()                    # (the heights are looked at again)
+        tall = [r for r in range(model.rowCount()) if header.sectionSize(r) > ROW_HEIGHT]
+        assert sorted(tall) == sorted(table._tall_rows)
+    table.set_album_mode(False)
+    model.set_group_albums(False)
+    model.sort(COLUMN_INDEX["name"], Qt.SortOrder.AscendingOrder)
+    QApplication.processEvents()
+    assert all(header.sectionSize(r) == ROW_HEIGHT for r in range(model.rowCount()))
+
+
+def test_podcast_settings_and_download_all(window, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from luxtunes.core import podcasts
+    from luxtunes.ui.podcast_window import PodcastSettingsDialog
+    dialog = PodcastSettingsDialog(window.conn, window)
+    assert dialog.values() == (None, None)                       # off at first…
+    assert dialog.unplayed_days.value() == 30 and dialog.played_days.value() == 7
+    dialog.played_box.setChecked(True)                           # …with 30 and 7 offered
+    dialog.played_days.setValue(3)
+    dialog.accept()
+    assert podcasts.removal_days(window.conn) == (None, 3)
+    # Refreshing is here too: turning it on asks first (Cancel leaves it off).
+    from luxtunes.core import network_prefs
+    from PySide6.QtWidgets import QMessageBox
+    from luxtunes.ui.main_window import SOURCE_PODCASTS
+    replies = [QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: replies.pop(0))
+    dialog = PodcastSettingsDialog(window.conn, window)
+    assert not dialog.startup_box.isEnabled()                    # needs the first one
+    dialog.refresh_box.setChecked(True)
+    assert not dialog.refresh_box.isChecked()
+    dialog.refresh_box.setChecked(True)
+    assert dialog.refresh_box.isChecked() and dialog.startup_box.isEnabled()
+    dialog.accept()
+    assert network_prefs.allowed(window.conn, "podcasts")
+    assert not network_prefs.allowed(window.conn, "podcasts_startup")
+    network_prefs.set_allowed(window.conn, "podcasts", False)
+    # The Podcasts section's buttons: Subscribe…, Refresh, All Episodes…, Settings…
+    bar = window.podcast_bar
+    assert [b.text() for b in (bar.subscribe, bar.refresh, bar.episodes, bar.settings)] == \
+        ["Subscribe…", "Refresh", "All Episodes…", "Settings…"]
+    assert not window._has_more_menu(SOURCE_PODCASTS)
+    # Download All: every episode of the shown podcast not in the library yet.
+    feed = podcasts.Feed(url="https://example.org/feed.xml", title="Example Show")
+    feed.episodes = [podcasts.Episode(guid=f"g{i}", title=f"Episode {i}",
+                                      url=f"https://example.org/{i}.mp3", size=50_000_000,
+                                      published=f"2026-01-0{i}T00:00:00Z") for i in (1, 2, 3)]
+    podcasts.save_feed(window.conn, feed)
+    asked, told = [], []
+    monkeypatch.setattr(window, "download_episodes", asked.append)
+    from PySide6.QtWidgets import QMessageBox
+    answers = [QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes]
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *args, **kwargs: (told.append(args[2]), answers.pop(0))[1])
+    window._show_podcast_window()
+    QApplication.processEvents()
+    pods = window._podcast_window
+    assert pods.download_all_button.isEnabled()
+    pods.download_all_button.click()                    # it says how much room, first
+    assert "3 episodes" in told[0] and "150" in told[0] and asked == []
+    pods.download_all_button.click()
+    assert len(asked) == 1 and len(asked[0]) == 3
+    refreshed = []                                      # Refresh: only the podcast shown
+    monkeypatch.setattr(window, "refresh_podcasts", lambda **kw: refreshed.append(kw))
+    pods.refresh_button.click()
+    assert refreshed == [{"feed_ids": [pods._current_feed()]}]
+    pods.close()
+
+
+def test_a_phone_connecting_over_wifi_shows_its_page(window, tmp_path, monkeypatch):
+    """Connect Only or Sync Now on the phone: its page shows here at once."""
+    from PySide6.QtWidgets import QApplication
+
+    from luxtunes.core.android.device import Phone
+    from luxtunes.ui.widgets import SOURCE_MUSIC
+
+    (tmp_path / "p" / "Internal shared storage").mkdir(parents=True)
+    phone = Phone(str(tmp_path / "p"), "Example", "Phone", "SER9",
+                  {"Internal shared storage": str(tmp_path / "p" / "Internal shared storage")})
+    window._phones[phone.key] = phone
+    window.reload_library()
+    window._pick_library_tab(SOURCE_MUSIC)
+    QApplication.processEvents()
+    window._wifi_phone_connected(phone.key)                  # Connect Only
+    QApplication.processEvents()
+    assert window._current_source == ("device", phone.key)
+    assert window.views.currentWidget() is window.device_page and window.devices_button.isChecked()
+    window._pick_library_tab(SOURCE_MUSIC)
+    started = []
+    monkeypatch.setattr(window, "_sync_device", lambda ipod, request: started.append(ipod))
+
+    class Request:
+        device_key = phone.key
+    window._remote_sync(Request())                           # Sync Now
+    QApplication.processEvents()
+    assert window._current_source == ("device", phone.key) and started == [phone]
+    del window._phones[phone.key]
+
+
 def test_garbage_is_collected_on_the_window_thread():
     """Background threads mustn't run Python's collector (it can delete Qt objects
     from the wrong thread and crash): the window's thread does it on a timer."""
@@ -3010,12 +3228,14 @@ def test_every_style_stays_readable():
 
 
 def test_new_layout_tabs_media_bar_and_art_corner(window):
-    """Library tabs at the top left, the display exactly centered, the media
-    bar along the bottom (playback, position, sleep, volume, library stats)
-    and the album art that opens over the bottom-left corner."""
+    """The playlists button, library tabs and Devices at the top left, the
+    display exactly centered (with short messages), the media bar along the
+    bottom (the art and the playing song, playback, position, Up Next, Radio
+    Mix, sleep, equalizer, volume, stats), the screen's header, and the album
+    art that opens over the bottom-left corner."""
     from PySide6.QtWidgets import QApplication
 
-    from luxtunes.ui.widgets import SOURCE_MUSIC
+    from luxtunes.ui.widgets import SOURCE_MUSIC, SOURCE_RADIO, SOURCE_UP_NEXT
     app = QApplication.instance()
     window.resize(1280, 800)
     window.show()
@@ -3029,13 +3249,40 @@ def test_new_layout_tabs_media_bar_and_art_corner(window):
     assert window.media_bar.isVisible() and not window.statusBar().isVisible()
     assert window.summary_label.text()                              # the library stats
     window.statusBar().showMessage("Saved.", 1000)
-    assert window.summary_label.text() == "Saved."                  # messages show there
+    assert window.lcd.message_text == "Saved."                      # messages show at the top
+    assert window.summary_label.text() == window._summary_text      # …and the stats stay
     window.statusBar().clearMessage()
-    assert window.summary_label.text() == window._summary_text
+    assert window.lcd.message_text == ""
+    assert window.screen_title.text() == "Music" and window.screen_header.isVisible()
+    # The devices are in Devices, Up Next and Radio Mix are buttons: the
+    # sidebar shows only the playlists.
+    shown = [window.sidebar.topLevelItem(i).text(0) for i in range(window.sidebar.topLevelItemCount())
+             if not window.sidebar.topLevelItem(i).isHidden()]
+    assert shown == ["PLAYLISTS"]
+    window.up_next_button.click()
+    app.processEvents()
+    assert window._current_source == SOURCE_UP_NEXT and window.up_next_button.isChecked()
+    assert window.screen_title.text() == "Up Next" and window.screen_more.isVisibleTo(window)
+    window.radio_button.click()
+    app.processEvents()
+    assert window._current_source == SOURCE_RADIO and window.radio_button.isChecked()
+    assert not window.up_next_button.isChecked()
+    window._pick_library_tab(SOURCE_MUSIC)
+    app.processEvents()
+    # The playing song beside the art: its artist and album go to them.
+    track = window.model.track_at(0)
+    window._show_now_playing(track)
+    assert window.now_title.text() and window.now_artist.text() == (track.get("artist") or "")
+    # The icons beside the volume share its row: the stats can't move them.
+    y = window.volume.mapTo(window, window.volume.rect().center()).y()
+    for button in (window.up_next_button, window.radio_button, window.sleep_button,
+                   window.equalizer_button):
+        assert abs(button.mapTo(window, button.rect().center()).y() - y) <= 4
     window._toggle_artwork(False)
     app.processEvents()
     assert window.art_thumb.isVisible() and not window.art.isVisible()
-    window._toggle_artwork(True)
+    assert window.art_thumb.height() == window.media_bar.height()   # the bar's full height
+    window.art_thumb.resize_clicked.emit()                          # its corner arrow
     app.processEvents()
     assert window.art.isVisible() and not window.art_thumb.isVisible()
     art = window.art.geometry()
@@ -3043,23 +3290,42 @@ def test_new_layout_tabs_media_bar_and_art_corner(window):
     assert art.left() == 0 and art.bottom() == bar.bottom()          # over the bar's corner…
     assert art.top() < bar.top()                                    # …and up into the sidebar
     assert window.art_room.height() == art.height() - bar.height()
+    # The names start just right of the art, whichever size it is.
+    assert window.now_title.mapTo(window, window.now_title.rect().topLeft()).x() > art.right()
     window.grab()
+    window.art.shrink_clicked.emit()                                # the big art's arrow
+    app.processEvents()
+    assert window.art_thumb.isVisible() and not window.art.isVisible()
 
 
 def test_sidebar_arrow_hides_and_shows_the_sidebar(window):
+    """The playlists button (top left) folds the playlists away and back.
+    The big art needs them: folded, it's the thumbnail; back, it's big again
+    if it was; and opening it big brings them back."""
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance()
+    window.show()
+    window._toggle_artwork(True)
+    app.processEvents()
     assert not window.left_panel.isHidden() and "Hide" in window.sidebar_toggle.toolTip()
-    window.sidebar_toggle.click()                         # ◀: the sidebar goes
+    assert window.sidebar_toggle.isChecked() and window.art.isVisible()
+    window.sidebar_toggle.click()                         # the playlists go
     app.processEvents()
     assert window.left_panel.isHidden() and "Show" in window.sidebar_toggle.toolTip()
-    assert not window.show_sidebar_action.isChecked() and window.art_toggle.isHidden()
-    assert not window.art_thumb.isHidden()                # the art stays as the thumbnail
-    window.sidebar_toggle.click()                         # ▶: it comes back
+    assert not window.show_sidebar_action.isChecked() and not window.sidebar_toggle.isChecked()
+    assert not window.art_thumb.isHidden() and not window.art.isVisible()   # the art is small
+    window.sidebar_toggle.click()                         # they come back…
     app.processEvents()
     assert not window.left_panel.isHidden() and window.show_sidebar_action.isChecked()
+    assert window.art.isVisible()                         # …and so does the big art
     assert window.settings.value("sidebar_visible", type=bool)
+    window._toggle_artwork(False)
+    window.sidebar_toggle.click()
+    app.processEvents()
+    window.art_thumb.resize_clicked.emit()                # the big art brings them back
+    app.processEvents()
+    assert not window.left_panel.isHidden() and window.art.isVisible()
 
 
 def test_network_device(window, monkeypatch):
@@ -3124,3 +3390,47 @@ def test_network_device(window, monkeypatch):
     window._current_source = SOURCE_MUSIC
     window.show_source(SOURCE_MUSIC)
     assert window.views.currentWidget() is not page
+
+
+def test_playlist_folders_shortcuts_and_equalizer_button(window):
+    """Playlists dragged into folders; Ctrl+N opens the hidden playlists; Ctrl+P;
+    Large Artwork; the equalizer button lit while the equalizer is on."""
+    from PySide6.QtGui import QKeySequence
+
+    from luxtunes.core import library
+    from luxtunes.ui import theme
+    road = library.create_playlist(window.conn, "Road Trip")
+    folder = library.create_folder(window.conn)
+    window.reload_library()
+    window.sidebar.playlist_moved.emit(road, folder)          # (as a drop does)
+    assert window.sidebar.select_source(("playlist", road))
+    item = window.sidebar.currentItem()
+    assert item.parent().data(0, 256) == ("playlist", folder)  # inside the folder now
+    folder_item = item.parent()                               # its icon folds it shut
+    window.sidebar.toggle_folder(folder_item)
+    assert not folder_item.isExpanded() and folder in window.sidebar.collapsed_folders
+    import json
+    assert folder in json.loads(window.settings.value("folded_folders"))   # for next time
+    window.reload_library()                                   # and it stays shut
+    assert window.sidebar.select_source(("playlist", folder))
+    assert not window.sidebar.currentItem().isExpanded()
+    window.sidebar.toggle_folder(window.sidebar.currentItem())
+    from PySide6.QtWidgets import QMenu
+    menu = QMenu()                                            # right-clicking a folder
+    assert window._fill_source_menu(menu, ("playlist", folder))
+    assert [a.text() for a in menu.actions() if a.text()] == ["Rename…", "Delete"]
+    window._move_playlist(road, None)
+    assert window.sidebar.select_source(("playlist", road))
+    assert window.sidebar.currentItem().parent() is window.sidebar._playlists_section
+    assert window.show_sidebar_action.shortcut() == QKeySequence("Ctrl+P")
+    assert window.show_art_action.text() == "Large Artwork"
+    window._set_sidebar_visible(False)
+    window._new_playlist()
+    assert not window.left_panel.isHidden()                   # Ctrl+N brings them back
+    window.eq_settings.on = True
+    window._equalizer_changed()
+    assert window.equalizer_button.toolTip() == "Equalizer (on)"
+    window.eq_settings.on = False
+    window._equalizer_changed()
+    assert window.equalizer_button.toolTip() == "Equalizer"
+    assert theme.current["chip_checked"]

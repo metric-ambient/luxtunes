@@ -2,10 +2,16 @@
 
   LibraryTab   a library section's tab at the top left (Music, Movies…),
                which also takes songs dropped on it, as the sidebar's
-               Library entries did;
+               Library entries did (Up Next's button at the bottom right is
+               one too);
+  DevicesButton  Devices, beside the tabs (only while something is plugged
+               in): the Devices screen, with how many on it;
   ArtThumb     the playing (or selected) song's art, small, at the bottom
                left of the media bar; click for the Pop-Out Player,
-               right-click for full-size art;
+               right-click for full-size art, and the arrow that shows in its
+               corner while the pointer is over it opens the art larger;
+  ClickLabel   the playing song's artist and album beside the art: click to
+               go to them;
   ArtCorner    keeps the opened album art in the bottom-left corner: over
                the media bar's corner and up into the sidebar, as wide as
                the sidebar, with room kept under the sidebar's list for it;
@@ -22,8 +28,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
@@ -65,11 +71,66 @@ class LibraryTab(QToolButton):
             event.acceptProposedAction()
 
 
+class DevicesButton(QToolButton):
+    """Devices, at the right of the library tabs: a tab for the Devices
+    screen (each device plugged in is a button along its header). How many
+    there are shows on the icon: in the accent, or, while the tab is chosen
+    (and drawn in the accent), the other way round."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("libraryTab")            # looks like the tabs beside it
+        self.setText("Devices")
+        self.setToolTip("Devices: the iPods, phones and CDs plugged in")
+        self.setAccessibleName("Devices")
+        self.setCheckable(True)                     # (checked while a device is on show)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.setIconSize(QSize(20, 20))
+        self.setFixedSize(66, 50)
+        self.count = 0
+
+    def set_count(self, count: int):
+        if count != self.count:
+            self.count = count
+            self.setAccessibleName(f"Devices, {count} plugged in" if count else "Devices")
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count:
+            return
+        from luxtunes.ui import theme
+        colors = theme.current
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        text = str(self.count) if self.count < 10 else "9+"
+        font = QFont(self.font())
+        font.setPixelSize(9)
+        font.setBold(True)
+        painter.setFont(font)
+        width = max(14, painter.fontMetrics().horizontalAdvance(text) + 6)
+        # Just right of the icon's top (the icon is centered, 20 wide).
+        badge = QRectF(self.width() / 2 + 4, 3, width, 14)
+        fill = QColor(colors.get("highlight", "#0099CC"))
+        ink = QColor(colors.get("highlight_text", "#FFFFFF"))
+        if self.isChecked() and "background" in str(colors.get("tab_checked", "")) \
+                and "transparent" not in str(colors.get("tab_checked", "")):
+            fill, ink = ink, fill            # on the accent box: swapped, so it stands out
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(badge, 7, 7)
+        painter.setPen(ink)
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+        painter.end()
+
+
 class ArtThumb(QLabel):
     clicked = Signal()
     view_requested = Signal()
+    resize_clicked = Signal()      # the arrow in its corner: open the art larger
 
     SIZE = 76                    # the media bar's height: the art fills its corner
+    ARROW = 24
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -79,6 +140,26 @@ class ArtThumb(QLabel):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click to open the Pop-Out Player")
         self.setAccessibleName("Album art: open the Pop-Out Player")
+        # Shows in the top-right corner while the pointer is over the art.
+        self.resize_button = QToolButton(self)
+        self.resize_button.setObjectName("artCornerButton")
+        self.resize_button.setToolTip("Show the album art larger")
+        self.resize_button.setAccessibleName("Show the album art larger")
+        self.resize_button.setFixedSize(self.ARROW, self.ARROW)
+        self.resize_button.setIconSize(QSize(14, 14))
+        self.resize_button.setCursor(Qt.CursorShape.ArrowCursor)
+        self.resize_button.move(self.SIZE - self.ARROW - 3, 3)
+        self.resize_button.clicked.connect(self.resize_clicked)
+        self.resize_button.hide()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.resize_button.show()
+        self.resize_button.raise_()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.resize_button.hide()
 
     def set_picture(self, pixmap: QPixmap | None):
         if pixmap is None or pixmap.isNull():
@@ -102,6 +183,73 @@ class ArtThumb(QLabel):
         view = menu.addAction("View Full Size Album Art", self.view_requested.emit)
         view.setEnabled(self.pixmap() is not None and not self.pixmap().isNull())
         menu.exec(event.globalPos())
+
+
+class ClickLabel(QLabel):
+    """One line beside the art (the artist or the album): cut short with "…"
+    when there isn't room, and, while it can be clicked, a link that is
+    underlined under the pointer."""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self._link = False
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def setText(self, text: str):
+        self._full = text or ""
+        self.setToolTip(self._full if not self._link else self.toolTip())
+        self._fit()
+
+    def text(self) -> str:
+        return self._full
+
+    def set_link(self, tip: str | None):
+        """tip: what a click does ("Go To Artist"), or None for plain text."""
+        self._link = tip is not None
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self._link
+                       else Qt.CursorShape.ArrowCursor)
+        self.setToolTip(f"{tip}: {self._full}" if self._link else self._full)
+        self.setAccessibleName(f"{tip}: {self._full}" if self._link else self._full)
+        self._underline(False)
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 4,
+                     super().sizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight,
+                                                      max(0, self.width())))
+
+    def _underline(self, on: bool):
+        font = self.font()
+        if font.underline() != on:
+            font.setUnderline(on)
+            self.setFont(font)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._underline(self._link)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._underline(False)
+
+    def mouseReleaseEvent(self, event):
+        if self._link and event.button() == Qt.MouseButton.LeftButton \
+                and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class ArtCorner(QObject):
@@ -138,7 +286,7 @@ class ArtCorner(QObject):
             self._keep_room()
             return
         width = self.left_panel.width()
-        height = self.art.header.sizeHint().height() + min(width, self.art.max_side())
+        height = min(width, self.art.max_side())
         bar = self.media_bar.geometry()
         self.art.setGeometry(0, bar.bottom() + 1 - height, width, height)
         if self.art.isHidden():
@@ -186,17 +334,21 @@ class TopBarSizer(QObject):
     So every tab, view, and the search can still be reached in the narrowest
     window LuxTunes allows."""
 
-    TAB_FULL, TAB_LEAST, TAB_GAP, TAB_HEIGHT = 66, 38, 2, 50
+    TAB_FULL, TAB_LEAST, TAB_GAP, TAB_HEIGHT = 66, 38, 6, 50
     TAB_TEXT = 62                       # narrower than this: the icon only
     VIEW_FULL, VIEW_LEAST, VIEW_GAP, VIEW_HEIGHT = 54, 34, 2, 46
     VIEW_TEXT = 50
     SEARCH_MAX, SEARCH_MIN, SEARCH_BUTTON, GAP = 240, 130, 34, 10
 
     def __init__(self, bar, left, right, layout, tabs, views, search, search_button,
-                 display_min: int = 260):
+                 display_min: int = 260, left_extras=()):
+        """tabs: the library tabs and Devices (all sized alike); left_extras:
+        the other things on the left (the playlists button), whose room the
+        tabs leave free."""
         super().__init__(bar)
         self.bar, self.left, self.right, self.layout = bar, left, right, layout
         self.tabs, self.views = list(tabs), list(views)
+        self.left_extras = list(left_extras)
         self.search, self.search_button = search, search_button
         self.display_min = display_min
         self.compact_search = False
@@ -241,7 +393,9 @@ class TopBarSizer(QObject):
     def _fit_tabs(self, side: int):
         shown = [tab for tab in self.tabs if not tab.isHidden()] or self.tabs
         n = len(shown)
-        width = (side - self.TAB_GAP * (n - 1)) // max(n, 1)
+        room = side - sum(w.width() + self.TAB_GAP for w in self.left_extras
+                          if not w.isHidden())
+        width = (room - self.TAB_GAP * (n - 1)) // max(n, 1)
         width = max(self.TAB_LEAST, min(self.TAB_FULL, width))
         style = (Qt.ToolButtonStyle.ToolButtonTextUnderIcon if width >= self.TAB_TEXT
                  else Qt.ToolButtonStyle.ToolButtonIconOnly)

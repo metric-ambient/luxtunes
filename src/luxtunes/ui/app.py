@@ -88,10 +88,15 @@ def _log_to_file(db_path: str | None) -> None:
     logging.getLogger().addHandler(handler)
 
 
+FREEZE_SECONDS = 20       # the window not answering this long: where it's stuck goes in crash.log
+_crash_log = None
+
+
 def _record_crashes(db_path: str | None) -> None:
     """If LuxTunes crashes, or freezes and gets `kill -USR1 <its process id>`,
     write where each part of it was to crash.log beside the library, to help
-    find the cause."""
+    find the cause. (A freeze is also caught by itself: _watch_for_freezes.)"""
+    global _crash_log
     import faulthandler
     import signal
     if db_path == ":memory:":
@@ -106,6 +111,7 @@ def _record_crashes(db_path: str | None) -> None:
     except OSError:
         return
     make_private(path)
+    _crash_log = log
     faulthandler.enable(log, all_threads=True)
     if hasattr(faulthandler, "register") and hasattr(signal, "SIGUSR1"):
         faulthandler.register(signal.SIGUSR1, log, all_threads=True)
@@ -154,6 +160,27 @@ def _mouse_for_own_title_bar() -> None:
         os.environ["QT_XCB_NO_XI2"] = "1"
 
 
+def _watch_for_freezes(app) -> None:
+    """If the window's thread stops answering for FREEZE_SECONDS (a freeze:
+    "LuxTunes is not responding"), write where every part of LuxTunes is to
+    crash.log, by itself, so a freeze can be found without catching it in
+    the act. A timer on the window's thread keeps putting the moment off;
+    Python's own watchdog thread writes it if the timer stops coming."""
+    import faulthandler
+    if _crash_log is None or not hasattr(faulthandler, "dump_traceback_later"):
+        return
+    from PySide6.QtCore import QTimer
+
+    def still_here():
+        faulthandler.dump_traceback_later(FREEZE_SECONDS, repeat=False, file=_crash_log)
+    still_here()
+    timer = QTimer(app)
+    timer.setInterval(5000)
+    timer.timeout.connect(still_here)
+    timer.start()
+    app.aboutToQuit.connect(faulthandler.cancel_dump_traceback_later)
+
+
 def run(db_path: str | None = None) -> int:
     # Short status lines in the terminal (e.g. "repeat set to one"), handy for
     # reporting problems. Only a few events are logged, so it stays quiet.
@@ -170,6 +197,7 @@ def run(db_path: str | None = None) -> int:
     app.setOrganizationName("LuxTunes")
     app.setDesktopFileName("luxtunes")
     _collect_garbage_on_main_thread(app)
+    _watch_for_freezes(app)
     from luxtunes.ui.about import app_icon
     app.setWindowIcon(app_icon())           # the penguin, in the taskbar and title bar
     name = server_name(db_path)

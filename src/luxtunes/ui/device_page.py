@@ -3,7 +3,7 @@
   tabs      Summary · Music · Movies · TV Shows · Podcasts · Audiobooks · Photos · Games
   bottom    a capacity bar (Audio / Video / Photos / Other / Free, as it
             will be after syncing). Sync, or Revert + Apply after changes, are
-            in `actions`, which the window shows in its media bar.
+            in `actions`, which the window shows in the screen's header.
 
 The page only edits a copy of the iPod's settings; Apply saves them and asks
 the main window to sync (signal sync_requested).
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import copy
 import os
-from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -638,7 +637,7 @@ class DevicePage(QWidget):
             scroll.setWidget(content)
             self.pages.addWidget(scroll)
 
-        # The capacity bar along the bottom (its buttons are in the media bar).
+        # The capacity bar along the bottom (its buttons are in the screen's header).
         bottom = QWidget()
         bottom.setObjectName("capacityPanel")
         bottom_row = QHBoxLayout(bottom)
@@ -651,8 +650,8 @@ class DevicePage(QWidget):
         bar_column.addWidget(self.capacity_bar)
         bar_column.addWidget(self.warning)
         bottom_row.addLayout(bar_column, 1)
-        # Revert / Apply / Sync / Eject live in the window's media bar, beside the
-        # playback buttons, while this page is shown (main_window puts them there).
+        # Revert / Apply / Sync / Eject live at the right of the window's header
+        # for the screen while this page is shown (main_window puts them there).
         self.actions = QWidget()
         self.actions.setObjectName("barGroup")
         buttons = QHBoxLayout(self.actions)

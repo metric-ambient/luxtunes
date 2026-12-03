@@ -1,23 +1,20 @@
 """The LuxTunes main window:
 
-    +--------------------------------------------------------------------+
-    | |<<  >  >>|  volume  |      [ LCD display ]      | views | search  |
-    +--------------+-----------------------------------------------------+
-    | LIBRARY      |  ✓ Name   Time  Artist  Album  Genre  Rating ...    |
-    |   Music      |                                                     |
-    | PLAYLISTS    |                song list                            |
-    |   ...        |                                                     |
-    |--------------|                                                     |
-    | Selected Item|                                                     |
-    | [album art]  |                                                     |
-    | + ⇄ ↻    ▾   |                                                     |
-    +--------------+-----------------------------------------------------+
-    |               5,000 songs, 14.2 days, 35.00 GB                     |
-    +--------------------------------------------------------------------+
+    +----------------------------------------------------------------------+
+    | [▯] Music Movies … Devices |  [ activity display ]  | views  search   |
+    +------------+---------------------------------------------------------+
+    | PLAYLISTS  |  Screen title                 [its buttons]  ⋯          |
+    |   ...      |  ✓ Name   Time  Artist  Album  Genre  Rating ...        |
+    |            |                song list                                |
+    +------+-----+---------------------------------------------------------+
+    | art  | Song      ⇄  |◀  ▶  ▶|  ↻     Up Next Radio Sleep EQ  volume   |
+    |      | Artist       ----- seek bar -----     5,000 songs, 14.2 days  |
+    +------+---------------------------------------------------------------+
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import random
@@ -90,6 +87,8 @@ from luxtunes.ui import line_icons
 from luxtunes.ui.media_bar import (
     ArtCorner,
     ArtThumb,
+    ClickLabel,
+    DevicesButton,
     ElidedLabel,
     Follow,
     LibraryTab,
@@ -127,6 +126,9 @@ from luxtunes.ui.widgets import (
     SOURCE_UP_NEXT,
     NETWORK_DEVICE,
     NETWORK_PREFIX,
+    cd_icon,
+    device_icon,
+    phone_icon,
     playlist_icon,
     ArtworkPane,
     JumpSlider,
@@ -142,7 +144,8 @@ log = logging.getLogger(__name__)
 HEADER_LAYOUT_VERSION = 3  # 2: all columns added; 3: Album List columns
 # Columns added since layout version 3. They go at the end of COLUMNS (so a
 # layout saved before still lines up) and start hidden in such a layout.
-NEW_COLUMNS = ("featured_artist", "radio_opinion", "radio_from", "artists")
+NEW_COLUMNS = ("featured_artist", "radio_opinion", "radio_from", "artists", "progress")
+PROGRESS_GROUPS = ("podcast", "audiobook")          # where Progress shows unless hidden
 
 VIEW_MODES = ("list", "album", "grid", "coverflow")
 VIEW_TIPS = ("List", "Album", "Grid", "Carousel")
@@ -237,6 +240,7 @@ class MainWindow(QMainWindow):
         self._quiet_tag_ids: set[int] = set()    # retried at startup: problems in the status bar
         self._tag_worker = None
         self._loudness_worker = None             # Sound Check measuring songs
+        self._comments_worker = None             # reading old ID3v1 comments, once
         # Edit → Cut / Copy / Paste: the songs on LuxTunes' own clipboard.
         self._song_clipboard: dict | None = None
         # Edit → Undo / Redo: (label, undo, redo), most recent last.
@@ -312,7 +316,7 @@ class MainWindow(QMainWindow):
         self._update_worker = None              # Help → Check for Updates… in the background
         self._update_silent = False             # …started by itself at startup (Preferences → Network)
         self._podcast_worker = None             # reading podcast feeds or downloading episodes
-        self._podcast_window = None             # File → Podcasts…
+        self._podcast_window = None             # All Episodes…
         self._podcast_downloads: list = []      # (episode id, title) waiting after the feeds are read
         self._podcast_report = {"new": 0, "added": 0, "problems": []}
         self._podcast_silent = False
@@ -350,6 +354,14 @@ class MainWindow(QMainWindow):
         net.listeners.append(self._net_listener)
         # What Preferences → Network allows at startup (all off unless you turned it on).
         QTimer.singleShot(4000, self._startup_online)
+        # Old podcast episodes go on their own (Podcast Settings): soon after
+        # starting, then every hour.
+        self._episode_timer = QTimer(self)
+        self._episode_timer.setInterval(60 * 60 * 1000)
+        self._episode_timer.timeout.connect(self._remove_old_episodes)
+        self._episode_timer.start()
+        QTimer.singleShot(20_000, self._remove_old_episodes)
+        QTimer.singleShot(5000, self._read_old_comments)
         # A library brought from another computer: where its music is now.
         QTimer.singleShot(1500, self._offer_move_library)
 
@@ -358,13 +370,17 @@ class MainWindow(QMainWindow):
     # ======================================================================
 
     def _build_ui(self):
-        # ---- Top bar: library tabs · the display (exactly centered) · views, search --
+        # ---- Top bar: playlists button, library tabs, Devices · the display
+        # (exactly centered, what LuxTunes is doing) · views, search -------------
         # The two sides always share the room equally, so the display stays in
         # the middle of the window whatever is on either side.
         toolbar = QWidget()
         toolbar.setObjectName("toolbar")
         bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(12, 5, 12, 5)
+        # The window's edge, the playlists button and each tab are the same
+        # distance apart (TopBarSizer.TAB_GAP); the right side matches, so the
+        # display stays in the middle.
+        bar.setContentsMargins(TopBarSizer.TAB_GAP, 5, TopBarSizer.TAB_GAP, 5)
         bar.setSpacing(16)
         top_left, top_right = QWidget(), QWidget()
         for side in (top_left, top_right):
@@ -373,7 +389,13 @@ class MainWindow(QMainWindow):
             side.setSizePolicy(policy)
         tabs = QHBoxLayout(top_left)
         tabs.setContentsMargins(0, 0, 0, 0)
-        tabs.setSpacing(2)
+        tabs.setSpacing(TopBarSizer.TAB_GAP)
+        # Show or hide the playlists column (View → Show Playlists).
+        self.sidebar_toggle = self._tool_button("sidebarToggle", None, "Hide the playlists")
+        self.sidebar_toggle.setCheckable(True)
+        self.sidebar_toggle.setChecked(True)
+        self.sidebar_toggle.setFixedSize(30, TopBarSizer.TAB_HEIGHT)   # as tall as the tabs
+        tabs.addWidget(self.sidebar_toggle)
         self.library_tabs = {}
         for source, label, shape in LIBRARY_TABS:
             tab = LibraryTab(source, label)
@@ -382,6 +404,13 @@ class MainWindow(QMainWindow):
             tabs.addWidget(tab)
             self.library_tabs[source] = tab
         tabs.addStretch(1)
+        # Devices: the Devices screen (shown only while something is plugged in).
+        self.devices_button = DevicesButton()
+        self.devices_button.clicked.connect(self._open_devices)
+        self.devices_button.hide()
+        tabs.addWidget(self.devices_button)
+        self._last_device: str | None = None      # the device Devices opens on
+        self._device_list: list[tuple[str, str]] = []
         bar.addWidget(top_left, 1)
 
         self.lcd = NowPlayingDisplay()
@@ -458,11 +487,13 @@ class MainWindow(QMainWindow):
         # search shrinks first, then becomes a button, and the tabs and views get
         # narrower (icons only), so all of them stay in the window.
         self.top_sizer = TopBarSizer(toolbar, top_left, top_right, bar,
-                                     self.library_tabs.values(), self.view_buttons,
-                                     self.search, self.search_button)
+                                     [*self.library_tabs.values(), self.devices_button],
+                                     self.view_buttons, self.search, self.search_button,
+                                     left_extras=[self.sidebar_toggle])
 
-        # ---- Media bar along the bottom: art, sleep · playback and position · the
-        # screen's buttons (Sync, Display All…), volume and stats ---------------
+        # ---- Media bar along the bottom: the art and the playing song's name,
+        # artist and album · playback and position · Up Next, Radio Mix, sleep,
+        # equalizer and volume in one row, with the stats under them ------------
         self.media_bar = QWidget()
         self.media_bar.setObjectName("mediaBar")
         self.media_bar.setFixedHeight(76)
@@ -476,46 +507,36 @@ class MainWindow(QMainWindow):
             side.setSizePolicy(policy)
         corner_row = QHBoxLayout(corner)
         corner_row.setContentsMargins(0, 0, 0, 0)
-        corner_row.setSpacing(8)
+        corner_row.setSpacing(12)
+        # The art fills the bar's corner (click: the Pop-Out Player; the arrow
+        # in its corner, under the pointer: larger, up into the playlists column).
         self.art_thumb = ArtThumb()
         self.art_corner_spacer = QWidget()
         self.art_corner_spacer.setFixedWidth(0)
-        self.art_toggle = self._tool_button("barToggle", None, "Show the album art in the sidebar")
-        self.art_toggle.setFixedSize(28, 28)
-        # Above it: hide or show the whole sidebar (Playing, Devices, Playlists).
-        self.sidebar_toggle = self._tool_button("barToggle", None, "Hide the sidebar")
-        self.sidebar_toggle.setFixedSize(28, 28)
-        policy = self.art_toggle.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)     # hidden with the sidebar: the ◀ stays put
-        self.art_toggle.setSizePolicy(policy)
-        # The sleep timer, always here, just right of the art's arrow (so it
-        # never moves about): click to set it, or (while it runs) to turn it off.
-        self.sleep_button = self._tool_button("sleepToggle", None, "Sleep Timer…")
-        self.sleep_button.setCheckable(True)
-        # As on the phone: a solid moon, and the time left under it while it runs.
-        self.sleep_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        self.sleep_button.setIconSize(QSize(24, 24))
-        self.sleep_button.setFixedSize(56, 52)
-        self.sleep_button.setAccessibleName("Sleep Timer")
-        self.sleep_button.clicked.connect(self._sleep_button_clicked)
         corner_row.addWidget(self.art_thumb)
         corner_row.addWidget(self.art_corner_spacer)
-        arrows = QVBoxLayout()
-        arrows.setContentsMargins(0, 0, 0, 0)
-        arrows.setSpacing(2)
-        arrows.addStretch(1)
-        arrows.addWidget(self.sidebar_toggle)
-        arrows.addWidget(self.art_toggle)
-        arrows.addStretch(1)
-        corner_row.addLayout(arrows)
-        corner_row.addWidget(self.sleep_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        corner_row.addStretch(1)
+        # The playing song, left-aligned to the art: its name, then its artist
+        # and album (click them to go to that artist or album).
+        playing = QVBoxLayout()
+        playing.setContentsMargins(0, 0, 0, 0)
+        playing.setSpacing(0)
+        playing.addStretch(1)
+        self.now_title = ClickLabel()
+        self.now_title.setObjectName("nowTitle")
+        self.now_artist = ClickLabel()
+        self.now_artist.setObjectName("nowArtist")
+        self.now_album = ClickLabel()
+        self.now_album.setObjectName("nowAlbum")
+        for label in (self.now_title, self.now_artist, self.now_album):
+            playing.addWidget(label)
+        playing.addStretch(1)
+        corner_row.addLayout(playing, 1)
         media.addWidget(corner, 1)
 
         center = QWidget()
         center.setFixedWidth(520)                # (narrower in a narrow window: MediaBarSizer)
         center_column = QVBoxLayout(center)
-        center_column.setContentsMargins(0, 4, 0, 6)
+        center_column.setContentsMargins(0, 10, 0, 4)     # room above the buttons
         center_column.setSpacing(0)
         controls = QHBoxLayout()
         controls.setSpacing(18)
@@ -529,8 +550,8 @@ class MainWindow(QMainWindow):
         self._play_icon = self._pause_icon = self._stop_icon = QIcon()   # drawn with the theme
         for button, size in ((self.prev_button, QSize(28, 28)), (self.next_button, QSize(28, 28)),
                              (self.play_button, QSize(24, 24)),
-                             (self.shuffle_button, QSize(24, 24 + line_icons.DOT_ROOM)),
-                             (self.repeat_button, QSize(24, 24 + line_icons.DOT_ROOM))):
+                             (self.shuffle_button, QSize(24, 24 + 2 * line_icons.DOT_ROOM)),
+                             (self.repeat_button, QSize(24, 24 + 2 * line_icons.DOT_ROOM))):
             button.setIconSize(size)
         for button in (self.shuffle_button, self.repeat_button):
             button.setFixedSize(40, 40)
@@ -558,21 +579,44 @@ class MainWindow(QMainWindow):
         sound_row = QHBoxLayout(sound)
         sound_row.setContentsMargins(0, 0, 0, 0)
         sound_row.setSpacing(18)
-        # The shown screen's own buttons, just right of the playback buttons:
-        # Display All, Radio's and Podcasts' buttons, an iPod's Sync, a CD's
-        # Import CD (each group is put in below, once it's made).
-        self.bar_actions = QWidget()
-        self.bar_actions.setObjectName("barActions")
-        self.bar_actions_row = QHBoxLayout(self.bar_actions)
-        self.bar_actions_row.setContentsMargins(0, 0, 0, 0)
-        self.bar_actions_row.setSpacing(12)
-        sound_row.addWidget(self.bar_actions, 0, Qt.AlignmentFlag.AlignVCenter)
         sound_row.addStretch(1)
         volume_column = QVBoxLayout()
-        volume_column.setSpacing(6)
+        volume_column.setSpacing(2)
         volume_column.addStretch(1)
         volume_row = QHBoxLayout()
-        volume_row.setSpacing(8)
+        volume_row.setSpacing(2)
+        # Up Next (songs can be dropped on it), Radio Mix, the sleep timer and
+        # the equalizer, in one row with the volume: the stats line under them
+        # can never move them.
+        self.up_next_button = LibraryTab(SOURCE_UP_NEXT, "Up Next")
+        self.radio_button = self._tool_button("barToggle", None, "Radio Mix")
+        self.radio_button.setCheckable(True)
+        self.radio_button.clicked.connect(lambda: self._pick_library_tab(SOURCE_RADIO))
+        self.up_next_button.clicked.connect(lambda: self._pick_library_tab(SOURCE_UP_NEXT))
+        # The sleep timer: click to set it, or (while it runs) to turn it off;
+        # as on the phone, a solid moon, and the time left under it while it runs.
+        self.sleep_button = self._tool_button("sleepToggle", None, "Sleep Timer…")
+        self.sleep_button.setCheckable(True)
+        # The time left is drawn in the icon, under the moon, so the moon stays
+        # in line with the icons beside it.
+        self.sleep_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.sleep_button.setIconSize(self.SLEEP_ICON)
+        self.sleep_button.setFixedSize(self.SLEEP_ICON.width(), 42)
+        self.sleep_button.setAccessibleName("Sleep Timer")
+        self.sleep_button.clicked.connect(self._sleep_button_clicked)
+        self.equalizer_button = self._tool_button("barToggle", None, "Equalizer")
+        self.equalizer_button.clicked.connect(self._toggle_equalizer)
+        for button in (self.up_next_button, self.radio_button, self.equalizer_button):
+            button.setObjectName("barToggle")
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setIconSize(QSize(20, 20))
+            button.setFixedSize(38, 38)
+            button.setAccessibleName(button.toolTip())
+        self.up_next_button.setCheckable(True)
+        for button in (self.up_next_button, self.radio_button, self.sleep_button,
+                       self.equalizer_button):
+            volume_row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        volume_row.addSpacing(10)
         self.volume_icon = QLabel()
         self.volume_icon.setObjectName("volumeIcon")
         self.volume = JumpSlider(Qt.Orientation.Horizontal)
@@ -580,8 +624,9 @@ class MainWindow(QMainWindow):
         self.volume.setAccessibleName("Volume")
         self.volume.setRange(0, 100)
         self.volume.setFixedWidth(120)
-        volume_row.addStretch(1)
+        volume_row.insertStretch(0, 1)
         volume_row.addWidget(self.volume_icon)
+        volume_row.addSpacing(6)
         volume_row.addWidget(self.volume)
         volume_column.addLayout(volume_row)
         self.summary_label = ElidedLabel()           # the library stats
@@ -602,6 +647,12 @@ class MainWindow(QMainWindow):
         left_layout.setSpacing(0)
 
         self.sidebar = Sidebar()
+        # Folders you folded shut stay shut the next time LuxTunes opens.
+        try:
+            folded = json.loads(self.settings.value("folded_folders", "[]") or "[]")
+            self.sidebar.collapsed_folders = {int(i) for i in folded}
+        except (TypeError, ValueError):
+            pass
         left_layout.addWidget(self.sidebar, 1)
         self.art = ArtworkPane()                 # placed over the bottom-left corner (ArtCorner)
         self.art_room = QWidget()                # keeps the list clear of the opened art
@@ -708,7 +759,7 @@ class MainWindow(QMainWindow):
         self.network_page.sync_requested.connect(self._remote_sync)
         self._select_when_seen: str | None = None     # a phone that just connected over Wi-Fi
 
-        # File → Display Duplicates / Missing: [Display All] in the media bar, and
+        # File → Display Duplicates / Missing: [Display All] in the header, and
         # "Displaying Duplicates" under the volume.
         self.dup_bar = QWidget()
         self.dup_bar.setObjectName("barGroup")
@@ -725,12 +776,51 @@ class MainWindow(QMainWindow):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
+        # The screen's header: its name, and its own buttons at the right
+        # (Display All, Radio Mix's and Podcasts' buttons, an iPod's Sync, a
+        # CD's Import CD; each group is put in below, once it's made), and ⋯
+        # for the rest (what right-clicking it in the sidebar used to offer).
+        self.screen_header = QWidget()
+        self.screen_header.setObjectName("screenHeader")
+        header_row = QHBoxLayout(self.screen_header)
+        header_row.setContentsMargins(16, 8, 12, 8)
+        header_row.setSpacing(12)
+        self.screen_title = QLabel()
+        self.screen_title.setObjectName("screenTitle")
+        self.screen_title.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        header_row.addWidget(self.screen_title)
+        # On the Devices screen: a button for each device plugged in.
+        self.device_chips = QWidget()
+        self.device_chips_row = QHBoxLayout(self.device_chips)
+        self.device_chips_row.setContentsMargins(8, 0, 0, 0)
+        self.device_chips_row.setSpacing(4)
+        self.device_chips.hide()
+        header_row.addWidget(self.device_chips)
+        header_row.addStretch(1)
+        self.bar_actions = QWidget()
+        self.bar_actions.setObjectName("barActions")
+        self.bar_actions_row = QHBoxLayout(self.bar_actions)
+        self.bar_actions_row.setContentsMargins(0, 0, 0, 0)
+        self.bar_actions_row.setSpacing(12)
+        header_row.addWidget(self.bar_actions, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.screen_more = QToolButton()
+        self.screen_more.setObjectName("screenMore")
+        self.screen_more.setText("⋯")
+        self.screen_more.setToolTip("More")
+        self.screen_more.setAccessibleName("More")
+        self.screen_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.screen_more_menu = QMenu(self.screen_more)
+        self.screen_more_menu.aboutToShow.connect(self._fill_screen_more_menu)
+        self.screen_more.setMenu(self.screen_more_menu)
+        self.screen_more.hide()
+        header_row.addWidget(self.screen_more, 0, Qt.AlignmentFlag.AlignVCenter)
+        right_layout.addWidget(self.screen_header)
         right_layout.addWidget(self.views, 1)
-        self.radio_bar = RadioBar()              # PLAYING → Radio: Save as Playlist, Refresh...
+        self.radio_bar = RadioBar()              # Radio Mix: Save as Playlist, Refresh...
         from luxtunes.ui.podcast_window import PodcastBar
-        self.podcast_bar = PodcastBar(self)      # Podcasts: Subscribe…, Refresh, Podcasts…
-        # All of their buttons sit in the media bar; the stats line under the
-        # volume says what's shown ("Displaying Duplicates", the radio's name…).
+        self.podcast_bar = PodcastBar(self)      # Podcasts: Subscribe…, Refresh, All Episodes…, Settings…
+        # All of their buttons sit in the screen's header; the stats line under
+        # the volume says what's shown ("Displaying Duplicates", the radio's name…).
         self._bar_watch = Follow(self, self._refresh_stats)
         for group in (self.dup_bar, self.radio_bar, self.podcast_bar,
                       self.device_page.actions, self.cd_page.actions):
@@ -775,7 +865,7 @@ class MainWindow(QMainWindow):
         self.splitter.splitterMoved.connect(lambda *_: self.art_corner.place())
         self.art_corner.after_place = self.media_sizer.fit
 
-        # No status bar: its short messages show for a moment where the library stats are.
+        # No status bar: its short messages show for a moment in the display at the top.
         self.statusBar().hide()
         self._summary_text = ""
         self.statusBar().messageChanged.connect(self._show_status_message)
@@ -806,10 +896,14 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         self._action(file_menu, "Add File to Library…", self._add_file, "Ctrl+O")
         self._action(file_menu, "Add Folder to Library…", self._add_folder)
-        self._action(file_menu, "Subscribe to Podcast…", self.subscribe_to_podcast)
-        self.refresh_podcasts_action = self._action(file_menu, "Refresh Podcasts",
-                                                    lambda: self.refresh_podcasts())
-        self._action(file_menu, "Podcasts…", self._show_podcast_window)
+        # Podcasts ▸ the same four as the Podcasts section's buttons.
+        podcasts_menu = file_menu.addMenu("Podcasts")
+        self._action(podcasts_menu, "Subscribe…", self.subscribe_to_podcast)
+        self.refresh_podcasts_action = self._action(podcasts_menu, "Refresh",
+                                                    self.refresh_or_cancel_podcasts)
+        podcasts_menu.addSeparator()
+        self._action(podcasts_menu, "All Episodes…", self._show_podcast_window)
+        self._action(podcasts_menu, "Podcast Settings…", self.show_podcast_settings)
         library_menu = file_menu.addMenu("Library")
         self.organize_action = self._action(library_menu, "Organize Library…", self._organize_library)
         self.organize_action.setEnabled(organize.is_enabled(self.conn))   # never rearranges a folder you keep as it is
@@ -860,10 +954,10 @@ class MainWindow(QMainWindow):
             self.view_actions[mode] = action
         self._action(view_menu, "View Options…", self._show_view_options, "Ctrl+J")
         view_menu.addSeparator()
-        self.show_art_action = self._action(view_menu, "Show Artwork", self._toggle_artwork, "Ctrl+G")
+        self.show_art_action = self._action(view_menu, "Large Artwork", self._toggle_artwork, "Ctrl+G")
         self.show_art_action.setCheckable(True)
-        self.show_sidebar_action = self._action(view_menu, "Show Sidebar",
-                                                self._set_sidebar_visible)
+        self.show_sidebar_action = self._action(view_menu, "Show Playlists",
+                                                self._set_sidebar_visible, "Ctrl+P")
         self.show_sidebar_action.setCheckable(True)
         self.show_sidebar_action.setChecked(True)
         self.equalizer_action = self._action(view_menu, "Show Equalizer", self._toggle_equalizer,
@@ -959,16 +1053,23 @@ class MainWindow(QMainWindow):
         self.shuffle_button.toggled.connect(self._set_shuffle)
         self.shuffle_action.toggled.connect(self._set_shuffle)
         self.repeat_button.clicked.connect(self._cycle_repeat)
-        self.art_toggle.clicked.connect(lambda: self._toggle_artwork(not self.art_corner.open))
         self.sidebar_toggle.clicked.connect(
             lambda: self._set_sidebar_visible(self.left_panel.isHidden()))
         self.art_thumb.clicked.connect(self._open_art_window)
         self.art_thumb.view_requested.connect(self._view_full_size_art)
-        self.art.header_clicked.connect(self._flip_art_mode)
+        self.art_thumb.resize_clicked.connect(lambda: self._toggle_artwork(True))
+        self.art.shrink_clicked.connect(lambda: self._toggle_artwork(False))
+        self.now_artist.clicked.connect(lambda: self._go_to_playing("artists"))
+        self.now_album.clicked.connect(lambda: self._go_to_playing("albums"))
+        self.up_next_button.tracks_dropped.connect(self.sidebar.tracks_dropped)
         self.art.image_clicked.connect(self._open_art_window)
         self.art.view_requested.connect(self._view_full_size_art)
         self.sidebar.new_playlist_requested.connect(self._new_playlist)
         self.sidebar.new_smart_playlist_requested.connect(self._new_smart_playlist)
+        self.sidebar.new_folder_requested.connect(self._new_folder)
+        self.sidebar.folders_folded.connect(lambda: self.settings.setValue(
+            "folded_folders", json.dumps(sorted(self.sidebar.collapsed_folders))))
+        self.sidebar.playlist_moved.connect(self._move_playlist)
         for tab in self.library_tabs.values():
             tab.tracks_dropped.connect(self.sidebar.tracks_dropped)
         self.sidebar.playlist_renamed.connect(self._on_playlist_renamed)
@@ -1053,6 +1154,14 @@ class MainWindow(QMainWindow):
         if network_prefs.allowed(self.conn, "wifi_sync") and \
                 not any(wifi.is_wifi(p) for p in self._phones.values()):
             devices.append((NETWORK_DEVICE, "Network Device"))
+        self._device_list = list(devices)           # the Devices screen's buttons
+        plugged_in = sum(1 for key, _ in devices if key != NETWORK_DEVICE)
+        self.devices_button.set_count(plugged_in)
+        # Devices is there while something is plugged in, and while Wi-Fi sync is
+        # on (with no number: it opens Network Device, which a phone connecting
+        # over Wi-Fi takes the place of).
+        self.devices_button.setVisible(bool(devices) or (
+            bool(self._current_source) and self._current_source[0] == "device"))
         for source, shown in ((SOURCE_MOVIES, has_movies), (SOURCE_TV_SHOWS, has_tv),
                               (SOURCE_PODCASTS, look["show_podcasts"]),
                               (SOURCE_AUDIOBOOKS, look["show_audiobooks"])):
@@ -1574,6 +1683,7 @@ class MainWindow(QMainWindow):
             self._eq_window.show_song(track)
         self.model.set_missing(track["id"], False)  # it's back, if it was ever missing
         self.lcd.show_track(track)
+        self._show_now_playing(track)
         self._find_auto_accent(track)
         self.model.set_now_playing(track["id"])
         # The art shows whatever happened last: a song starting, or you clicking one.
@@ -1660,6 +1770,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._release_deferred_tags)    # once the player has let go
         self._hide_video()
         self.lcd.clear()
+        self._show_now_playing(None)
         self.model.set_now_playing(None)
         self._playing_source = None
         self._play_follows_search = False
@@ -1750,8 +1861,13 @@ class MainWindow(QMainWindow):
         accent = colors["highlight"]
         self.shuffle_button.setIcon(line_icons.toggle_icon("shuffle", dim, accent, 24,
                                                            on_width=2.4))
-        self.sleep_button.setIcon(line_icons.toggle_icon("bedtime", dim, accent, 24,
+        self._set_sleep_icon()
+        self.devices_button.setIcon(line_icons.tab_icon("smartphone", dim, chosen, 20))
+        self.up_next_button.setIcon(line_icons.toggle_icon("queue_music", dim, accent, 20,
+                                                           dot_when_on=False))
+        self.radio_button.setIcon(line_icons.toggle_icon("radio", dim, accent, 20,
                                                          dot_when_on=False))
+        self._refresh_eq_icon()
         self._set_repeat(self.player.repeat, remember=False)
         self.volume_icon.setPixmap(line_icons.icon("volume", dim, 18).pixmap(18, 18))
         self._refresh_art_arrow()
@@ -1867,6 +1983,7 @@ class MainWindow(QMainWindow):
         self._header_states[self._header_key()] = self.table.horizontalHeader().saveState()
         self._table_layout = layout
         self._restore_columns()
+        self.model.set_group_albums(layout == "album")
 
     def _use_column_group(self, source):
         """Each Library section has its own columns; playlists and Up Next use Music's,
@@ -1894,6 +2011,8 @@ class MainWindow(QMainWindow):
             else:
                 for i, column in enumerate(COLUMNS):
                     self.table.setColumnHidden(i, not column.shown)
+                if self._column_group in PROGRESS_GROUPS:
+                    self.table.setColumnHidden(COLUMN_INDEX["progress"], False)
                 for position, key in enumerate(c.key for c in COLUMNS):     # the usual order
                     header.moveSection(header.visualIndex(COLUMN_INDEX[key]), position)
                 for i, column in enumerate(COLUMNS):
@@ -1925,14 +2044,17 @@ class MainWindow(QMainWindow):
         for key in NEW_COLUMNS:
             if key not in self._known_columns:
                 index = COLUMN_INDEX[key]
-                self.table.setColumnHidden(index, True)
+                # (Progress starts shown in Podcasts and Audiobooks.)
+                shown = key == "progress" and self._column_group in PROGRESS_GROUPS
+                self.table.setColumnHidden(index, not shown)
                 self.table.setColumnWidth(index, COLUMNS[index].width)
 
     def _default_album_layout(self):
         header = self.table.horizontalHeader()
         keys = [c.key for c in COLUMNS]
         for i, column in enumerate(COLUMNS):
-            self.table.setColumnHidden(i, column.key not in ALBUM_LAYOUT)
+            self.table.setColumnHidden(i, column.key not in ALBUM_LAYOUT and not (
+                column.key == "progress" and self._column_group in PROGRESS_GROUPS))
         for position, key in enumerate(ALBUM_LAYOUT):
             header.moveSection(header.visualIndex(keys.index(key)), position)
         self.table.setColumnWidth(ALBUM_GROUP_COLUMN, COLUMNS[ALBUM_GROUP_COLUMN].width)
@@ -2088,7 +2210,7 @@ class MainWindow(QMainWindow):
 
     def _on_field_edited(self, track_id: int, key: str, value):
         try:
-            saved = library.update_track_fields(self.conn, track_id, {key: value})
+            library.update_track_fields(self.conn, track_id, {key: value})
         except ValueError:
             title = next(c.title for c in COLUMNS if c.key == key)
             QMessageBox.warning(self, "LuxTunes", f"“{value}” isn't a valid {title}.")
@@ -2115,7 +2237,8 @@ class MainWindow(QMainWindow):
         self.player.refresh_track(track_id, track)   # e.g. the file's new location
         current = self.player.current
         if current is not None and current["id"] == track_id:
-            self.lcd.show_track(current)        # the display shows the new name
+            self.lcd.show_track(current)
+            self._show_now_playing(current)     # the media bar shows the new name
             self.player.apply_volume()          # a new Volume Adjustment applies right away
             self.player.apply_equalizer()       # and a new Equalizer Preset
             if self._eq_window is not None:
@@ -2576,6 +2699,25 @@ class MainWindow(QMainWindow):
                             "Stop (carries on next time)")
         worker.start()
 
+    def _read_old_comments(self):
+        """MP3s added before LuxTunes read ID3v1 comments get theirs, once, in the background."""
+        from luxtunes.ui import comments_worker
+        if self._comments_worker is not None or not comments_worker.needed(self.conn):
+            return
+        db_path = self.conn.execute("PRAGMA database_list").fetchone()[2]
+        if not db_path:
+            return
+        worker = comments_worker.CommentsWorker(db_path, self)
+        self._comments_worker = worker
+        worker.found.connect(lambda track_id, comment: self.model.update_track(
+            track_id, {"comments": comment}))
+        worker.finished.connect(self._on_old_comments_read)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_old_comments_read(self):
+        self._comments_worker = None
+
     def _on_loudness_measured(self, track_id: int, gain: float):
         self.model.update_track(track_id, {"loudness": gain})
         self.player.refresh_track(track_id, {"loudness": gain})
@@ -2664,6 +2806,7 @@ class MainWindow(QMainWindow):
                                 "Your library was not changed.")
             return
         self.eq_settings.copy_from(equalizer.load(self.conn))
+        self._refresh_eq_icon()
         if self._eq_window is not None:
             self._eq_window.refresh()
         self._current_source = SOURCE_MUSIC
@@ -2797,6 +2940,12 @@ class MainWindow(QMainWindow):
 
     def _show_sidebar_menu(self, source, global_pos):
         menu = QMenu(self)
+        if self._fill_source_menu(menu, source):
+            menu.exec(global_pos)
+
+    def _fill_source_menu(self, menu: QMenu, source) -> bool:
+        """What can be done with a screen: right-clicking a playlist, or ⋯ in
+        the header (Up Next, Radio Mix, a device). False if there's nothing."""
         if source == SOURCE_UP_NEXT:
             clear = menu.addAction("Clear Up Next", lambda: self.player.remove_from_up_next(
                 list(range(len(self.player.up_next)))))
@@ -2808,7 +2957,7 @@ class MainWindow(QMainWindow):
                 menu.addAction(label, slot).setEnabled(current is not None)
             menu.addAction("Radio Mix Likes && Dislikes", self._show_radio_likes)
         elif source[0] == "device" and source[1].startswith(NETWORK_PREFIX):
-            return                              # (nothing to do from a menu)
+            return False                        # (nothing to do from a menu)
         elif source[0] == "device" and source[1].startswith("cd:"):
             key = source[1]
             busy = self._import_key == key
@@ -2830,7 +2979,7 @@ class MainWindow(QMainWindow):
                                         lambda: self._check_ipod_songs(self._ipods.get(source[1]),
                                                                        asked=True))
                 adding.setEnabled(self._ipod_import_key is None)
-            menu.addAction("Rename", lambda: self.sidebar.rename_source(source))
+            menu.addAction("Rename…", lambda: self._rename_device(source))
             menu.addSeparator()
             eject = menu.addAction("Eject", lambda: self._eject_device(source[1]))
             eject.setEnabled(not (syncing and self._sync_ipod.key == source[1]))
@@ -2838,9 +2987,12 @@ class MainWindow(QMainWindow):
             playlist = self._playlist_by_id(source[1])
             if playlist is None:
                 self.reload_library()                  # deleted meanwhile (e.g. by a sync)
-                return
-            if playlist["is_folder"]:
-                return
+                return False
+            if playlist["is_folder"]:                   # a folder: Rename… and Delete
+                menu.addAction("Rename…", lambda: self.sidebar.rename_source(source))
+                menu.addSeparator()
+                menu.addAction("Delete", lambda: self._delete_source(source))
+                return True
             menu.addAction("Open in New Window", lambda: self._open_playlist_window(playlist))
             if playlist["is_smart"]:
                 menu.addAction("Edit Smart Playlist", lambda: self._edit_smart_playlist(playlist["id"]))
@@ -2856,8 +3008,8 @@ class MainWindow(QMainWindow):
             menu.addAction("Duplicate", lambda: self._duplicate_playlist(playlist))
             menu.addAction("Delete", lambda: self._delete_source(source))
         else:
-            return
-        menu.exec(global_pos)
+            return False
+        return True
 
     def _open_playlist_window(self, playlist: dict):
         tracks = library.load_tracks(self.conn, playlist_id=playlist["id"])
@@ -2886,12 +3038,15 @@ class MainWindow(QMainWindow):
         playlist = self._playlist_by_id(source[1])
         if playlist is None:
             return
+        folder = bool(playlist["is_folder"])
         if self.settings.value("confirm_delete_playlist", True, type=bool):
             box = QMessageBox(self)
             box.setWindowTitle("LuxTunes")
             box.setIcon(QMessageBox.Icon.Question)
-            box.setText(f"Are you sure you want to delete the playlist “{playlist['name']}”?")
-            box.setInformativeText("The songs stay in your library.")
+            kind = "folder" if folder else "playlist"
+            box.setText(f"Are you sure you want to delete the {kind} “{playlist['name']}”?")
+            box.setInformativeText("The playlists in it are kept, and move out of the folder."
+                                   if folder else "The songs stay in your library.")
             dont_ask = QCheckBox("Do not ask me again")
             box.setCheckBox(dont_ask)
             delete = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
@@ -2929,7 +3084,15 @@ class MainWindow(QMainWindow):
         self._eq_window.raise_()
         self._eq_window.activateWindow()
 
+    def _refresh_eq_icon(self):
+        """The equalizer button: in the accent while the equalizer is on."""
+        colors = theme.current
+        self.equalizer_button.setIcon(line_icons.icon(
+            "equalizer", colors["highlight"] if self.eq_settings.on else colors["text_dim"], 20))
+        self.equalizer_button.setToolTip("Equalizer (on)" if self.eq_settings.on else "Equalizer")
+
     def _equalizer_changed(self):
+        self._refresh_eq_icon()
         self.player.apply_equalizer()
         self._eq_save_timer.start()
 
@@ -3052,6 +3215,7 @@ class MainWindow(QMainWindow):
                                      self._rule_playlists(), self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        self._show_playlists()
         playlist_id = smart.create(self.conn, None, dialog.playlist())
         self._current_source = ("playlist", playlist_id)
         self.reload_library()
@@ -3100,8 +3264,15 @@ class MainWindow(QMainWindow):
                                    [t["id"] for t in self.model.all_in_view_order()])
         self.show_source(self._current_source)
 
+    def _show_playlists(self):
+        """New playlists and folders are named in the playlists column: it opens
+        if it was hidden."""
+        if self.left_panel.isHidden():
+            self._set_sidebar_visible(True)
+
     def _new_playlist(self):
         """Make "untitled playlist" and start editing its name."""
+        self._show_playlists()
         playlist_id = library.create_playlist(self.conn)
         self._current_source = ("playlist", playlist_id)
         self.reload_library()
@@ -3153,6 +3324,7 @@ class MainWindow(QMainWindow):
 
     def _on_queue_changed(self):
         self.sidebar.set_queue_length(len(self.player.up_next))
+        self._refresh_up_next_tip()
         if self._current_source == SOURCE_UP_NEXT:
             self.show_source(SOURCE_UP_NEXT)
 
@@ -3874,7 +4046,7 @@ class MainWindow(QMainWindow):
                 self._forget_missing_source()
                 self.reload_library()
                 self._update_device_actions()
-                self._select_seen_phone()
+            self._select_seen_phone()           # (also one that was already listed)
             return
         self._ipod_mounts = ipod_mounts
         known = {ipod.mountpoint: key for key, ipod in self._ipods.items()}
@@ -4118,16 +4290,21 @@ class MainWindow(QMainWindow):
         self._update_device_actions()
 
     def _wifi_phone_connected(self, key: str):
-        """A phone tapped Connect Only: it shows under DEVICES at the next
-        look (right away), and is selected there."""
+        """A phone tapped Connect Only: it shows in Devices at the next look
+        (right away), and its page is shown."""
         self._select_when_seen = key
-        self._device_tick()
+        if not self._select_seen_phone():           # (not seen yet: once it is)
+            self._device_tick()
 
-    def _select_seen_phone(self):
+    def _select_seen_phone(self) -> bool:
+        """Show the page of the phone that just connected over Wi-Fi, once it
+        is in Devices. True if it was shown."""
         key = self._select_when_seen
         if key is not None and key in self._players:
             self._select_when_seen = None
-            self.sidebar.select_source(("device", key))
+            self._pick_library_tab(("device", key))
+            return True
+        return False
 
     def _wifi_allowed(self):
         """Wi-Fi sync turned on from a phone's Summary: Network Device appears,
@@ -4152,6 +4329,10 @@ class MainWindow(QMainWindow):
         if phone is None:
             request.finish(problems=["LuxTunes could not see this phone yet. Try again."])
             return
+        self._select_when_seen = request.device_key   # its page shows, as for Connect Only
+        if not self._select_seen_phone():
+            self.reload_library()                   # (just seen: into Devices first)
+            self._select_seen_phone()
         self._sync_device(phone, request)
 
     def _sync_device(self, ipod=None, request=None):
@@ -4219,6 +4400,7 @@ class MainWindow(QMainWindow):
                             "Stop syncing")
         self.device_page.set_syncing(ipod.key)
         self.sidebar.set_syncing(ipod.key)
+        self._refresh_device_chips()           # (Syncing… beside it, or not)
         worker.start()
 
     def _on_sync_progress(self, text: str, done: int, total: int):
@@ -4379,6 +4561,7 @@ class MainWindow(QMainWindow):
         if getattr(report, "equalizer_from_phone", False):
             # The phone's equalizer is LuxTunes' now: show and play it.
             self.eq_settings.copy_from(equalizer.load(self.conn))
+            self._refresh_eq_icon()
             self.player.apply_equalizer()
             if self._eq_window is not None:
                 self._eq_window.refresh()
@@ -4436,6 +4619,7 @@ class MainWindow(QMainWindow):
         self._sync_worker = None
         self.device_page.set_syncing(None)
         self.sidebar.set_syncing(None)
+        self._refresh_device_chips()           # (Syncing… beside it, or not)
         self._update_device_actions()
         if self._closing_after_sync:
             QTimer.singleShot(0, self.close)      # stopped safely: now close
@@ -4826,7 +5010,7 @@ class MainWindow(QMainWindow):
     def _approve_internet(self, title: str, question: str, details: str, go: str,
                           dont_ask_again=None, feature: str | None = None) -> bool:
         """Ask before anything goes online. Nothing does without a yes here,
-        unless you turned `feature` on in Preferences → Network (then it goes
+        unless you turned `feature` on in Preferences → Network or Podcast Settings (then it goes
         ahead without the question; the status bar still says when it connects).
         With dont_ask_again (a function), the question has a "Don't ask again"
         box; ticking it calls that function (the question stops coming up by
@@ -5024,6 +5208,7 @@ class MainWindow(QMainWindow):
         first = next(t.name for t in disc.tracks if t.checked)
         self.lcd.start_task("import", f"Importing “{first}”", "Starting…", "Stop importing")
         self.sidebar.set_busy(key, True)
+        self._refresh_device_chips()           # (Syncing… beside it, or not)
         if self.cd_page.disc is not None and self.cd_page.disc.key == key:
             for number in numbers:
                 self.cd_page.set_track_state(number, None)
@@ -5066,6 +5251,7 @@ class MainWindow(QMainWindow):
         self._import_worker = None
         self._import_key = None
         self.sidebar.set_busy(key, False)
+        self._refresh_device_chips()           # (Syncing… beside it, or not)
         self._update_device_actions()
         disc = self._discs.get(key)
         if self.cd_page.disc is not None and self.cd_page.disc.key == key:
@@ -5128,6 +5314,8 @@ class MainWindow(QMainWindow):
         if tracks:
             self.reveal_action.setEnabled(find_file(tracks[0].get("location")) is not None)
         self.edit_smart_action.setEnabled(self._current_smart_id() is not None)
+        # Refresh is Cancel while podcasts are being checked or downloaded.
+        self.refresh_podcasts_action.setText("Cancel" if self.podcasts_busy() else "Refresh")
         self._update_device_actions()
 
     # ---- Sleep timer ---------------------------------------------------------------
@@ -5171,11 +5359,22 @@ class MainWindow(QMainWindow):
             self._sleep_timer_dialog()
         self._show_sleep_timer()
 
+    SLEEP_ICON = QSize(44, 20 + 2 * 11)       # the moon, and line_icons.LABEL_ROOM under it
+
+    def _set_sleep_icon(self):
+        """The moon, lit while the sleep timer runs, with the time left under it."""
+        timer = getattr(self, "sleep_timer", None)
+        text = left_text(timer.seconds_left()) if timer is not None and timer.active else ""
+        colors = theme.current
+        self.sleep_button.setIcon(line_icons.labeled_icon(
+            "bedtime", colors["text_dim"], colors["highlight"], 20, text,
+            self.SLEEP_ICON.width()))
+
     def _show_sleep_timer(self):
         timer = self.sleep_timer
         self.sleep_off_action.setVisible(timer.active)
         self.sleep_button.setChecked(timer.active)          # lit, with a dot, while it runs
-        self.sleep_button.setText(left_text(timer.seconds_left()) if timer.active else "")
+        self._set_sleep_icon()
         if timer.active:
             self.sleep_button.setToolTip(f"Sleep timer: {left_text(timer.seconds_left())} left; "
                                          f"the music stops at {clock(timer.end)}. "
@@ -5233,13 +5432,20 @@ class MainWindow(QMainWindow):
         tracks = [t for t in self._selected_tracks() if t is not None]
         if not tracks:
             return
+        self._show_playlists()
         playlist_id = library.create_playlist(self.conn, library.playlist_name_for(tracks))
         library.add_to_playlist(self.conn, playlist_id, [t["id"] for t in tracks])
         self._current_source = ("playlist", playlist_id)
         self.reload_library()
         self.sidebar.rename_source(("playlist", playlist_id))
 
+    def _move_playlist(self, playlist_id: int, folder_id):
+        """A playlist dragged onto a folder (or out of one, onto PLAYLISTS)."""
+        if library.move_playlist(self.conn, playlist_id, folder_id):
+            self.reload_library()
+
     def _new_folder(self):
+        self._show_playlists()
         folder_id = library.create_folder(self.conn)
         self._current_source = ("playlist", folder_id)
         self.reload_library()
@@ -5790,10 +5996,8 @@ class MainWindow(QMainWindow):
         selected = self.model.track_at(self.table.currentIndex().row())
         if self.player.current is not None and (self._art_mode == "playing" or selected is None):
             track = self.player.current
-            self.art.set_title("Now Playing")
         else:
             track = selected
-            self.art.set_title("Selected Item")
         if track is None:
             self.art.set_image(None)
         elif find_file(track.get("location")) is None:
@@ -5807,18 +6011,17 @@ class MainWindow(QMainWindow):
         self.art_corner.place()                  # the picture's size can change the art's
 
     def _set_sidebar_visible(self, visible: bool, remember: bool = True):
-        """The arrow above the art's arrow (and View → Show Sidebar): hide the
-        whole sidebar (Playing, Devices, Playlists) so the list gets the room,
-        or bring it back. The opened art lives in the sidebar, so while it's
-        hidden the art stays the thumbnail (which still opens the Pop-Out
-        Player) and its up arrow is hidden."""
+        """The playlists button at the top left (and View → Show Playlists):
+        hide the playlists column so the list gets the room, or bring it back.
+        The opened art lives in that column, so while it's hidden the art is
+        the thumbnail (which still opens the Pop-Out Player); shown again, the
+        art is as large as it was."""
         visible = bool(visible)
         self.left_panel.setVisible(visible)
         if remember:
             self.settings.setValue("sidebar_visible", visible)
         if self.show_sidebar_action.isChecked() != visible:
             self.show_sidebar_action.setChecked(visible)
-        self.art_toggle.setVisible(visible)
         self.art_corner.place()
         self._update_art_thumb()
         self._refresh_sidebar_arrow()
@@ -5829,19 +6032,145 @@ class MainWindow(QMainWindow):
 
     def _refresh_sidebar_arrow(self):
         shown = not self.left_panel.isHidden()
-        self.sidebar_toggle.setIcon(line_icons.icon("left" if shown else "right",
-                                                    theme.current["text_dim"], 18))
-        tip = "Hide the sidebar" if shown else "Show the sidebar"
+        colors = theme.current
+        self.sidebar_toggle.setIcon(line_icons.tab_icon("sidebar", colors["text_dim"],
+                                                        colors["tab_on_text"], 20))
+        self.sidebar_toggle.setChecked(shown)
+        tip = "Hide the playlists" if shown else "Show the playlists"
         self.sidebar_toggle.setToolTip(tip)
         self.sidebar_toggle.setAccessibleName(tip)
 
     def _refresh_art_arrow(self):
-        open_ = self.art_corner.open
-        colors = theme.current
-        self.art_toggle.setIcon(line_icons.icon("down" if open_ else "up", colors["text_dim"], 18))
-        tip = "Shrink the album art" if open_ else "Show the album art in the sidebar"
-        self.art_toggle.setToolTip(tip)
-        self.art_toggle.setAccessibleName(tip)
+        """The arrows that show in the art's corner under the pointer."""
+        self.art_thumb.resize_button.setIcon(line_icons.icon("grow", "#FFFFFF", 14))
+        self.art.shrink_button.setIcon(line_icons.icon("shrink", "#FFFFFF", 14))
+
+    # ---- The playing song, beside the art (bottom left) -------------------------------
+
+    def _show_now_playing(self, track: dict | None):
+        """Its name, then its artist and album: those two go to that artist or
+        album (Music, Grid view) when clicked, for songs in Music."""
+        from luxtunes.ui.formatting import name_with_featured
+        music = track is not None and (track.get("media_kind") or "music") == "music" \
+            and track.get("id") is not None
+        self.now_title.setText(name_with_featured(track) if track else "")
+        self.now_artist.setText((track.get("artist") or "") if track else "")
+        self.now_album.setText((track.get("album") or "") if track else "")
+        self.now_title.set_link(None)
+        self.now_artist.set_link("Go To Artist" if music and track.get("artist") else None)
+        self.now_album.set_link("Go To Album" if music and track.get("album") else None)
+
+    def _go_to_playing(self, grouping: str):
+        """The playing song's artist or album, clicked: open it as Go To does."""
+        track = self.player.current
+        if track is None or (track.get("media_kind") or "music") != "music":
+            return
+        if grouping == "artists":
+            names = [name for name in grid_artists(track) if name]
+            if not names:
+                return
+            self._go_to_group("artists", names[0].casefold())
+        else:
+            self._go_to_group("albums", album_key(track))
+
+    # ---- Up Next and Radio Mix (bottom right), Devices (top left) ----------------------
+
+    def _refresh_up_next_tip(self):
+        count = len(self.player.up_next)
+        tip = f"Up Next ({count})" if count else "Up Next"
+        self.up_next_button.setToolTip(tip)
+        self.up_next_button.setAccessibleName(tip)
+
+    def _open_devices(self):
+        """Devices (top left): the device last shown, or the first one."""
+        keys = [key for key, _ in self._device_list]
+        key = self._last_device if self._last_device in keys else (keys[0] if keys else None)
+        if key is None:
+            self._update_library_tabs()
+            return
+        self._pick_library_tab(("device", key))
+
+    def _refresh_device_chips(self):
+        """The Devices screen's header: a button for each device, the one on
+        show ticked (and "Syncing…" or "Importing…" beside a busy one)."""
+        row = self.device_chips_row
+        while row.count():
+            chip = row.takeAt(0).widget()
+            if chip is not None:
+                chip.hide()
+                chip.setParent(None)                # (gone from the header at once)
+                chip.deleteLater()
+        current = self._current_source
+        showing = bool(current) and current[0] == "device"
+        self.device_chips.setVisible(showing)
+        if not showing:
+            return
+        for key, name in self._device_list:
+            is_cd = key.startswith("cd:")
+            network = key.startswith(NETWORK_PREFIX)
+            icon = cd_icon() if is_cd else \
+                phone_icon() if key.startswith("android:") or network else device_icon()
+            busy = self.sidebar.is_busy(key)
+            chip = QToolButton()
+            chip.setObjectName("deviceChip")
+            chip.setIcon(icon)
+            chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            chip.setText((name + (" (Importing…)" if busy and is_cd else
+                                  " (Syncing…)" if busy else "")).replace("&", "&&"))
+            chip.setCheckable(True)
+            chip.setChecked(current == ("device", key))
+            chip.setAccessibleName(name)
+            chip.clicked.connect(lambda checked=False, s=("device", key): self._pick_library_tab(s))
+            row.addWidget(chip)
+
+    def _fill_screen_more_menu(self):
+        self.screen_more_menu.clear()
+        if self._current_source is not None:
+            self._fill_source_menu(self.screen_more_menu, self._current_source)
+
+    def _has_more_menu(self, source) -> bool:
+        return source is not None and (source in (SOURCE_UP_NEXT, SOURCE_RADIO) or (
+            source[0] == "device" and not str(source[1]).startswith(NETWORK_PREFIX)))
+
+    def _screen_name(self, source) -> str:
+        """What the screen's header says it is."""
+        if source is None:
+            return ""
+        kind, value = source
+        if kind == "library":
+            names = {key: label for key, label, _shape in LIBRARY_TABS}
+            return names.get(source, value.title())
+        if source == SOURCE_UP_NEXT:
+            return "Up Next"
+        if source == SOURCE_RADIO:
+            return "Radio Mix"
+        if source == SOURCE_RADIO_LIKES:
+            return "Radio Mix Likes & Dislikes"
+        if kind == "device":
+            return "Devices"
+        if kind == "playlist":
+            playlist = self._playlist_by_id(value)
+            return playlist["name"] if playlist else ""
+        return ""
+
+    def _refresh_screen_header(self):
+        source = self._current_source
+        if source and source[0] == "device":
+            self._last_device = source[1]
+            if not self.devices_button.isVisible() and self._device_list:
+                self.devices_button.show()
+                self.top_sizer.fit()
+        self.screen_title.setText(self._screen_name(source))
+        self.screen_more.setVisible(self._has_more_menu(source))
+        self._refresh_device_chips()
+
+    def _rename_device(self, source):
+        """⋯ → Rename… for an iPod or phone."""
+        from PySide6.QtWidgets import QInputDialog
+        old = next((name for key, name in self._device_list if key == source[1]), "")
+        name, ok = QInputDialog.getText(self, "Rename", "Name:", text=old)
+        if ok and name.strip() and name.strip() != old:
+            self._on_device_renamed(source[1], name.strip())
 
     # ---- The library tabs (top left) ------------------------------------------------
 
@@ -5851,8 +6180,16 @@ class MainWindow(QMainWindow):
         self._update_library_tabs()
 
     def _update_library_tabs(self):
+        """The tabs, Devices, Up Next and Radio Mix show which screen is on show,
+        and the header says what it is."""
+        current = self._current_source
         for source, tab in self.library_tabs.items():
-            tab.setChecked(source == self._current_source)
+            tab.setChecked(source == current)
+        if hasattr(self, "devices_button"):
+            self.devices_button.setChecked(bool(current) and current[0] == "device")
+            self.up_next_button.setChecked(current == SOURCE_UP_NEXT)
+            self.radio_button.setChecked(current in (SOURCE_RADIO, SOURCE_RADIO_LIKES))
+            self._refresh_screen_header()
 
     # ---- The library stats (bottom right), and short messages in their place ------
 
@@ -5861,8 +6198,9 @@ class MainWindow(QMainWindow):
         self._refresh_stats()
 
     def _show_status_message(self, message: str):
-        self._status_message = message
-        self._refresh_stats()
+        """The window's short messages ("Saved…", a device plugged in, a CD
+        imported) show in the display at the top while they last."""
+        self.lcd.show_message(message)
 
     def _bar_context(self) -> tuple[str, str]:
         """What the shown screen's buttons are about, for the stats line (the
@@ -5878,14 +6216,14 @@ class MainWindow(QMainWindow):
         return "", ""
 
     def _refresh_stats(self):
-        """The line under the volume: a short message for a moment, otherwise
-        the stats, after what the screen is ("Displaying Duplicates · 12 songs…")."""
+        """The line under the volume: the stats, after what the screen is
+        ("Displaying Duplicates · 12 songs…"). (Short messages show in the
+        display at the top.)"""
         if not hasattr(self, "summary_label"):
             return
-        message = getattr(self, "_status_message", "")
         summary = getattr(self, "_summary_text", "")
-        context, tip = ("", "") if message else self._bar_context()
-        text = message or " · ".join(part for part in (context, summary) if part)
+        context, tip = self._bar_context()
+        text = " · ".join(part for part in (context, summary) if part)
         self.summary_label.setText(text)
         self.summary_label.setToolTip("\n".join(part for part in (text, tip) if part))
 
@@ -5906,13 +6244,13 @@ class MainWindow(QMainWindow):
                 self.cover_flow.center_on_track(self.model.track_at(current.row()))
         self._refresh_artwork()
 
-    def _flip_art_mode(self):
-        self._art_mode = "playing" if self._art_mode == "selected" else "selected"
-        self._refresh_artwork()
-
     def _toggle_artwork(self, visible: bool):
-        """Open the album art (over the bottom-left corner, up into the sidebar)
-        or shrink it to the thumbnail in the media bar."""
+        """Open the album art (over the bottom-left corner, up into the
+        playlists column, which is shown for it if it was hidden) or shrink it
+        to the thumbnail in the media bar."""
+        visible = bool(visible)
+        if visible and self.left_panel.isHidden():
+            self._set_sidebar_visible(True)
         self.art_corner.set_open(visible)
         self._update_art_thumb()
         self._refresh_art_arrow()
@@ -5996,10 +6334,26 @@ class MainWindow(QMainWindow):
             if podcasts.feeds(self.conn):
                 self.refresh_podcasts(silent=True)
 
-    # ---- Podcasts (File → Subscribe to Podcast…, Refresh Podcasts, Podcasts…) ------------
+    # ---- Podcasts (File → Podcasts ▸, and the Podcasts section's buttons and ⋯) ------------
 
     def podcasts_busy(self) -> bool:
         return self._podcast_worker is not None
+
+    def refresh_or_cancel_podcasts(self):
+        """Refresh, which is Cancel while podcasts are being checked or downloaded."""
+        if self.podcasts_busy():
+            self.cancel_podcasts()
+        else:
+            self.refresh_podcasts()
+
+    def cancel_podcasts(self):
+        """Stop a refresh or download: the episode being downloaded is removed,
+        the ones already downloaded stay, and nothing else is started."""
+        if self._podcast_worker is None:
+            return
+        self._podcast_report["cancelled"] = True
+        self._podcast_status("Cancelling…")
+        self._podcast_worker.stop()
 
     def _approve_podcasts(self, question: str) -> bool:
         return self._approve_internet(
@@ -6008,7 +6362,7 @@ class MainWindow(QMainWindow):
             "new ones into your LuxTunes Media folder. No account is needed and nothing about "
             "your library is sent; the podcasts' sites (and services they use to count "
             "listeners) see your IP address, as with any podcast app. To skip this question, "
-            "use Preferences → Network.", "Go Online", feature="podcasts")
+            "use Podcast Settings.", "Go Online", feature="podcasts")
 
     def subscribe_to_podcast(self):
         """Paste a podcast's feed address; its newest episode is downloaded."""
@@ -6036,21 +6390,26 @@ class MainWindow(QMainWindow):
             return
         self._read_feeds([(None, url)], silent=False)
 
-    def refresh_podcasts(self, silent: bool = False):
-        """Check every podcast for new episodes and download them. silent:
-        started at startup (Preferences → Network): no question, no dialogs."""
+    def refresh_podcasts(self, silent: bool = False, feed_ids: list | None = None):
+        """Check every podcast for new episodes and download them, or only those
+        in feed_ids (All Episodes' Refresh). silent: started at startup (Podcast
+        Settings): no question, no dialogs."""
         from luxtunes.core import podcasts
         if self.podcasts_busy():
             return
-        feeds = [(f["id"], f["url"]) for f in podcasts.feeds(self.conn)]
+        chosen = [f for f in podcasts.feeds(self.conn)
+                  if feed_ids is None or f["id"] in feed_ids]
+        feeds = [(f["id"], f["url"]) for f in chosen]
         if not feeds:
             if not silent:
                 QMessageBox.information(self, "Refresh Podcasts",
-                                        "You don't subscribe to any podcasts yet. Choose "
-                                        "File → Subscribe to Podcast… to add one.")
+                                        "You do not subscribe to any podcasts yet. Choose "
+                                        "File → Podcasts → Subscribe… to add one.")
             return
-        if not silent and not self._approve_podcasts(
-                f"Check {len(feeds)} podcast{'s' if len(feeds) != 1 else ''} for new episodes?"):
+        which = (f"“{chosen[0]['title'] or chosen[0]['url']}”" if feed_ids is not None
+                 and len(chosen) == 1 else
+                 f"{len(feeds)} podcast{'s' if len(feeds) != 1 else ''}")
+        if not silent and not self._approve_podcasts(f"Check {which} for new episodes?"):
             return
         self._read_feeds(feeds, silent=silent)
 
@@ -6077,10 +6436,14 @@ class MainWindow(QMainWindow):
             report["problems"].append(f"{url}: {problem}")
             return
         new_subscription = feed_id is None
+        known = podcasts.feed(self.conn, feed_id) if feed_id is not None else None
+        checked_before = bool(known and known["last_checked"])
         feed_id, new = podcasts.save_feed(self.conn, feed)
         if new_subscription:
             report["subscribed"] = (feed_id, feed.title)
             new = podcasts.newest(self.conn, new, 1)     # just the newest, like iTunes
+        else:                                            # only what came out since you subscribed
+            new = podcasts.to_download_automatically(self.conn, feed_id, new, checked_before)
         report["new"] += len(new)
         self._podcast_downloads += [(episode_id, feed.title) for episode_id in new]
 
@@ -6088,7 +6451,8 @@ class MainWindow(QMainWindow):
         worker, self._podcast_worker = self._podcast_worker, None
         if worker is not None:
             worker.deleteLater()
-        if self._podcast_downloads and not self._closing:
+        if self._podcast_downloads and not self._closing \
+                and not self._podcast_report.get("cancelled"):
             self._download_podcast_episodes([e for e, _ in self._podcast_downloads])
         else:
             self._podcasts_finished()
@@ -6149,21 +6513,59 @@ class MainWindow(QMainWindow):
         if self._podcast_window is not None:
             self._podcast_window.set_busy(True, text)
 
+    def show_podcast_settings(self):
+        """Podcast Settings (Settings… in the Podcasts section, File → Podcasts, or
+        Preferences → Network): refreshing, and when old episodes go."""
+        from luxtunes.ui.podcast_window import PodcastSettingsDialog
+        dialog = PodcastSettingsDialog(self.conn, self)
+        if dialog.exec():
+            self._remove_old_episodes()
+
+    def _remove_old_episodes(self):
+        """Podcast episodes whose days are up (Podcast Settings) leave the library
+        and the disk. Never the one playing or one in Up Next, and not while
+        podcasts are downloading or a device is syncing."""
+        from luxtunes.core import podcasts
+        if self._closing or self.podcasts_busy() or self._sync_worker is not None:
+            return
+        keep = {t.get("id") for t in self.player.up_next}
+        if self.player.current is not None:
+            keep.add(self.player.current.get("id"))
+        try:
+            due = podcasts.due_for_removal(self.conn, keep=keep)
+            count = podcasts.remove_episodes(self.conn, due)
+        except Exception as error:              # never stop LuxTunes over this
+            log.warning("removing old podcast episodes failed: %s", error)
+            return
+        if not count:
+            return
+        self.reload_library()
+        if self._current_source is not None and self._current_source[0] != "device":
+            self.show_source(self._current_source)        # (the same screen, as it was)
+        if self._podcast_window is not None:
+            self._podcast_window.reload()
+        self.statusBar().showMessage(
+            f"Removed {count:,} old podcast episode{'s' if count != 1 else ''} to save space "
+            "(Podcast Settings).", 8000)
+
     def _podcasts_finished(self):
         report = self._podcast_report
         if report["added"]:
             self.reload_library()
         parts = []
+        if report.get("cancelled"):
+            parts.append("Podcasts cancelled.")
         if report.get("subscribed"):
             parts.append(f"Subscribed to “{report['subscribed'][1]}”.")
         if report["added"]:
             parts.append(f"{report['added']:,} new episode{'s' if report['added'] != 1 else ''} "
                          "added to your library.")
-        elif not report.get("subscribed") and not report["problems"]:
+        elif not report.get("subscribed") and not report["problems"] \
+                and not report.get("cancelled"):
             parts.append("No new podcast episodes.")
         if report["problems"]:
             parts.append(f"{len(report['problems'])} problem{'s' if len(report['problems']) != 1 else ''}"
-                         " (see File → Podcasts…).")
+                         " (see All Episodes…).")
         self.statusBar().showMessage(" ".join(parts), 10000)
         self.podcast_bar.update_state(self.conn)
         if self._podcast_window is not None:
@@ -6218,6 +6620,7 @@ class MainWindow(QMainWindow):
         self._update_worker = None
 
     def _update_problem(self, title: str, message: str):
+        log.warning("%s: %s", title, message)
         self.statusBar().clearMessage()
         if self._update_silent:
             self._update_silent = False
@@ -6540,6 +6943,9 @@ class MainWindow(QMainWindow):
         if self._loudness_worker is not None:
             self._loudness_worker.stop()
             self._loudness_worker.wait(15_000)   # finishes the song it's measuring
+        if self._comments_worker is not None:
+            self._comments_worker.stop()
+            self._comments_worker.wait(5000)
         for lookup in list(self._lookups.values()):
             lookup.wait(20_000)          # a MusicBrainz lookup gives up within ~15 s
         s = self.settings

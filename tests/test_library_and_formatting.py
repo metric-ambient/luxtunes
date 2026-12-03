@@ -224,3 +224,13 @@ def test_search_ignores_accents():
     assert formatting.matches(lumen, formatting.search_words("sigur ros o"))
     assert not formatting.matches(lumen, formatting.search_words("tulpe"))
     assert formatting.fold("Beyoncé Æon Łódź") == "beyonce aeon lodz"
+
+
+def test_album_totals_in_album_list():
+    song = {"total_time": 4 * 60_000, "size": 9_000_000, "media_kind": "music"}
+    assert formatting.album_totals([song] * 13) == ["52 min"]          # music: no size
+    episode = {"total_time": 72 * 60_000, "size": 760_000_000, "media_kind": "podcast"}
+    assert formatting.album_totals([episode, episode]) == ["2 hr 24 min", "1.52 GB"]
+    assert formatting.long_duration(60 * 60_000) == "1 hr"
+    assert formatting.long_duration(10_000) == "Less than 1 min"
+    assert formatting.album_totals([{"media_kind": "music"}]) == []

@@ -130,10 +130,18 @@ def test_a_downloaded_episode_joins_the_library(tmp_path, monkeypatch):
         "podcast", "Slow Orbit Radio", "Episode 2: Lantern Valley", "Paper Coast")
     assert row["release_date"] == "2026-01-12T09:00:00Z" and row["bookmarkable"] == 1
     assert podcasts.plan_download(conn, episode) is None             # it's in the library now
-    # Deleted from the library: listed again as not downloaded, never downloaded by itself.
-    conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+    # Deleted from the library: listed again as not downloaded, never downloaded by
+    # itself, and it keeps its plays and place for if it's downloaded again.
+    from luxtunes.core import library
+    conn.execute("UPDATE tracks SET play_count = 3, bookmark_time = 1500 WHERE id = ?", (track_id,))
     conn.commit()
-    assert podcasts.episodes(conn, feed_id)[0]["track_id"] is None
+    library.delete_tracks(conn, [track_id])
+    listed = podcasts.episodes(conn, feed_id)[0]
+    assert listed["track_id"] is None and (listed["plays"], listed["position"]) == (3, 1500)
+    again = podcasts.add_downloaded(conn, episode, path)
+    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (again,)).fetchone()
+    assert (row["play_count"], row["bookmark_time"]) == (3, 1500)
+    library.delete_tracks(conn, [again])
     # Unsubscribing forgets the feed; a downloaded episode would stay.
     podcasts.unsubscribe(conn, feed_id)
     assert podcasts.feeds(conn) == [] and podcasts.episodes(conn, feed_id) == []
@@ -178,3 +186,104 @@ def test_a_web_page_is_called_a_web_page_and_http_episodes_use_https():
     assert by_title["Old"].url == "https://media.example.org/old.mp3"       # never http://
     assert by_title["Old"].guid == "http://media.example.org/old.mp3"       # as listed (kept)
     assert by_title["New"].url == "https://media.example.org/new.mp3"
+
+
+def test_only_episodes_since_subscribing_download_by_themselves(tmp_path):
+    """A refresh never downloads a podcast's back catalogue: a feed first read
+    after being subscribed to on the phone, or one that lists old episodes
+    again, only gets episodes released since the subscription."""
+    conn = db.connect(tmp_path / "library.db")
+    podcasts.subscribe_from_phone(conn, "https://example.org/feed.xml", "Example Show")
+    with conn:
+        conn.execute("UPDATE podcast_feeds SET added = '2026-01-15T00:00:00Z'")
+    feed = podcasts.parse_feed(RSS, "https://example.org/feed.xml")
+    feed.episodes.insert(0, podcasts.Episode(guid="ep-3", title="Episode 3", url="https://x.org/3.mp3",
+                                             published="2026-01-19T09:00:00Z"))
+    feed.episodes.append(podcasts.Episode(guid="ep-0", title="Undated", url="https://x.org/0.mp3"))
+    feed_id, new = podcasts.save_feed(conn, feed)
+    assert len(new) == 4
+    wanted = podcasts.to_download_automatically(conn, feed_id, new, checked_before=False)
+    titles = [e["title"] for e in podcasts.episodes(conn, feed_id) if e["id"] in wanted]
+    assert titles == ["Episode 3"]                       # not the older ones, nor the undated one
+    # Read here before: a new undated episode counts as new.
+    feed.episodes.append(podcasts.Episode(guid="ep-x", title="Also undated", url="https://x.org/x.mp3"))
+    _, new = podcasts.save_feed(conn, feed)
+    wanted = podcasts.to_download_automatically(conn, feed_id, new, checked_before=True)
+    assert [e["title"] for e in podcasts.episodes(conn, feed_id) if e["id"] in wanted] == ["Also undated"]
+
+
+def test_old_episodes_go_on_their_own_and_keep_their_history(tmp_path, monkeypatch):
+    """Podcast Settings (both off at first): unplayed episodes go, say, 30 days
+    after downloading, played ones 7 days after they were played. The
+    file goes too, when it's in the LuxTunes Media folder; the feed keeps the
+    plays, place and rating, which come back if it's downloaded again."""
+    from luxtunes.core import library
+    conn = db.connect(tmp_path / "library.db")
+    media = tmp_path / "Media"
+    organize.set_media_folder(conn, media)
+    assert podcasts.removal_days(conn) == (None, None)             # off at first
+    podcasts.set_removal_days(conn, 30, 7)
+    assert podcasts.removal_days(conn) == (30, 7)
+    feed_id, new = podcasts.save_feed(conn, podcasts.parse_feed(RSS, "https://example.org/feed.xml"))
+    folder = media / "Podcasts" / "Slow Orbit Radio"
+    folder.mkdir(parents=True)
+    ids = {}
+    for episode_id, (name, plays, played, added, place) in zip(new, (
+            ("old unplayed", 0, None, "2026-01-01T00:00:00Z", None),
+            ("old played", 2, "2026-01-20T00:00:00Z", "2026-01-01T00:00:00Z", None))):
+        path = folder / f"{name}.mp3"
+        path.write_bytes(b"x")
+        cur = conn.execute(
+            "INSERT INTO tracks (persistent_id, name, media_kind, location, play_count, "
+            "play_date, date_added, bookmarkable, bookmark_time, rating) "
+            "VALUES (?, ?, 'podcast', ?, ?, ?, ?, 1, ?, 80)",
+            (db.new_persistent_id(), name, str(path), plays, played, added, place))
+        conn.execute("UPDATE podcast_episodes SET track_id = ? WHERE id = ?",
+                     (cur.lastrowid, episode_id))
+        ids[name] = (cur.lastrowid, episode_id, path)
+    # One not from a feed (added by hand) never goes by itself.
+    conn.execute("INSERT INTO tracks (persistent_id, name, media_kind, date_added) "
+                 "VALUES ('00000000000000AA', 'mine', 'podcast', '2025-01-01T00:00:00Z')")
+    conn.commit()
+    assert podcasts.due_for_removal(conn, "2026-01-25T00:00:00Z") == []      # not yet
+    due = podcasts.due_for_removal(conn, "2026-01-29T00:00:00Z")
+    assert [d["name"] for d in due] == ["old played"]                         # 7 days after playing
+    due = podcasts.due_for_removal(conn, "2026-02-05T00:00:00Z", keep={ids["old played"][0]})
+    assert [d["name"] for d in due] == ["old unplayed"]      # 30 days after; (the one playing stays)
+    conn.execute("UPDATE tracks SET bookmark_time = 5000 WHERE id = ?", (ids["old unplayed"][0],))
+    assert podcasts.due_for_removal(conn, "2026-02-05T00:00:00Z",
+                                    keep={ids["old played"][0]}) == []      # partway through
+    conn.execute("UPDATE tracks SET bookmark_time = NULL WHERE id = ?", (ids["old unplayed"][0],))
+    due = podcasts.due_for_removal(conn, "2026-03-01T00:00:00Z")
+    assert {d["name"] for d in due} == {"old unplayed", "old played"}
+    assert podcasts.remove_episodes(conn, due) == 2
+    assert not ids["old played"][2].exists() and not ids["old unplayed"][2].exists()
+    assert library.load_track(conn, ids["old played"][0]) is None
+    kept = {e["id"]: e for e in podcasts.episodes(conn, feed_id)}[ids["old played"][1]]
+    assert (kept["plays"], kept["rating"], kept["track_id"]) == (2, 80, None) and kept["removed"]
+    # Never, and other numbers.
+    podcasts.set_removal_days(conn, None, 14)
+    assert podcasts.removal_days(conn) == (None, 14)
+    podcasts.set_removal_days(conn, None, None)
+    assert podcasts.due_for_removal(conn, "2030-01-01T00:00:00Z") == []
+
+
+def test_progress_of_long_items():
+    from luxtunes.ui import formatting
+    assert formatting.progress_text({"bookmarkable": 1, "bookmark_time": 1300,
+                                     "total_time": 3250, "media_kind": "podcast"}) == "40%"
+    assert formatting.progress_text({"media_kind": "podcast", "play_count": 1}) == "Played"
+    assert formatting.progress_text({"media_kind": "music", "play_count": 3}) == ""
+    assert formatting.progress_text({"bookmarkable": 0, "bookmark_time": 10,
+                                     "total_time": 100}) == ""
+
+
+
+def test_download_size(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    feed = podcasts.parse_feed(RSS, "https://example.org/feed.xml")
+    _, new = podcasts.save_feed(conn, feed)
+    # Episode 1 says 12,345 bytes; episode 2 says 99 (too small to be real): an
+    # hour at 128 kbps instead.
+    assert podcasts.download_size(conn, new) == 12_345 + 3_600_000 * 16
+    assert podcasts.download_size(conn, []) == 0

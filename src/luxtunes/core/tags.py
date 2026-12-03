@@ -110,7 +110,7 @@ def read_details(path: str) -> dict:
     from mutagen.mp4 import MP4
 
     details = {"format": "", "channels": "", "tag_version": "", "encoder": "",
-               "lyrics": "", "artworks": []}
+               "lyrics": "", "artworks": [], "comments": ""}
     info = audio.info
     channels = getattr(info, "channels", 0)
     details["channels"] = {1: "Mono", 2: "Stereo"}.get(channels, f"{channels} channels" if channels else "")
@@ -141,6 +141,7 @@ def read_details(path: str) -> dict:
             details["encoder"] = str(encoder.text[0])
         lyrics = tags.getall("USLT")
         details["lyrics"] = lyrics[0].text if lyrics else ""
+        details["comments"] = _id3_comment(tags)
         pictures = tags.getall("APIC")
         pictures.sort(key=lambda p: 0 if p.type == 3 else 1)    # front cover first
         details["artworks"] = [p.data for p in pictures]
@@ -205,6 +206,36 @@ def _write_id3_file(path, fields, lyrics, artworks):
     tags.save(path, v2_version=3)       # iPod-compatible
 
 
+# How mutagen describes the comment it reads from an ID3v1 tag.
+ID3V1_COMMENT = "ID3v1 Comment"
+
+
+def id3v1_comment(path: str) -> str:
+    """The comment in an MP3's old ID3v1 tag (its last 128 bytes), or "".
+
+    Quick, with no other tags read: for songs added before LuxTunes read these.
+    """
+    try:
+        with open(path, "rb") as f:
+            f.seek(-128, os.SEEK_END)
+            block = f.read(128)
+    except OSError:
+        return ""
+    if len(block) != 128 or not block.startswith(b"TAG"):
+        return ""
+    comment = block[97:127]
+    if comment[28] == 0:            # ID3v1.1: the last byte is the track number
+        comment = comment[:28]
+    return comment.split(b"\x00")[0].strip().decode("latin1")
+
+
+def _id3_comment(tags) -> str:
+    """The plain comment, else the old ID3v1 tag's, as iTunes showed it."""
+    comments = ([c for c in tags.getall("COMM") if not c.desc]
+                or [c for c in tags.getall("COMM") if c.desc == ID3V1_COMMENT])
+    return _first(comments[0]) if comments else ""
+
+
 # Sort frames that are officially v2.4-only, but are commonly written into v2.3
 # tags anyway (and iPods read). mutagen's v2.3 conversion would delete them.
 V23_SORT_FRAMES = ("TSOA", "TSOP", "TSOT")
@@ -250,9 +281,11 @@ def _fill_id3(tags, fields, lyrics, artworks):
             text = names.clean(fields[key])
             put(f"TXXX:{name}", TXXX(encoding=3, desc=name, text=[text]) if text else None)
     if "comments" in fields:
-        # Replace only the plain comment; other comment frames hold player data (iTunNORM,
-        # iTunSMPB, ...) in COMM frames with a description, and those stay.
-        for key in [k for k, f in tags.items() if k.startswith("COMM") and not f.desc]:
+        # Replace only the plain comment and the ID3v1 tag's (shown in its place when there
+        # is no plain one); other comment frames hold player data (iTunNORM, iTunSMPB, ...)
+        # in COMM frames with a description, and those stay.
+        for key in [k for k, f in tags.items()
+                    if k.startswith("COMM") and f.desc in ("", ID3V1_COMMENT)]:
             del tags[key]
         if fields["comments"]:
             tags.add(COMM(encoding=3, lang="eng", desc="", text=[fields["comments"]]))
@@ -514,9 +547,9 @@ def read_fields(path: str) -> dict:
             frames = tags.getall(f"TXXX:{name}")
             if frames:
                 fields[key] = _names([t for f in frames for t in f.text])
-        comments = [c for c in tags.getall("COMM") if not c.desc]
-        if comments:
-            fields["comments"] = _first(comments[0])
+        comment = _id3_comment(tags)
+        if comment:
+            fields["comments"] = comment
         uslt = tags.getall("USLT")
         lyrics = uslt[0].text if uslt else ""
         artworks = len(tags.getall("APIC"))

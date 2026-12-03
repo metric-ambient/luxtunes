@@ -91,6 +91,31 @@ def format_size(size: int | None) -> str:
     return f"{size / 1_000_000:.1f} MB"
 
 
+def long_duration(ms: int | None) -> str:
+    """A total length in words: 3120000 -> '52 min', 4320000 -> '1 hr 12 min'."""
+    minutes = round((ms or 0) / 60000)
+    if not minutes:
+        return "Less than 1 min" if ms else ""
+    hours, minutes = divmod(minutes, 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours} hr {minutes} min" if minutes else f"{hours} hr"
+
+
+def album_totals(tracks: list[dict]) -> list[str]:
+    """Under an album in Album List, one per line: how long it is, then (for
+    anything but music: podcasts, movies, TV shows, audiobooks, which take far
+    more room) how much space it takes. ['1 hr 12 min'], or
+    ['3 hr 40 min', '1.52 GB']."""
+    length = long_duration(sum(t.get("total_time") or 0 for t in tracks))
+    lines = [length] if length else []
+    if any((t.get("media_kind") or "music") != "music" for t in tracks):
+        size = format_size(sum(t.get("size") or 0 for t in tracks))
+        if size:
+            lines.append(size)
+    return lines
+
+
 def _n_of_m(number, count) -> str:
     """Track/disc numbers as shown: '3 of 12', or just '3'."""
     if not number:
@@ -111,11 +136,39 @@ def name_with_featured(track: dict) -> str:
     return f"{name} (ft. {', '.join(featured)})" if featured else name
 
 
+LONG_KINDS = ("podcast", "audiobook")
+
+
+def progress(track: dict) -> float | None:
+    """How far into it you are (0 to 1) while its place is remembered and it
+    isn't finished; 1 once a podcast or audiobook was played to the end; None
+    when there's nothing to show."""
+    total = track.get("total_time") or 0
+    position = track.get("bookmark_time") or 0
+    if track.get("bookmarkable") and total > 0 and 0 < position < total:
+        return min(position / total, 0.99)
+    if (track.get("media_kind") or "music") in LONG_KINDS and (track.get("play_count") or 0) > 0:
+        return 1.0
+    return None
+
+
+def progress_text(track: dict) -> str:
+    """"40%", "Played", or "" (the Progress column, and the Podcasts window)."""
+    done = progress(track)
+    if done is None:
+        return ""
+    if done >= 1:
+        return "Played"
+    return f"{max(1, int(done * 100))}%"
+
+
 def display_value(track: dict, key: str) -> str:
     """The text shown in a column for a track."""
     value = track.get(key)
     if key == "name":
         return name_with_featured(track)
+    if key == "progress":
+        return progress_text(track)
     if key == "total_time":
         return format_duration(value)
     if key in DATE_KEYS:
@@ -195,6 +248,8 @@ def sort_key(key: str):
         return lambda t: (sort_text(t.get(key)),) + _artist_key(t)
     if key in DATE_KEYS:
         return lambda t: (t.get(key) or "",) + _artist_key(t)
+    if key == "progress":
+        return lambda t: (-1 if progress(t) is None else progress(t),) + _artist_key(t)
     # Numbers: rating, plays, year, bit rate, time, enabled...
     return lambda t: (t.get(key) or 0,) + _artist_key(t)
 

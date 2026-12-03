@@ -151,8 +151,13 @@ for i in range(0, frames, 588):
 def fake_cdparanoia(tmp_path, monkeypatch, sectors):
     folder = tmp_path / "bin"
     folder.mkdir()
+    # The Python script is started by a small shell script, not a #! line: a
+    # #! line can't hold a path with a space in it (a project folder like
+    # "My Projects/LuxTunes").
+    code = folder / "fake_cdparanoia.py"
+    code.write_text(FAKE_CDPARANOIA.format(python=sys.executable, sectors=sectors))
     script = folder / "cdparanoia"
-    script.write_text(FAKE_CDPARANOIA.format(python=sys.executable, sectors=sectors))
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{code}" "$@"\n')
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
 

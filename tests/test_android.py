@@ -226,9 +226,12 @@ def _db(root):
     return closing(sqlite3.connect(root / "library.db"))
 
 
-def _changes(root, conn, playlists=(), tracks=(), library=None, added=None, edited=None):
+def _changes(root, conn, playlists=(), tracks=(), library=None, added=None, edited=None,
+             folders=None):
     lid = library if library is not None else sync.library_id(conn)
     data = {"version": 2, "library_id": lid, "tracks": list(tracks), "playlists": list(playlists)}
+    if folders is not None:
+        data["folders"] = list(folders)
     if added is not None:
         data["added_tracks"] = list(added)
     if edited is not None:
@@ -1510,3 +1513,80 @@ def test_podcast_details_from_the_phone_are_checked():
     assert spaced.podcast is None
     good = changes._added(_episode(), problems)
     assert good.podcast == (FEED, "episode-12") and not problems
+
+
+def test_places_and_podcast_settings_from_the_phone(tmp_path):
+    """changes.json: where you stopped in a podcast on the phone becomes the
+    place here; Podcast Settings changed there are taken as if set here; and
+    the library.db sent back carries this computer's settings."""
+    import json as json_
+
+    from luxtunes.core import db, podcasts
+    from luxtunes.core.android import changes as phone_changes
+    from luxtunes.core.android import sync as android_sync
+    conn = db.connect(tmp_path / "library.db")
+    conn.execute("INSERT INTO tracks (persistent_id, name, media_kind, bookmarkable, total_time) "
+                 "VALUES ('00000000000000B1', 'Episode', 'podcast', 1, 600000)")
+    conn.execute("INSERT INTO tracks (persistent_id, name, media_kind) "
+                 "VALUES ('00000000000000B2', 'A Song', 'music')")
+    conn.commit()
+    data = {"version": 2, "tracks": [
+        {"id": "00000000000000B1", "plays": 0, "position": 240000},
+        {"id": "00000000000000B2", "plays": 0, "position": 5000},          # remembers no place
+        {"id": "00000000000000B3", "position": -4}],
+        "podcast_settings": {"remove_unplayed_days": 10, "remove_played_days": None}}
+    (tmp_path / "changes.json").write_text(json_.dumps(data))
+    merged = phone_changes.read(tmp_path)
+    assert merged.positions == {"00000000000000B1": 240000, "00000000000000B2": 5000}
+    android_sync._apply_phone_positions(conn, merged)
+    android_sync._apply_phone_podcast_settings(conn, merged)
+    places = dict(conn.execute("SELECT persistent_id, bookmark_time FROM tracks"))
+    assert places == {"00000000000000B1": 240000, "00000000000000B2": None}
+    assert podcasts.removal_days(conn) == (10, None)
+    # A place changed again on the phone meanwhile stays for next time; the same one doesn't.
+    later = dict(data, tracks=[{"id": "00000000000000B1", "plays": 0, "position": 300000}])
+    left = phone_changes.emptied(merged, json_.dumps(later))
+    assert left["tracks"] == [{"id": "00000000000000B1", "plays": 0, "skips": 0,
+                               "position": 300000}]
+    assert "podcast_settings" not in left
+    bad = dict(data, podcast_settings={"remove_unplayed_days": "soon"})
+    (tmp_path / "changes.json").write_text(json_.dumps(bad))
+    merged = phone_changes.read(tmp_path)
+    assert merged.podcast_settings is None and merged.problems
+
+
+def test_playlist_folders_go_to_the_phone_and_come_back(tmp_path):
+    """library.db lists the folders and which folder each playlist is in; the
+    phone can make, rename, move and delete folders, and put playlists in them."""
+    conn = small_library(tmp_path)
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    outer = library.create_folder(conn)
+    library.move_playlist(conn, conn.execute("SELECT id FROM playlists WHERE name = 'Mix'"
+                                             ).fetchone()[0], outer)
+    run(conn, phone)
+    pid = lambda name: conn.execute("SELECT persistent_id FROM playlists WHERE name = ?",
+                                    (name,)).fetchone()[0]
+    with _db(root) as out:
+        assert out.execute("SELECT value FROM info WHERE key = 'playlist_folders'"
+                           ).fetchone() == ("1",)
+        assert out.execute("SELECT id, name, parent_id FROM playlist_folders").fetchall() == \
+            [(pid("untitled folder"), "untitled folder", None)]
+        assert out.execute("SELECT folder_id FROM playlists WHERE name = 'Mix'").fetchone() == \
+            (pid("untitled folder"),)
+    _changes(root, conn, folders=[
+        {"id": "0A0B0C0D0E0F1011", "action": "create", "name": "Road", "parent": None},
+        {"id": pid("untitled folder"), "action": "update", "name": "Moods",
+         "parent": "0A0B0C0D0E0F1011"}],
+        playlists=[{"id": pid("Mix"), "action": "update", "name": "Mix", "is_smart": 0,
+                    "items": [_pid(conn, "Rovers")], "folder": "0A0B0C0D0E0F1011"}])
+    run(conn, phone)
+    parent = lambda name: conn.execute(
+        "SELECT p.name FROM playlists c LEFT JOIN playlists p "
+        "ON c.parent_persistent_id = p.persistent_id WHERE c.name = ?", (name,)).fetchone()[0]
+    assert parent("Moods") == "Road" and parent("Mix") == "Road" and parent("Road") is None
+    _changes(root, conn, folders=[{"id": "0A0B0C0D0E0F1011", "action": "delete"}])
+    run(conn, phone)                                  # deleting a folder keeps what's in it
+    assert parent("Moods") is None and parent("Mix") is None
+    assert _list(conn, "Mix") == ["Rovers"]
+    assert conn.execute("SELECT COUNT(*) FROM playlists WHERE name = 'Road'").fetchone()[0] == 0

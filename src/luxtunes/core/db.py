@@ -23,7 +23,7 @@ from pathlib import Path
 from luxtunes.core.paths import data_home
 
 # Bump this when the schema changes, and add a step to _migrate().
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_info (
@@ -313,8 +313,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 first_seen  TEXT,
                 UNIQUE (feed_id, guid)
             )""")
+    if version < 16:
+        # A podcast episode removed from the library (by hand, or on its own
+        # after Podcast Settings' days) keeps what you did with it, so
+        # downloading it again brings that back: plays, when last played,
+        # where you were, the rating; and when it was removed on its own.
+        have = {r[1] for r in conn.execute("PRAGMA table_info(podcast_episodes)")}
+        for column in ("play_count INTEGER", "play_date TEXT", "bookmark_time INTEGER",
+                       "rating INTEGER", "removed TEXT"):
+            if column.split()[0] not in have:
+                conn.execute(f"ALTER TABLE podcast_episodes ADD COLUMN {column}")
     # Future schema changes go here:
-    # if version < 16:
+    # if version < 17:
     #     conn.execute("ALTER TABLE tracks ADD COLUMN ...")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

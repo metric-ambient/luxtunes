@@ -137,6 +137,18 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
     tab_checked = (f"background: {accent}; color: {on_accent}; border-radius: 6px;" if material
                    else f"background: transparent; color: {text}; border-radius: 0px; "
                         f"border-bottom: 3px solid {accent};")
+    # Room kept for that bar while not chosen, and as much above, so a chosen
+    # button's icon stays in the middle and doesn't move when the bar appears
+    # (Dark, Light).
+    tab_bar_room = "" if material else ("border-top: 3px solid transparent; "
+                                        "border-bottom: 3px solid transparent;")
+    # A chosen pill-shaped button (a device on the Devices screen): the whole
+    # pill in the accent (Material), or its outline gone for the same straight
+    # accent bar along the bottom as a tab (Dark, Light): never a curved line.
+    chip_checked = (f"background: {accent}; color: {on_accent}; border-radius: 12px;"
+                    if material else
+                    f"background: transparent; color: {text}; border: none; border-radius: 0px; "
+                    f"border-bottom: 3px solid {accent};")
     return {
         "light": light,
         "window": frame,
@@ -158,6 +170,8 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
         "toolbar_border": mix(toolbar, text, 0.2) if not material else mix(accent, "#000000", 0.25),
         "toolbar_text": toolbar_text,
         "tab_checked": tab_checked,
+        "chip_checked": chip_checked,
+        "tab_bar_room": tab_bar_room,
         "tab_on_text": on_accent if material else text,
         "media_bar": frame,
         "button_top": raised,
@@ -257,6 +271,7 @@ QToolButton#libraryTab, QToolButton#viewTab {
 QToolButton#viewTab { font-size: 10px; }
 QToolButton#libraryTab:hover:!checked, QToolButton#viewTab:hover:!checked { background: $button_top; }
 QToolButton#libraryTab:checked, QToolButton#viewTab:checked { $tab_checked font-weight: bold; }
+QToolButton#libraryTab:checked:hover, QToolButton#viewTab:checked:hover { $tab_checked }
 QWidget#mediaBar { background: $media_bar; border-top: 1px solid $toolbar_border; }
 QWidget#titleBar { background: $toolbar_top; }
 QLabel#titleText { color: $text_dim; }
@@ -271,9 +286,30 @@ QWidget#mediaBar QLabel { color: $text_dim; }
 QLabel#libraryStats { font-size: 11px; }
 QLabel#seekTime { font-size: 13px; }
 QLabel#artThumb { background: $panel_bg; color: $text_dim; }
+QWidget#mediaBar QLabel#nowTitle { color: $text; font-weight: bold; }
+QWidget#mediaBar QLabel#nowArtist { color: $text; font-size: 12px; }
+QWidget#mediaBar QLabel#nowAlbum { color: $text_dim; font-size: 12px; }
+QToolButton#artCornerButton {
+    background: rgba(0, 0, 0, 170); border: none; border-radius: 6px; padding: 0;
+}
+QToolButton#artCornerButton:hover { background: rgba(0, 0, 0, 220); }
+QToolButton#libraryTab::menu-indicator { image: none; width: 0px; }
+QWidget#screenHeader { background: $base; border-bottom: 1px solid $border; }
+QLabel#screenTitle { color: $text; font-size: 16px; font-weight: bold; }
+QToolButton#screenMore {
+    color: $text; border: 1px solid $button_border; border-radius: 8px; padding: 1px 8px;
+    background: $button_top; font-weight: bold;
+}
+QToolButton#screenMore::menu-indicator { image: none; width: 0px; }
+QToolButton#deviceChip {
+    color: $text; border: 1px solid $button_border; border-radius: 12px; padding: 2px 10px;
+    background: transparent;
+}
+QToolButton#deviceChip:hover:!checked { background: $button_top; }
+QToolButton#deviceChip:checked { $chip_checked font-weight: bold; }
 QToolButton#sleepToggle {
     background: transparent; border: none; border-radius: 6px; color: $text_dim;
-    font-size: 11px; padding: 2px 0px;
+    padding: 0px;
 }
 QToolButton#sleepToggle:checked { color: $highlight; }
 QToolButton#sleepToggle:hover { background: $button_top; }
@@ -293,7 +329,17 @@ QToolButton#barToggle {
     background: transparent; border: none; border-radius: 6px;
     min-width: 32px; min-height: 32px; icon-size: 22px;
 }
-QToolButton#barToggle:hover { background: $button_top; }
+/* The playlists button: narrow, and as tall as the library tabs beside it
+   (its size is set in main_window.py, not here: a stylesheet height leaves out
+   the borders, so the button would grow by them and its bar sit lower). */
+QToolButton#sidebarToggle {
+    background: transparent; border: none; border-radius: 6px; padding: 0px;
+    icon-size: 20px;
+    $tab_bar_room
+}
+QToolButton#barToggle:hover, QToolButton#sidebarToggle:hover:!checked { background: $button_top; }
+/* The playlists button is lit like a chosen tab while the playlists show. */
+QToolButton#sidebarToggle:checked { $tab_checked }
 QToolButton#sidebarHeaderButton { border: none; background: transparent; border-radius: 4px; }
 QToolButton#sidebarHeaderButton:hover { background: $sidebar_sel_inactive; }
 QSlider#seekSlider::groove:horizontal, QSlider#volumeSlider::groove:horizontal {
@@ -487,6 +533,7 @@ QFrame#lcd {
 QFrame#lcd QLabel { color: $lcd_text; background: transparent; }
 QLabel#lcdIdle { font-size: 20px; font-weight: bold; }
 QLabel#lcdTitle { font-weight: bold; }
+QLabel#lcdMessage { font-size: 12px; }
 QToolButton#lcdButton {
     color: $lcd_text; background: transparent; border: 1px solid $lcd_border; border-radius: 10px;
     font-weight: bold; padding: 0;
@@ -557,13 +604,6 @@ QHeaderView::section {
 }
 
 QWidget#leftPanel { background: $sidebar; border-right: 1px solid $border; }
-QLabel#artHeader {
-    background: $art_header;
-    color: $text;
-    border-top: 1px solid $border;
-    font-weight: bold;
-    padding: 1px;
-}
 QLabel#artImage { background: $art_bg; color: $text_dim; }
 QWidget#sidebarButtons { background: $art_header; border-top: 1px solid $border; }
 QToolButton#sidebarButton {

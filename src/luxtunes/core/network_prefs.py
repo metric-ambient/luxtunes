@@ -10,7 +10,7 @@ says when it connects, and the request is logged).
   track_info        Get Track Info Online… without the question
   lyrics            Get Lyrics Online… without the question
   cd_names          look up an inserted CD's names without the question
-  podcasts          Refresh Podcasts without the question
+  podcasts          Refresh podcasts without the question (shown in Podcast Settings)
   podcasts_startup  …and refresh them when LuxTunes starts (needs podcasts)
   wifi_sync         let phones paired by USB sync over the local network (LuxTunes
                     listens while it is open)

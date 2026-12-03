@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import logging
 import os
+import ssl
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,6 +51,28 @@ def _tell(url: str) -> None:
             listener(host)
         except Exception:               # a listener's problem mustn't stop the request
             log.exception("network listener failed")
+
+
+def tls_context() -> ssl.SSLContext:
+    """How LuxTunes checks that a site is who it says it is (its certificate).
+
+    On Windows this uses Windows' own certificate checking (the truststore
+    package). Python's usual check there only reads the certificates Windows
+    happens to have stored already, and Windows fetches some of them only when
+    it checks a site itself, so a site could fail with "unable to get local
+    issuer certificate" though it is fine. Elsewhere, and if truststore is
+    missing, Python's usual check is used. Either way, certificates and host
+    names are always checked."""
+    if sys.platform == "win32":
+        try:
+            import truststore
+            return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        except Exception as error:          # missing or broken: Python's own check instead
+            log.warning("truststore unavailable (%s): using Python's certificate check", error)
+    return ssl.create_default_context()
+
+
+_tls = tls_context()
 
 
 class NotApproved(Exception):
@@ -82,7 +106,7 @@ class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_opener = urllib.request.build_opener(_CheckedRedirects)
+_opener = urllib.request.build_opener(_CheckedRedirects, urllib.request.HTTPSHandler(context=_tls))
 
 
 def request(url: str, accept: str = "application/json",
@@ -120,7 +144,8 @@ class _SecureRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_podcast_opener = urllib.request.build_opener(_SecureRedirects)
+_podcast_opener = urllib.request.build_opener(_SecureRedirects,
+                                              urllib.request.HTTPSHandler(context=_tls))
 
 
 def open_podcast_url(url: str, accept: str = "*/*", timeout: float = 30):

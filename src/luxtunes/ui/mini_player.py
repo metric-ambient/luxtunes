@@ -6,12 +6,12 @@ song and its controls, no artwork, while the main window is minimized.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QStyle, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 from luxtunes.ui.formatting import format_duration, name_with_featured
-from luxtunes.ui.widgets import JumpSlider, ScrollingLabel, themed_icon
+from luxtunes.ui.widgets import JumpSlider, ScrollingLabel
 
 
 class MiniPlayer(QWidget):
@@ -30,18 +30,15 @@ class MiniPlayer(QWidget):
         QShortcut(QKeySequence("Ctrl+W"), self).activated.connect(self.close)
         QShortcut(QKeySequence("Space"), self).activated.connect(self.play_clicked)
 
-        icon = themed_icon
-        self.prev_button = self._button(
-            icon(["media-skip-backward"], QStyle.StandardPixmap.SP_MediaSkipBackward), "Previous")
-        self.play_button = self._button(
-            icon(["media-playback-start"], QStyle.StandardPixmap.SP_MediaPlay), "Play")
-        self.next_button = self._button(
-            icon(["media-skip-forward"], QStyle.StandardPixmap.SP_MediaSkipForward), "Next")
-        self._play_icon = self.play_button.icon()
-        self._pause_icon = icon(["media-playback-pause"], QStyle.StandardPixmap.SP_MediaPause)
-        self.restore_button = self._button(
-            icon(["view-fullscreen", "window-maximize"], QStyle.StandardPixmap.SP_TitleBarMaxButton),
-            "Show the LuxTunes window")
+        self.prev_button = self._button(None, "Previous")
+        self.play_button = self._button(None, "Play")
+        self.next_button = self._button(None, "Next")
+        self.restore_button = self._button(None, "Show the LuxTunes window")
+        self._playing = False
+        self._icon_shapes = {self.prev_button: "skip_previous", self.next_button: "skip_next",
+                             self.restore_button: "grow"}
+        self._label_shapes = {}
+        self._set_icons()
 
         # Names too long for the window scroll sideways.
         self.title = ScrollingLabel("LuxTunes")
@@ -103,7 +100,8 @@ class MiniPlayer(QWidget):
     @staticmethod
     def _button(icon, tooltip) -> QToolButton:
         button = QToolButton()
-        button.setIcon(icon)
+        if icon is not None:
+            button.setIcon(icon)
         button.setToolTip(tooltip)
         button.setAutoRaise(True)
         return button
@@ -130,7 +128,22 @@ class MiniPlayer(QWidget):
         self.elapsed.setText(format_duration(position))
         self.remaining.setText("-" + format_duration(max(0, duration - position)))
 
+    def _set_icons(self):
+        """The controls in the app's line icons, in the theme's colors."""
+        from luxtunes.ui import line_icons, theme
+        line_icons.set_media_icons(self._icon_shapes, self._label_shapes)
+        color = theme.current["text"]
+        self._play_icon = line_icons.icon("play", color, 20)
+        self._pause_icon = line_icons.icon("pause", color, 20)
+        self.play_button.setIcon(self._pause_icon if self._playing else self._play_icon)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange and hasattr(self, "_icon_shapes"):
+            self._set_icons()                    # a new look: its colors
+
     def set_playing(self, playing: bool):
+        self._playing = playing
         self.play_button.setIcon(self._pause_icon if playing else self._play_icon)
         self.play_button.setToolTip("Pause" if playing else "Play")
 

@@ -22,10 +22,10 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QStyle, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 from luxtunes.ui.formatting import format_duration
-from luxtunes.ui.widgets import JumpSlider, themed_icon
+from luxtunes.ui.widgets import JumpSlider
 
 SKIP_MS = 10_000
 HIDE_DELAY_MS = 2500
@@ -139,22 +139,23 @@ class VideoPanel(QWidget):
         self.controls = QFrame(self)
         self.controls.setObjectName("videoControls")
         self.controls.installEventFilter(self)
-        sp = QStyle.StandardPixmap
-        self.prev_button = self._button(themed_icon(["media-skip-backward"], sp.SP_MediaSkipBackward), "Previous")
-        self.rewind_button = self._button(themed_icon(["media-seek-backward"], sp.SP_MediaSeekBackward), "Back 10 seconds")
-        self.play_button = self._button(themed_icon(["media-playback-pause"], sp.SP_MediaPause), "Play / Pause")
-        self.forward_button = self._button(themed_icon(["media-seek-forward"], sp.SP_MediaSeekForward), "Forward 10 seconds")
-        self.next_button = self._button(themed_icon(["media-skip-forward"], sp.SP_MediaSkipForward), "Next")
-        self.full_button = self._button(themed_icon(["view-fullscreen"], sp.SP_TitleBarMaxButton), "Full Screen (F)")
-        self._pause_icon = self.play_button.icon()
-        self._play_icon = themed_icon(["media-playback-start"], sp.SP_MediaPlay)
+        self.prev_button = self._button(None, "Previous")
+        self.rewind_button = self._button(None, "Back 10 seconds")
+        self.play_button = self._button(None, "Play / Pause")
+        self.forward_button = self._button(None, "Forward 10 seconds")
+        self.next_button = self._button(None, "Next")
+        self.full_button = self._button(None, "Full Screen (F)")
 
         self.volume = JumpSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
         self.volume.setFixedWidth(90)
         quiet, loud = QLabel(), QLabel()
-        quiet.setPixmap(self.style().standardIcon(sp.SP_MediaVolumeMuted).pixmap(14, 14))
-        loud.setPixmap(self.style().standardIcon(sp.SP_MediaVolume).pixmap(14, 14))
+        self._playing = True                     # (it starts with the video playing)
+        self._icon_shapes = {self.prev_button: "skip_previous", self.rewind_button: "fast_rewind",
+                             self.forward_button: "fast_forward", self.next_button: "skip_next",
+                             self.full_button: "grow"}
+        self._label_shapes = {quiet: "volume_low", loud: "volume"}
+        self._set_icons()
 
         # Volume on the left, full screen on the right, both the same width so
         # the transport buttons sit in the middle.
@@ -230,7 +231,8 @@ class VideoPanel(QWidget):
     def _button(icon, tooltip) -> QToolButton:
         button = QToolButton()
         button.setObjectName("videoButton")
-        button.setIcon(icon)
+        if icon is not None:
+            button.setIcon(icon)
         button.setToolTip(tooltip)
         button.setAutoRaise(True)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -253,7 +255,22 @@ class VideoPanel(QWidget):
         self.elapsed.setText(format_duration(position))
         self.remaining.setText("-" + format_duration(max(0, duration - position)))
 
+    def _set_icons(self):
+        """The controls in the app's line icons, in the theme's colors."""
+        from luxtunes.ui import line_icons, theme
+        line_icons.set_media_icons(self._icon_shapes, self._label_shapes)
+        color = theme.current["text"]
+        self._play_icon = line_icons.icon("play", color, 20)
+        self._pause_icon = line_icons.icon("pause", color, 20)
+        self.play_button.setIcon(self._pause_icon if self._playing else self._play_icon)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange and hasattr(self, "_icon_shapes"):
+            self._set_icons()                    # a new look: its colors
+
     def set_playing(self, playing: bool):
+        self._playing = playing
         self.play_button.setIcon(self._pause_icon if playing else self._play_icon)
 
     def set_volume(self, value: int):

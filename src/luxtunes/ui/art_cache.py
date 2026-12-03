@@ -23,8 +23,8 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QSize, Qt, Signal
-from PySide6.QtGui import QImage, QImageReader, QPixmap
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QImage, QPixmap
 
 from luxtunes.core import artwork
 from luxtunes.core.paths import cache_home, find_file, make_private
@@ -52,16 +52,16 @@ def _thumbnail_name(path: str, size: int) -> str | None:
 
 
 def _decode(data: bytes, size: int) -> QImage | None:
-    """The picture scaled to fit size x size. Big JPEGs are decoded straight
-    at a smaller size, which is much faster than decoding them whole."""
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-    reader = QImageReader(buffer)
-    original = reader.size()
-    if original.isValid() and (original.width() > size or original.height() > size):
-        reader.setScaledSize(original.scaled(QSize(size, size), Qt.AspectRatioMode.KeepAspectRatio))
-    image = reader.read()
+    """The picture scaled to fit size x size.
+
+    Decoded with QImage.fromData, never through a QBuffer made here: this
+    runs on background threads, and Qt reading a QBuffer made from Python
+    calls back into Python for each read (to see whether Python changed how
+    it reads), which needs Python's lock. If the window's thread was decoding
+    a picture at that moment (holding Python's lock, waiting for Qt's), both
+    waited for each other for ever: LuxTunes froze as a song changed (the
+    window's thread in ArtworkPane.set_image, this reading the picture's size)."""
+    image = QImage.fromData(data)
     if image.isNull():
         return None
     if image.width() != size and image.height() != size:   # small art is scaled up, as before

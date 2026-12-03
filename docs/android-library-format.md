@@ -53,13 +53,14 @@ lacked the smart playlist rules, the extra song details, and the reference table
 |---|---|
 | `info` | `key`, `value`: `format_version` (now `2`), `library_id`, `library_name`, `library_name_declined` (only after a rename from the phone was turned down), `luxtunes_version`, `synced_at`, `equalizer_on`, `equalizer_preset`, `equalizer_from_phone` |
 | `tracks` | `id`, `path`, `artwork`, then the song details below |
-| `playlists` | `id`, `name`, `is_smart`, `position` (sidebar order), `file` (its .m3u8, relative to `LuxTunes`), `smart_info`, `smart_criteria` |
+| `playlists` | `id`, `name`, `is_smart`, `position` (sidebar order), `file` (its .m3u8, relative to `LuxTunes`), `smart_info`, `smart_criteria`, `folder_id` (the folder it's in, or empty) |
+| `playlist_folders` | `id`, `name`, `parent_id` (the folder it's in, or empty), `position` (A-Z) |
 | `playlist_items` | `playlist_id`, `position`, `track_id` |
 | `reference_playlists` | `id`, `name`, `is_smart`, `is_folder` |
 | `reference_items` | `playlist_id`, `track_id` |
 | `equalizer_presets` | `name`, `position`, `preamp`, `band_32`, `band_64`, `band_125`, `band_250`, `band_500`, `band_1k`, `band_2k`, `band_4k`, `band_8k`, `band_16k` |
 | `podcast_feeds` | `url`, `title`, `author`, `description`, `image_url`, `added` (LuxTunes 0.9.8 and newer) |
-| `podcast_episodes` | `feed_url`, `guid`, `title`, `description`, `url`, `published`, `size`, `duration` (ms), `track_id` (the episode's `id` when it's in the library, else empty) |
+| `podcast_episodes` | `feed_url`, `guid`, `title`, `description`, `url`, `published`, `size`, `duration` (ms), `track_id` (the episode's `id` when it's in the library, else empty), `plays`, `position` (ms: where you stopped), `removed` (when Podcast Settings removed it, else empty) (the last three from LuxTunes 0.9.9) |
 
 - `id` is the song's persistent ID: 16 hexadecimal digits that never change for that
   song. Use it to match songs between syncs and in `changes.json`.
@@ -69,6 +70,14 @@ lacked the smart playlist rules, the extra song details, and the reference table
   from a different library and stored plays should not be carried over.
 - `playlist_items` lists only songs that are on the phone, also for smart playlists
   (their current songs, so players that don't understand rules still work).
+
+### Playlist folders
+
+Added in LuxTunes 0.9.9, within format version 2 (`info.playlist_folders` is `1`).
+`playlist_folders` lists every playlist folder in the library, A-Z, nested by
+`parent_id`; `playlists.folder_id` says which folder a playlist is in (empty: the top
+level). A folder may hold no synced playlists, or only other folders. Older players can
+ignore both and show the playlists as one list.
 
 ### Smart playlists
 
@@ -110,6 +119,15 @@ Added in LuxTunes 0.7.0, within format version 2 (only new columns, a new table,
   `podcast_feeds` lists every podcast subscribed to in LuxTunes, and `podcast_episodes`
   every episode their feeds list, downloaded or not, so a player can show them and check
   the feeds itself.
+- `info.positions` is `1` from LuxTunes 0.9.9 on: this LuxTunes takes where you stopped
+  in a podcast or audiobook on the phone (`tracks`' `position`, below) and Podcast
+  Settings changed there (`podcast_settings`, below). `info.podcast_remove_unplayed_days`
+  and `info.podcast_remove_played_days` are its Podcast Settings: after how many days an
+  unplayed episode (counted from when it was downloaded) or a played one (played to the
+  end; counted from when it was last played) is removed, or empty for never (both start
+  empty: off). An episode
+  partway through is never removed. LuxTunes removes them from its library and its disk;
+  the next sync then takes them off the phone.
 - `info.phone_edits` is `1` from LuxTunes 0.8.2 on: this LuxTunes takes song details
   edited on the phone (`edited_tracks`, below). A player can drop its own copy of the
   edits once a `library.db` arrives after they were sent: it already has the new values.
@@ -256,7 +274,7 @@ when the player knows them, the feed and the episode's `guid` from the feed:
 
 - Podcasts subscribed to or unsubscribed from on the phone (LuxTunes 0.9.8 and newer).
   For the same `library_id`, LuxTunes does the same, without going online: a new
-  subscription's episodes are read at its next Refresh Podcasts. Unsubscribing keeps the
+  subscription's episodes are read at its next Refresh. Unsubscribing keeps the
   episodes already downloaded.
 - `url` must start with `https://`; an entry that isn't understood is skipped and listed
   in the sync's problems. A different `library_id` skips the whole list.
@@ -307,8 +325,22 @@ when the player knows them, the feed and the episode's `guid` from the feed:
   the library's counts.
 - `rating` (0–100) is included only for songs rated on the device. It replaces the
   library's rating.
+- `position` (milliseconds; LuxTunes 0.9.9 and newer, when `info.positions` is `1`) is
+  where you stopped in an item that remembers its place (`bookmarkable`), included only
+  when it changed on the device since the last sync. It replaces the library's
+  `bookmark_time`; 0 means back at the start.
 - Every field except `id` may be left out. Tracks merge whatever `library_id` says
   (they're matched by ID).
+
+### podcast_settings
+
+```json
+"podcast_settings": {"remove_unplayed_days": 30, "remove_played_days": null}
+```
+
+Podcast Settings changed on the device (LuxTunes 0.9.9 and newer, when `info.positions`
+is `1`): whole days from 1 to 3650, or `null` for never. Taken as if set in LuxTunes.
+Send it once after a change; it's emptied with the rest.
 
 ### playlists
 
@@ -329,10 +361,32 @@ when the player knows them, the feed and the episode's `guid` from the feed:
   library. A playlist never switches between plain and smart.
 - `delete`: deletes a playlist LuxTunes sent to this phone (its songs stay). LuxTunes
   always asks first; if the answer is no, the playlist is kept and goes back to the phone.
-- Only playlists LuxTunes sent are changed: never folders, the hidden Library list or
-  the library's sections. Entries that can't be read (bad IDs, unreadable rules) are
+- `folder` (optional, when `info.playlist_folders` is `1`): the ID of the folder the
+  playlist goes in, or `null` for the top level. Leave it out to keep the playlist where
+  it is. An unknown folder ID means the top level.
+- Only playlists LuxTunes sent are changed: never the hidden Library list or the
+  library's sections (folders change through `folders`, below). Entries that can't be read (bad IDs, unreadable rules) are
   skipped and listed in the sync's problems, never stored.
 - When both sides changed a playlist between syncs, the phone's version wins.
+
+### folders
+
+```json
+"folders": [{"id": "0A0B0C0D0E0F1011", "action": "create", "name": "Road", "parent": null}]
+```
+
+Playlist folders made, renamed, moved or deleted on the device (LuxTunes 0.9.9 and newer,
+when `info.playlist_folders` is `1`). Applied for the same `library_id` only, before
+`playlists`, so a playlist can go into a folder made in the same file.
+
+- `create`: a new folder (the player makes a random ID, 16 hex digits) in `parent`
+  (`null`: the top level).
+- `update`: rename it (`name`) and put it in `parent`. A folder can't go into itself or
+  a folder inside it; then it stays where it was, and the sync says so.
+- `delete`: the folder goes, and what was in it (playlists and folders) moves up one
+  level. Nothing else is deleted, so LuxTunes doesn't ask first.
+- At most one entry per folder, with its final state since the last sync. Entries that
+  can't be read are skipped and listed in the sync's problems.
 
 ### Emptying the file
 

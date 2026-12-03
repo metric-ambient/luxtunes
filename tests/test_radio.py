@@ -148,3 +148,23 @@ def test_forgetting_the_mix_keeps_likes_and_dislikes(tmp_path):
     radio.forget(conn)
     assert radio.current(conn) is None and radio.tracks(conn) == []
     assert [t["id"] for t in radio.feedback_tracks(conn)] == [liked["id"]]
+
+
+def test_songs_without_a_genre_borrow_their_artists(tmp_path):
+    """A song with no genre counts, for the mix, as having the genre its
+    artist's other songs have: it can start a mix that finds that genre, and
+    it turns up on mixes of that genre. Nothing is written to the songs."""
+    conn = small_library(tmp_path)
+    for i in range(6):
+        conn.execute("INSERT INTO tracks (persistent_id, name, artist, album, genre, location, "
+                     "media_kind) VALUES (?, ?, 'Jazz artist 1', 'Untagged Album', NULL, ?, 'music')",
+                     (f"{900 + i:016X}", f"Untagged song {i}", f"/music/u{i}.mp3"))
+    conn.commit()
+    lent = {t["name"]: t["genre"] for t in radio.borrowed_genres(library.load_tracks(conn))}
+    assert lent["Untagged song 0"] == "Jazz" and lent["Metalcore song 0"] == "Metalcore"
+    assert song(conn, "Untagged song 0")["genre"] is None                # not saved
+    r = radio.start(conn, "song", song(conn, "Untagged song 0"), rng=random.Random(2))
+    picked = [g for g in genres_of(conn) if g]
+    assert r.genre_ids and picked.count("Jazz") > len(picked) * 0.6      # a jazz mix
+    radio.start(conn, "song", song(conn, "Jazz song 3"), rng=random.Random(3))
+    assert any(t["name"].startswith("Untagged") for t in radio.tracks(conn))   # and it's on one

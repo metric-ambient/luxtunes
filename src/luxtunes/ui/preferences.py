@@ -97,6 +97,30 @@ def ask_windows_firewall(conn) -> None:
         pass
 
 
+# Shown in Podcast Settings, with the rest of podcasts, not on the Network tab.
+PODCAST_FEATURES = ("podcasts", "podcasts_startup")
+
+
+def confirm_going_online(parent, feature: str) -> bool:
+    """Before something may go online (or on the local network) without asking:
+    say plainly what it means and what it sends. True after a yes."""
+    if feature in network_prefs.LOCAL:
+        title = "Allow Wi-Fi Sync"
+        first = (f"You are choosing to allow “{network_prefs.FEATURES[feature]}” on your "
+                 "local network.")
+    else:
+        title = "Allow LuxTunes to Go Online"
+        first = (f"You are choosing to let LuxTunes connect to the internet for “"
+                 f"{network_prefs.FEATURES[feature]}” without asking each time.")
+    answer = QMessageBox.question(
+        parent, title,
+        f"{first}\n\n{network_prefs.SENDS[feature]}\n\nYou can turn this off again at any "
+        "time.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.Cancel)
+    return answer == QMessageBox.StandardButton.Yes
+
+
 class PreferencesDialog(QDialog):
     def __init__(self, conn, parent=None, settings: QSettings | None = None):
         super().__init__(parent)
@@ -370,20 +394,24 @@ class PreferencesDialog(QDialog):
         self.network_boxes: dict[str, QCheckBox] = {}
         allowed = network_prefs.all_allowed(self.conn)
         for feature, text in network_prefs.FEATURES.items():
+            if feature in PODCAST_FEATURES:
+                continue                    # in Podcast Settings, with the rest of podcasts
             box = QCheckBox(text)
             box.setChecked(allowed[feature])
             box.setToolTip(network_prefs.SENDS[feature])
             box.toggled.connect(lambda on, f=feature, b=box: self._network_toggled(f, b, on))
-            if feature == "podcasts_startup":
-                indent = QHBoxLayout()
-                indent.addSpacing(24)
-                indent.addWidget(box)
-                indent.addStretch(1)
-                layout.addLayout(indent)
-            else:
-                layout.addWidget(box)
+            layout.addWidget(box)
             self.network_boxes[feature] = box
-        self.network_boxes["podcasts_startup"].setEnabled(allowed["podcasts"])
+        # Podcasts: refreshing without asking (and at startup) is set in Podcast Settings.
+        podcast_row = QHBoxLayout()
+        self.podcast_network_note = QLabel()
+        self._show_podcast_network()
+        podcast_settings = QPushButton("Podcast Settings…")
+        podcast_settings.clicked.connect(self._open_podcast_settings)
+        podcast_row.addWidget(self.podcast_network_note)
+        podcast_row.addWidget(podcast_settings)
+        podcast_row.addStretch(1)
+        layout.addLayout(podcast_row)
         note = QLabel("Song info and lyrics still only look up the songs you choose (right-click "
                       "→ Get Track Info Online… or Get Lyrics Online…); ticking them just skips the "
                       "question. Updates are never installed without asking.")
@@ -396,34 +424,23 @@ class PreferencesDialog(QDialog):
 
     def _network_toggled(self, feature: str, box: QCheckBox, on: bool):
         """Turning one on: say plainly what it means, and only keep it on after a yes."""
-        if feature == "podcasts":
-            startup = self.network_boxes.get("podcasts_startup")
-            if startup is not None:
-                startup.setEnabled(on)
-                if not on:
-                    startup.setChecked(False)
-        if not on:
-            return
-        if feature in network_prefs.LOCAL:
-            title = "Allow Wi-Fi Sync"
-            first = (f"You are choosing to allow “{network_prefs.FEATURES[feature]}” on your "
-                     "local network.")
-        else:
-            title = "Allow LuxTunes to Go Online"
-            first = (f"You're choosing to let LuxTunes connect to the internet for “"
-                     f"{network_prefs.FEATURES[feature]}” without asking each time.")
-        answer = QMessageBox.question(
-            self, title,
-            f"{first}\n\n{network_prefs.SENDS[feature]}\n\nYou can turn this off here at any "
-            "time.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel)
-        if answer != QMessageBox.StandardButton.Yes:
+        if on and not confirm_going_online(self, feature):
             box.blockSignals(True)
             box.setChecked(False)
             box.blockSignals(False)
-            if feature == "podcasts":
-                self.network_boxes["podcasts_startup"].setEnabled(False)
+
+    def _show_podcast_network(self):
+        refresh = network_prefs.allowed(self.conn, "podcasts")
+        startup = network_prefs.allowed(self.conn, "podcasts_startup")
+        self.podcast_network_note.setText(
+            "Podcasts: " + ("refreshed without asking, and when LuxTunes starts" if startup
+                            else "refreshed without asking" if refresh
+                            else "refreshing asks first") + ".")
+
+    def _open_podcast_settings(self):
+        from luxtunes.ui.podcast_window import PodcastSettingsDialog
+        PodcastSettingsDialog(self.conn, self).exec()
+        self._show_podcast_network()
 
     def _change_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Change LuxTunes Media Folder Location",

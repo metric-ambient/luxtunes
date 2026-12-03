@@ -5,7 +5,10 @@ How songs are picked (everything is worked out here, from the library on
 this computer; nothing is saved but the radio itself and your likes):
 
 - Genre closeness is the backbone (core/genres.py): how close a song's
-  genres are to the radio's.
+  genres are to the radio's. A song with no genre counts, for building the
+  mix only, as having the genre its artist's other songs have most
+  (borrowed_genres): so an artist whose newer albums have no genre still
+  starts a mix, and still turns up on one. Nothing is written to the songs.
 - Your own listening adds to it: songs in the same playlists as the
   starting songs, songs you play and rate, the same artist, a similar year.
 - Discover sets your listening aside: songs you rarely or never play
@@ -172,7 +175,7 @@ def refresh(conn: sqlite3.Connection, discover: bool | None = None,
 
 
 def _fill(conn, radio: Radio, rng) -> Radio:
-    library_tracks = library.load_tracks(conn, media_kind="music")
+    library_tracks = borrowed_genres(library.load_tracks(conn, media_kind="music"))
     seed = next((t for t in library_tracks if t["id"] == radio.seed_id), None) \
         or library.load_track(conn, radio.seed_id)
     seeds = seed_tracks(library_tracks, radio.kind, seed)
@@ -193,7 +196,7 @@ def extend(conn: sqlite3.Connection, count: int = TOP_UP,
     radio = current(conn)
     if radio is None:
         return []
-    library_tracks = library.load_tracks(conn, media_kind="music")
+    library_tracks = borrowed_genres(library.load_tracks(conn, media_kind="music"))
     seed = next((t for t in library_tracks if t["id"] == radio.seed_id), None)
     if seed is None:
         return []
@@ -224,6 +227,30 @@ def save_as_playlist(conn: sqlite3.Connection) -> int | None:
 
 
 # ---- Which songs ---------------------------------------------------------------------
+
+def borrowed_genres(library_tracks: list[dict]) -> list[dict]:
+    """The songs, with each one that has no genre given (in a copy) the genre
+    its artist's other songs have most, for building a mix. Songs with a
+    genre, and songs whose artist has none anywhere, are as they were."""
+    by_artist: dict[str, Counter] = defaultdict(Counter)
+    for track in library_tracks:
+        genre = (track.get("genre") or "").strip()
+        if genre:
+            for who in _who(track):
+                by_artist[who][genre] += 1
+    if not by_artist:
+        return library_tracks
+    result = []
+    for track in library_tracks:
+        if not (track.get("genre") or "").strip():
+            counts: Counter = Counter()
+            for who in _who(track):
+                counts.update(by_artist.get(who, {}))
+            if counts:
+                track = dict(track, genre=counts.most_common(1)[0][0])
+        result.append(track)
+    return result
+
 
 def _who(track: dict) -> set[str]:
     """Everyone a song is by (casefolded): Artist, Album Artist and each of its Artists."""

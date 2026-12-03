@@ -675,7 +675,8 @@ class InfoDialog(QDialog):
 
         for key, edit in self.edits.items():
             edit.setText(_text(track.get(key)))
-        self.comments.setPlainText(_text(track.get("comments")))
+        # A song added before LuxTunes read ID3v1 comments shows its file's comment.
+        self.comments.setPlainText(_text(track.get("comments")) or details.get("comments", ""))
         self.genre.setText(_text(track.get("genre")))
         # A song by "Lümen & Grayfield" when both have songs of their own: offer
         # them as its Artists. OK saves it; clearing the pills doesn't.

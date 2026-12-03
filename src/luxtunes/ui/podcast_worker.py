@@ -1,6 +1,6 @@
 """Podcasts, in the background so the window stays usable: reading feeds, then
 downloading episodes. Only started after you said yes to going online (or
-turned on Preferences → Network → Refresh podcasts without asking). The
+turned on Podcast Settings → Refresh podcasts without asking). The
 library itself is only changed on the main thread (MainWindow), from what
 these report."""
 

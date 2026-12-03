@@ -11,7 +11,12 @@ Network.
     newest one is downloaded.
   * Refresh: each feed is read again; episodes that weren't there before are
     downloaded. Older episodes stay listed (Podcasts window) to download by hand.
-  * An episode you delete from your library isn't downloaded again.
+  * An episode you delete from your library isn't downloaded again. It
+    keeps its plays, where you were, and its rating, so downloading it again
+    by hand brings them back.
+  * Old episodes go on their own (Podcast Settings): unplayed ones some days
+    after they were downloaded, played ones some days after they were played
+    to the end (removal_days, due_for_removal, remove_episodes).
   * Unsubscribing keeps the episodes you downloaded.
 
 Downloaded episodes go in the LuxTunes Media folder (Podcasts/<podcast>/) and
@@ -318,8 +323,14 @@ def feed(conn: sqlite3.Connection, feed_id: int) -> dict | None:
 
 
 def episodes(conn: sqlite3.Connection, feed_id: int) -> list[dict]:
-    rows = conn.execute("SELECT * FROM podcast_episodes WHERE feed_id = ? "
-                        "ORDER BY published DESC, id DESC", (feed_id,)).fetchall()
+    """A feed's episodes, newest first. Each also has `plays`, `position` and
+    `total`: from the library while it's downloaded, else what it kept."""
+    rows = conn.execute(
+        "SELECT e.*, COALESCE(t.play_count, e.play_count, 0) AS plays, "
+        "COALESCE(t.bookmark_time, e.bookmark_time, 0) AS position, "
+        "COALESCE(t.total_time, e.duration, 0) AS total "
+        "FROM podcast_episodes e LEFT JOIN tracks t ON t.id = e.track_id "
+        "WHERE e.feed_id = ? ORDER BY e.published DESC, e.id DESC", (feed_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -424,6 +435,28 @@ def newest(conn: sqlite3.Connection, episode_ids: list[int], count: int = 1) -> 
     return [r[0] for r in rows]
 
 
+def to_download_automatically(conn: sqlite3.Connection, feed_id: int, episode_ids: list[int],
+                              checked_before: bool) -> list[int]:
+    """Of the episodes a refresh found that weren't listed before, the ones to
+    download without being asked: only those released since you subscribed.
+    Older ones (a podcast subscribed to on the phone, read here for the first
+    time; a feed that lists its back catalogue again) stay listed in
+    File → Podcasts…, to download by hand. An episode without a date counts
+    as new only if this feed was read here before.
+    checked_before: the feed had been read here before this refresh."""
+    if not episode_ids:
+        return []
+    row = conn.execute("SELECT added FROM podcast_feeds WHERE id = ?", (feed_id,)).fetchone()
+    since = row[0] if row else None
+    if not since:
+        return []
+    marks = ",".join("?" for _ in episode_ids)
+    rows = conn.execute(f"SELECT id, published FROM podcast_episodes WHERE id IN ({marks}) "
+                        "ORDER BY published DESC, id DESC", tuple(episode_ids))
+    return [episode_id for episode_id, published in rows
+            if (published >= since if published else checked_before)]
+
+
 @dataclass
 class Download:
     """One episode to download (made on the main thread, used by the worker)."""
@@ -479,5 +512,119 @@ def add_downloaded(conn: sqlite3.Connection, episode_id: int, path: str,
     track_id = add_files.add_file(conn, path, copy=False, root=organize.media_folder(conn),
                                   details=details, fallback=fallback, file_it=False)
     with conn:
-        conn.execute("UPDATE podcast_episodes SET track_id = ? WHERE id = ?", (track_id, episode_id))
+        conn.execute("UPDATE podcast_episodes SET track_id = ?, removed = NULL WHERE id = ?",
+                     (track_id, episode_id))
+        # Downloaded again: what you did with it before comes back.
+        kept = {key: row[key] for key in ("play_count", "play_date", "bookmark_time", "rating")
+                if row[key]}
+        if kept:
+            conn.execute(f"UPDATE tracks SET {', '.join(k + ' = ?' for k in kept)} WHERE id = ?",
+                         (*kept.values(), track_id))
     return track_id
+
+
+def download_size(conn: sqlite3.Connection, episode_ids: list[int]) -> int:
+    """About how many bytes these episodes take: the size the feed gives, or
+    (when it gives none) worked out from the length at 128 kbps."""
+    if not episode_ids:
+        return 0
+    total = 0
+    for start in range(0, len(episode_ids), 500):
+        chunk = episode_ids[start:start + 500]
+        rows = conn.execute(f"SELECT size, duration FROM podcast_episodes WHERE id IN "
+                            f"({','.join('?' * len(chunk))})", chunk).fetchall()
+        for size, duration in rows:
+            total += size if size and size > 1000 else (duration or 0) * 16   # ms → bytes
+    return total
+
+
+# ---- Removing old episodes on their own (Podcast Settings) -----------------------------------
+
+UNPLAYED_KEY, PLAYED_KEY = "podcast_remove_unplayed_days", "podcast_remove_played_days"
+UNPLAYED_DAYS, PLAYED_DAYS = 30, 7          # the days offered when one is turned on (both start off)
+DAYS_MAX = 3650
+
+
+def removal_days(conn: sqlite3.Connection) -> tuple[int | None, int | None]:
+    """(unplayed, played): after how many days such an episode goes, None for never
+    (both are never until turned on in Podcast Settings).
+    An unplayed episode counts from when it was downloaded; a played one (played
+    to the end, so it has a play) from when it was last played."""
+    from luxtunes.core import db
+
+    def days(key):
+        value = db.get_setting(conn, key)
+        if value is None:
+            return None                         # (off until turned on)
+        try:
+            number = int(value)
+        except ValueError:
+            return None
+        return number if 0 < number <= DAYS_MAX else None
+    return days(UNPLAYED_KEY), days(PLAYED_KEY)
+
+
+def set_removal_days(conn: sqlite3.Connection, unplayed: int | None, played: int | None) -> None:
+    from luxtunes.core import db
+    for key, value in ((UNPLAYED_KEY, unplayed), (PLAYED_KEY, played)):
+        db.set_setting(conn, key, str(max(1, min(DAYS_MAX, int(value)))) if value else "never")
+
+
+def due_for_removal(conn: sqlite3.Connection, now: str | None = None,
+                    keep: set[int] = frozenset()) -> list[dict]:
+    """The downloaded episodes whose days are up: [{track_id, location, name}].
+    Only episodes of podcasts you subscribe to (downloaded from their feeds, or
+    on the phone); never one you're partway through, and never those in `keep`
+    (the one playing)."""
+    from datetime import datetime, timedelta
+    unplayed, played = removal_days(conn)
+    if unplayed is None and played is None:
+        return []
+    moment = datetime.strptime(now or _now(), "%Y-%m-%dT%H:%M:%SZ")
+
+    def before(days):
+        return (moment - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = conn.execute(
+        "SELECT t.id, t.location, t.name, t.play_count, t.play_date, t.date_added, "
+        "t.bookmark_time FROM tracks t JOIN podcast_episodes e ON e.track_id = t.id "
+        "WHERE t.media_kind = 'podcast'").fetchall()
+    due = []
+    for row in rows:
+        if row["id"] in keep:
+            continue
+        if (row["play_count"] or 0) > 0:
+            when, days = row["play_date"] or row["date_added"], played
+        elif row["bookmark_time"]:
+            continue                        # partway through: not "unplayed"
+        else:
+            when, days = row["date_added"], unplayed
+        if days is not None and when and when < before(days):
+            due.append({"track_id": row["id"], "location": row["location"], "name": row["name"]})
+    return due
+
+
+def remove_episodes(conn: sqlite3.Connection, due: list[dict]) -> int:
+    """Take these episodes out of the library, and their files off the disk
+    when they're in the LuxTunes Media folder (a file kept anywhere else
+    stays). Their feeds keep what you did with them. Returns how many."""
+    from luxtunes.core.paths import find_file
+    if not due:
+        return 0
+    media = Path(organize.media_folder(conn)).resolve()
+    ids = [item["track_id"] for item in due]
+    with conn:
+        marks = ",".join("?" * len(ids))
+        conn.execute(f"UPDATE podcast_episodes SET removed = ? WHERE track_id IN ({marks})",
+                     (_now(), *ids))
+    library.delete_tracks(conn, ids)
+    for item in due:
+        found = find_file(item["location"])
+        if found is None:
+            continue
+        try:
+            if Path(found).resolve().is_relative_to(media):
+                os.remove(found)
+        except OSError as error:
+            log.warning("couldn't remove the old episode %s: %s", found, error)
+    log.info("removed %d old podcast episode(s)", len(ids))
+    return len(ids)
