@@ -760,12 +760,16 @@ class Sidebar(QTreeWidget):
         # Folders folded shut by a click on their icon (playlist ids), kept when
         # the list is rebuilt, and remembered by the main window for next time.
         self.collapsed_folders: set[int] = set()
+        self._folder_press: QTreeWidgetItem | None = None     # pressed, not yet let go
+        self._folder_clicked: QTreeWidgetItem | None = None   # the folder last clicked
+        self._folder_clicked_at = 0.0
 
     def populate(self, playlists: list[dict], has_movies: bool, section_color, queue_length=0,
                  devices: list[tuple[str, str]] = (), has_tv_shows: bool = False,
                  has_podcasts: bool = False, has_audiobooks: bool = False):
         self.blockSignals(True)
         self.clear()
+        self._folder_press = self._folder_clicked = None      # (those items are gone)
         self._section_color = section_color
 
         section = self._section("LIBRARY")
@@ -824,6 +828,8 @@ class Sidebar(QTreeWidget):
             item = self._item(parent, p["name"], ("playlist", p["id"]), playlist_icon(p),
                               droppable=mine, editable=renamable)
             item.setData(0, IS_FOLDER_ROLE, bool(p["is_folder"]))
+            if p["is_folder"]:              # opened, folded and renamed, never chosen
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             by_persistent_id[p["persistent_id"]] = item
 
         if not self.show_icons:
@@ -1007,7 +1013,8 @@ class Sidebar(QTreeWidget):
         item = self.itemAt(pos)
         source = item.data(0, Qt.ItemDataRole.UserRole) if item else None
         if source is not None:
-            self.setCurrentItem(item)
+            if not item.data(0, IS_FOLDER_ROLE):      # (a folder is never chosen as a screen)
+                self.setCurrentItem(item)
             self.menu_requested.emit(source, self.viewport().mapToGlobal(pos))
 
     def set_syncing(self, key: str | None):
@@ -1068,18 +1075,34 @@ class Sidebar(QTreeWidget):
             self.collapsed_folders.add(source[1])
         self.folders_folded.emit()
 
+    # A folder is never a screen of its own: clicking it opens or folds it,
+    # and clicking its name again (after a moment) renames it. Its icon always
+    # opens or folds it. It can still be dragged into another folder.
+
+    def _folder_at(self, pos) -> QTreeWidgetItem | None:
+        item = self.itemAt(pos)
+        return item if item is not None and item.data(0, IS_FOLDER_ROLE) else None
+
     def mouseDoubleClickEvent(self, event):
-        folder = self._folder_icon_hit(event.position().toPoint())
-        if folder is not None and event.button() == Qt.MouseButton.LeftButton:
-            self.toggle_folder(folder)            # (a quick second click: not a rename)
-            return
+        if self._folder_at(event.position().toPoint()) is not None \
+                and event.button() == Qt.MouseButton.LeftButton:
+            return                                # (a quick second click: no rename, no screen)
         super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event):
-        folder = self._folder_icon_hit(event.position().toPoint())
+        pos = event.position().toPoint()
+        folder = self._folder_icon_hit(pos)
         if folder is not None and event.button() == Qt.MouseButton.LeftButton:
             self.toggle_folder(folder)
+            self._folder_clicked = None
             return
+        folder = self._folder_at(pos)
+        if folder is not None and event.button() == Qt.MouseButton.LeftButton:
+            # Acted on when the button comes up (unless the folder is dragged).
+            self._press_item, self._press_pos = folder, pos
+            self._folder_press = folder
+            return
+        self._folder_clicked = None
         key = self._eject_hit(event.position().toPoint())
         if key is not None and event.button() == Qt.MouseButton.LeftButton:
             if not self.is_busy(key):                # no ejecting mid-sync / mid-import
@@ -1094,7 +1117,19 @@ class Sidebar(QTreeWidget):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        folder, self._folder_press = self._folder_press, None
         self._press_item, self._press_pos = None, None
+        if folder is not None:
+            if self._folder_at(event.position().toPoint()) is folder:
+                now = time.monotonic()
+                if folder is self._folder_clicked and \
+                        now - self._folder_clicked_at > QApplication.doubleClickInterval() / 1000:
+                    self._folder_clicked = None   # its name clicked again: rename it
+                    self.editItem(folder, 0)
+                else:
+                    self.toggle_folder(folder)
+                    self._folder_clicked, self._folder_clicked_at = folder, now
+            return
         super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -1103,6 +1138,7 @@ class Sidebar(QTreeWidget):
                 and (event.position().toPoint() - self._press_pos).manhattanLength() \
                 >= QApplication.startDragDistance():
             item, self._press_item = self._press_item, None
+            self._folder_press = None                 # dragged, not clicked
             self._start_playlist_drag(item)
             return
         hit = self._eject_hit(event.position().toPoint())
@@ -1121,6 +1157,45 @@ class Sidebar(QTreeWidget):
                 self.delete_requested.emit(source)
                 return
         super().keyPressEvent(event)
+
+    def _item_for(self, source) -> QTreeWidgetItem | None:
+        stack = [self.topLevelItem(i) for i in range(self.topLevelItemCount())]
+        while stack:
+            item = stack.pop(0)
+            if item.data(0, Qt.ItemDataRole.UserRole) == source:
+                return item
+            stack.extend(item.child(i) for i in range(item.childCount()))
+        return None
+
+    def reveal_source(self, source) -> bool:
+        """Open the folders a playlist is inside, and scroll to it. True if a
+        folder had to be opened."""
+        item = self._item_for(source)
+        if item is None:
+            return False
+        opened = False
+        parent = item.parent()
+        while parent is not None:
+            if parent.data(0, IS_FOLDER_ROLE) and not parent.isExpanded():
+                self.toggle_folder(parent)
+                opened = True
+            parent = parent.parent()
+        self.scrollToItem(item)
+        return opened
+
+    def flash_source(self, source, times: int = 3, interval_ms: int = 110):
+        """Blink a playlist's highlight a few times, ending chosen (as Ctrl+L
+        blinks the song), without showing it again each time."""
+        def step(on: bool):
+            item = self._item_for(source)
+            if item is None:
+                return
+            self.blockSignals(True)
+            item.setSelected(on)
+            self.blockSignals(False)
+            self.viewport().update()
+        for n, on in enumerate([False, True] * times):
+            QTimer.singleShot(interval_ms * n, lambda on=on: step(on))
 
     def rename_source(self, source):
         """Open the in-place name editor with the whole name selected (new

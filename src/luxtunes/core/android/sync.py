@@ -345,7 +345,9 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
     files = manifest["files"]
     media_root = organize.media_folder(conn)
     known = None
+    adopted: dict[str, bool] = {}             # library id -> is an episode (see below)
     for i, added in enumerate(merged.added):
+        key = added.id                            # the id it's on the phone under, here
         label = added.details.get("name") or PurePosixPath(added.path).stem
         tell("Adding songs from the phone…", i, len(merged.added), can_stop=False)
         try:
@@ -383,17 +385,33 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
                         conn, local, True, media_root, known, details=details,
                         persistent_id=added.id, fallback=added.details,
                         date_added=added.date_added)
-            except add_files.AlreadyAdded:
-                report.problems.append(f"“{label}” added on the phone is already in your "
-                                       "library, so it wasn't added again.")
-                continue
+            except add_files.AlreadyAdded as error:
+                # The same song or episode is in the library already: the usual
+                # case for podcasts, which the phone and this computer each
+                # download from the same feed. Nothing to report: the phone's
+                # copy becomes this one's copy on the phone, so it isn't sent
+                # again (unless this one is there already).
+                track_id = error.track_id
+                key = conn.execute("SELECT persistent_id FROM tracks WHERE id = ?",
+                                   (track_id,)).fetchone()[0]
+                if added.podcast is not None:
+                    try:
+                        podcasts.link_phone_episode(conn, *added.podcast, track_id,
+                                                    added.details.get("name", ""))
+                    except (podcasts.FeedError, sqlite3.Error) as problem:
+                        log.warning("couldn't link %s to its podcast: %s", added.path, problem)
+                if key in files:
+                    log.info("added on the phone, and already there from here: %s", added.path)
+                    continue
+                log.info("added on the phone, and already in the library: %s", added.path)
+                adopted[key] = added.media_kind == "podcast"
             except (TagError, OSError, ValueError) as error:
                 log.warning("couldn't bring in %s from the phone: %s", added.path, error)
                 report.problems.append(f"“{label}” added on the phone couldn't be brought in: "
                                        f"{getattr(error, 'strerror', None) or error}")
                 continue
             report.imported.append(track_id)
-        if added.podcast is not None:
+        if added.podcast is not None and key == added.id:
             try:                                 # downloaded here too, as far as the feed goes
                 podcasts.link_phone_episode(conn, *added.podcast, track_id,
                                             added.details.get("name", ""))
@@ -406,12 +424,13 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
             on_phone = source.stat().st_size
         except (OSError, TypeError):
             continue
-        files[added.id] = {"path": added.path, "size": on_phone, "source_size": st.st_size,
+        files[key] = {"path": added.path, "size": on_phone, "source_size": st.st_size,
                            "source_mtime": st.st_mtime_ns, "name": track[0],
                            "artist": track[1], "album": track[2]}
     in_library = {r[0] for r in conn.execute("SELECT persistent_id FROM tracks")}
     episodes = {a.id for a in merged.added if a.media_kind == "podcast"}
-    brought_all = [pid for pid in files if pid in {a.id for a in merged.added}]
+    episodes |= {pid for pid, episode in adopted.items() if episode}
+    brought_all = [pid for pid in files if pid in {a.id for a in merged.added} or pid in adopted]
     brought = [pid for pid in brought_all if pid not in episodes]
     settings = record.settings
     if any(pid in episodes for pid in brought_all):

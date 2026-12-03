@@ -229,11 +229,44 @@ def id3v1_comment(path: str) -> str:
     return comment.split(b"\x00")[0].strip().decode("latin1")
 
 
+# Comment frames with these descriptions hold a player's own data (iTunes'
+# volume and gapless numbers, other programs' ratings and ids), never words
+# for people: they're never shown as the song's Comments, and they stay.
+PLAYER_COMMENTS = ("itun", "songs-db", "musicmatch", "musicbrainz", "mediamonkey")
+
+
+def _shown_comments(tags) -> list:
+    """The comment frames that count as the song's Comments, best first: the
+    plain one; the old ID3v1 tag's (mutagen reads it as a frame described
+    "ID3v1 Comment", and keeps it in the newer tag when the file is saved);
+    then any other comment with words in it a program wrote under its own
+    description ("Comment", "Description"…)."""
+    frames = [c for c in tags.getall("COMM") if _first(c).strip()]
+    plain = [c for c in frames if not c.desc]
+    old = [c for c in frames if c.desc == ID3V1_COMMENT]
+    other = [c for c in frames if c.desc and c.desc != ID3V1_COMMENT
+             and not c.desc.casefold().startswith(PLAYER_COMMENTS)]
+    return plain + old + other
+
+
 def _id3_comment(tags) -> str:
-    """The plain comment, else the old ID3v1 tag's, as iTunes showed it."""
-    comments = ([c for c in tags.getall("COMM") if not c.desc]
-                or [c for c in tags.getall("COMM") if c.desc == ID3V1_COMMENT])
-    return _first(comments[0]) if comments else ""
+    """The song's Comments: the first of _shown_comments."""
+    frames = _shown_comments(tags)
+    return _first(frames[0]) if frames else ""
+
+
+def file_comment(path: str) -> str:
+    """An MP3's (or WAV's, AIFF's) comment as read from its tags, whichever
+    kind it is in (see _shown_comments), or ""."""
+    try:
+        from mutagen.id3 import ID3, ID3NoHeaderError
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            return id3v1_comment(path)              # (only an old ID3v1 tag, if any)
+        return _id3_comment(tags)
+    except Exception:                               # mutagen raises many kinds of errors
+        return ""
 
 
 # Sort frames that are officially v2.4-only, but are commonly written into v2.3
@@ -281,11 +314,13 @@ def _fill_id3(tags, fields, lyrics, artworks):
             text = names.clean(fields[key])
             put(f"TXXX:{name}", TXXX(encoding=3, desc=name, text=[text]) if text else None)
     if "comments" in fields:
-        # Replace only the plain comment and the ID3v1 tag's (shown in its place when there
-        # is no plain one); other comment frames hold player data (iTunNORM, iTunSMPB, ...)
-        # in COMM frames with a description, and those stay.
+        # Replace every comment shown as Comments (_shown_comments: the plain one,
+        # the ID3v1 tag's, others' with words in them), so an old one can't show up
+        # again in its place; comment frames that hold player data (iTunNORM,
+        # iTunSMPB, ...) stay.
+        shown = {id(f) for f in _shown_comments(tags)}
         for key in [k for k, f in tags.items()
-                    if k.startswith("COMM") and f.desc in ("", ID3V1_COMMENT)]:
+                    if k.startswith("COMM") and (id(f) in shown or f.desc in ("", ID3V1_COMMENT))]:
             del tags[key]
         if fields["comments"]:
             tags.add(COMM(encoding=3, lang="eng", desc="", text=[fields["comments"]]))

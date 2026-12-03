@@ -110,6 +110,7 @@ class Pill(QFrame):
         self.label = QLabel(text)
         self.label.setToolTip(f"{text}\nDouble-click to change it")
         close = QToolButton()
+        self.close_button = close
         close.setObjectName("pillClose")
         close.setText("✕")
         close.setAutoRaise(True)
@@ -123,13 +124,28 @@ class Pill(QFrame):
     def mouseDoubleClickEvent(self, event):
         self.edit_requested.emit(self)
 
+    # The ✕ is always there, dimmed, and lights up while the pointer is
+    # anywhere over the pill (not only over the ✕).
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._light(True)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._light(False)
+
+    def _light(self, on: bool):
+        self.close_button.setProperty("lit", on)
+        self.close_button.style().unpolish(self.close_button)
+        self.close_button.style().polish(self.close_button)
+
 
 STYLE = """
 #pillBox { background: palette(base); border: 1px solid palette(mid); border-radius: 3px; }
 #pillBox[focused="true"] { border-color: palette(highlight); }
 #pill { background: palette(button); border: 1px solid palette(mid); border-radius: 9px; }
-#pillClose { border: none; padding: 0 2px; font-size: 9px; color: palette(mid); }
-#pillClose:hover { color: palette(text); }
+#pillClose { border: none; padding: 0 2px; font-size: 9px; color: palette(placeholder-text); }
+#pillClose[lit="true"], #pillClose:hover { color: palette(text); }
 #pillBox QLineEdit { border: none; background: transparent; padding: 0; }
 #pillMore { border: none; padding: 0 3px; }
 #pillArea { background: transparent; }

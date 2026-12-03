@@ -319,10 +319,19 @@ class TrackTableModel(QAbstractTableModel):
             return theme.now_playing_color()        # the accent, as in the app
         if role == _DECORATION and column.key == "name":
             from luxtunes.ui import line_icons
-            if track["id"] == self._now_playing_id:      # a speaker, in the accent
+            if track["id"] == self._now_playing_id:
+                # A speaker, in the accent; on a selected row (which is in the
+                # accent) in the selection's text color, so it doesn't vanish.
                 color = theme.now_playing_color().name()
-                if self._speaker_icon is None or self._speaker_icon[0] != color:
-                    self._speaker_icon = (color, line_icons.icon("volume", color, 14))
+                on_selection = theme.current.get("highlight_text", "#FFFFFF")
+                if self._speaker_icon is None or self._speaker_icon[0] != (color, on_selection):
+                    from PySide6.QtGui import QIcon
+                    speaker = QIcon()
+                    speaker.addPixmap(line_icons.icon("volume", color, 14).pixmap(14, 14),
+                                      QIcon.Mode.Normal)
+                    speaker.addPixmap(line_icons.icon("volume", on_selection, 14).pixmap(14, 14),
+                                      QIcon.Mode.Selected)
+                    self._speaker_icon = ((color, on_selection), speaker)
                 return self._speaker_icon[1]
             if track["id"] in self._missing_ids:  # "!" for a missing file
                 if self._missing_icon is None:

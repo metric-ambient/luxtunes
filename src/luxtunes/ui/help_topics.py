@@ -42,7 +42,8 @@ started.</li>
 <ul>
 <li>Double-click a song, or select it and press <b>Enter</b>. <b>Space</b> plays and
 pauses. <b>Ctrl+→</b> and <b>Ctrl+←</b> go to the next or previous song, and <b>Ctrl+L</b>
-shows the song that's playing.</li>
+(or a click on the playing song's name, beside the album art) shows the song that's playing,
+in the list it's playing from. A folded folder that list is in opens.</li>
 <li><b>Shuffle</b> and <b>Repeat</b> are beside the playback buttons, with a dot under them
 while they're on. Repeat goes Off → All → One. LuxTunes remembers both.</li>
 <li>Shuffle spreads things out: an album or artist you just heard waits a while before it
@@ -131,9 +132,9 @@ bolt), or playlist folder (the folder). They're also in the File menu: <b>New Pl
 <li>Drag songs onto a playlist, right-click → <b>Add to Playlist</b>, or copy and paste
 them. If some are already in it, LuxTunes asks whether to add them again.</li>
 <li><b>Folders:</b> drag a playlist onto a folder to put it inside, and onto
-<b>PLAYLISTS</b> to take it out again. Click a folder's icon to fold its playlists away, and
-again to show them. Right-click a folder to rename or delete it; deleting a folder keeps its
-playlists.</li>
+<b>PLAYLISTS</b> to take it out again. Click a folder to fold its playlists away or show
+them again (its icon does that every time). Click its name a second time to rename it, or
+right-click it to rename or delete it; deleting a folder keeps its playlists.</li>
 <li>Double-click a playlist to rename it. Deleting a playlist never deletes its songs.</li>
 </ul>"""),
 

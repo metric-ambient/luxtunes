@@ -23,9 +23,9 @@ from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 from luxtunes.core import equalizer
 
 try:
-    from PySide6.QtMultimedia import QAudioBufferOutput
+    from PySide6.QtMultimedia import QAudioBuffer, QAudioBufferOutput
 except ImportError:                       # Qt older than 6.8
-    QAudioBufferOutput = None
+    QAudioBuffer = QAudioBufferOutput = None
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +166,13 @@ class _AudioWorker(QObject):
             self._sink.resume()
         self._suspended = paused
 
-    @Slot(object)
+    # The slot takes a QAudioBuffer, not a Python object: Qt then hands each
+    # piece to this thread by itself. As "object", every piece had to be made
+    # into a Python object in Qt's own playback thread first, which needs
+    # Python's lock; when the window's thread (holding that lock) stopped the
+    # song at that moment, it waited for the playback thread for ever and
+    # LuxTunes froze (the equalizer on, as one song handed over to the next).
+    @Slot(QAudioBuffer if QAudioBuffer is not None else object)   # (Qt 6.8+ only uses it)
     def on_buffer(self, buffer) -> None:
         if self._sink is None or not buffer.isValid() or buffer.frameCount() == 0:
             return                                # the end of a song

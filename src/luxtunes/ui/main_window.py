@@ -88,6 +88,7 @@ from luxtunes.ui.media_bar import (
     ArtCorner,
     ArtThumb,
     ClickLabel,
+    DeviceChip,
     DevicesButton,
     ElidedLabel,
     Follow,
@@ -240,7 +241,7 @@ class MainWindow(QMainWindow):
         self._quiet_tag_ids: set[int] = set()    # retried at startup: problems in the status bar
         self._tag_worker = None
         self._loudness_worker = None             # Sound Check measuring songs
-        self._comments_worker = None             # reading old ID3v1 comments, once
+        self._comments_worker = None             # reading files' comments in, once
         # Edit → Cut / Copy / Paste: the songs on LuxTunes' own clipboard.
         self._song_clipboard: dict | None = None
         # Edit → Undo / Redo: (label, undo, redo), most recent last.
@@ -1059,6 +1060,7 @@ class MainWindow(QMainWindow):
         self.art_thumb.view_requested.connect(self._view_full_size_art)
         self.art_thumb.resize_clicked.connect(lambda: self._toggle_artwork(True))
         self.art.shrink_clicked.connect(lambda: self._toggle_artwork(False))
+        self.now_title.clicked.connect(self._go_to_current_song)     # as Ctrl+L
         self.now_artist.clicked.connect(lambda: self._go_to_playing("artists"))
         self.now_album.clicked.connect(lambda: self._go_to_playing("albums"))
         self.up_next_button.tracks_dropped.connect(self.sidebar.tracks_dropped)
@@ -1180,6 +1182,12 @@ class MainWindow(QMainWindow):
             )
 
     def show_source(self, source):
+        if source and source[0] == "playlist":
+            playlist = self._playlist_by_id(source[1])
+            if playlist is not None and playlist["is_folder"]:
+                # A folder is never a screen of its own (one remembered from an
+                # earlier version, say): Music instead.
+                source = SOURCE_MUSIC
         # Showing the same screen again (after an edit, a sync, a new
         # playlist...) keeps its search and the open Grid tile; only moving
         # to another screen starts fresh.
@@ -2177,11 +2185,15 @@ class MainWindow(QMainWindow):
     # ---- Go to Current Song (Ctrl+L) -------------------------------------------
 
     def _go_to_current_song(self):
-        """Jump to the list the song was started from, select it, and flash it."""
+        """Jump to the list the song was started from, select it, and flash it.
+        (Ctrl+L, or a click on the playing song's name.) A playlist inside a
+        folded folder: the folder opens, and the playlist flashes too."""
         track = self.player.current
         if track is None:
             return
         source = self._playing_source or SOURCE_MUSIC
+        if source[0] == "playlist" and self.sidebar.reveal_source(source):
+            self.sidebar.flash_source(source)
         if self._current_source != source:
             if not self.sidebar.select_source(source):
                 self.sidebar.select_source(SOURCE_MUSIC)
@@ -2700,7 +2712,8 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _read_old_comments(self):
-        """MP3s added before LuxTunes read ID3v1 comments get theirs, once, in the background."""
+        """Songs with no comment in the library get their file's (of any kind),
+        once, in the background (comments_worker)."""
         from luxtunes.ui import comments_worker
         if self._comments_worker is not None or not comments_worker.needed(self.conn):
             return
@@ -3324,6 +3337,7 @@ class MainWindow(QMainWindow):
 
     def _on_queue_changed(self):
         self.sidebar.set_queue_length(len(self.player.up_next))
+        self.up_next_button.set_count(len(self.player.up_next))    # its badge
         self._refresh_up_next_tip()
         if self._current_source == SOURCE_UP_NEXT:
             self.show_source(SOURCE_UP_NEXT)
@@ -5447,8 +5461,7 @@ class MainWindow(QMainWindow):
     def _new_folder(self):
         self._show_playlists()
         folder_id = library.create_folder(self.conn)
-        self._current_source = ("playlist", folder_id)
-        self.reload_library()
+        self.reload_library()                   # (a folder is never a screen of its own)
         self.sidebar.rename_source(("playlist", folder_id))
 
     # ---- Add File / Add Folder ----------------------------------------------------
@@ -6056,7 +6069,7 @@ class MainWindow(QMainWindow):
         self.now_title.setText(name_with_featured(track) if track else "")
         self.now_artist.setText((track.get("artist") or "") if track else "")
         self.now_album.setText((track.get("album") or "") if track else "")
-        self.now_title.set_link(None)
+        self.now_title.set_link("Go to Current Song" if track else None)
         self.now_artist.set_link("Go To Artist" if music and track.get("artist") else None)
         self.now_album.set_link("Go To Album" if music and track.get("album") else None)
 
@@ -6111,7 +6124,7 @@ class MainWindow(QMainWindow):
             icon = cd_icon() if is_cd else \
                 phone_icon() if key.startswith("android:") or network else device_icon()
             busy = self.sidebar.is_busy(key)
-            chip = QToolButton()
+            chip = DeviceChip()
             chip.setObjectName("deviceChip")
             chip.setIcon(icon)
             chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)

@@ -177,3 +177,23 @@ def test_several_genres_are_read_as_one_field(tmp_path):
     assert tags.read_fields(flac)["genre"] == "Ska; Punk"
     tags.write_tags(flac, {"genre": "Metalcore; Post-hardcore"})
     assert tags.read_fields(flac)["genre"] == "Metalcore; Post-hardcore"
+
+
+def test_every_kind_of_comment_is_found_and_replaced(tmp_path):
+    """The plain comment; an old ID3v1 tag's, also once it's moved into the newer
+    tag; one a program wrote under its own description. Player data stays."""
+    from mutagen.id3 import COMM, ID3
+    path = make_mp3(tmp_path / "c.mp3")
+    id3 = ID3()
+    id3.add(COMM(encoding=3, lang="eng", desc="iTunNORM", text=["0000"]))
+    id3.add(COMM(encoding=3, lang="eng", desc="Comment", text=["Written elsewhere"]))
+    id3.save(path, v2_version=3)
+    assert tags.read_fields(path)["comments"] == "Written elsewhere"
+    assert tags.file_comment(path) == "Written elsewhere"
+    id3 = ID3(path)
+    id3.add(COMM(encoding=3, lang="eng", desc="ID3v1 Comment", text=["Old note"]))
+    id3.save(path, v2_version=3)
+    assert tags.file_comment(path) == "Old note"                  # before the others
+    tags.write_tags(path, {"comments": "Mine"})
+    assert sorted((c.desc, c.text[0]) for c in ID3(path).getall("COMM")) == \
+        [("", "Mine"), ("iTunNORM", "0000")]

@@ -143,12 +143,12 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
     tab_bar_room = "" if material else ("border-top: 3px solid transparent; "
                                         "border-bottom: 3px solid transparent;")
     # A chosen pill-shaped button (a device on the Devices screen): the whole
-    # pill in the accent (Material), or its outline gone for the same straight
-    # accent bar along the bottom as a tab (Dark, Light): never a curved line.
+    # pill in the accent (Material), or the pill as it is with a straight accent
+    # bar along its flat bottom edge (Dark, Light; drawn by DeviceChip, as a
+    # stylesheet border would follow the round ends too).
     chip_checked = (f"background: {accent}; color: {on_accent}; border-radius: 12px;"
-                    if material else
-                    f"background: transparent; color: {text}; border: none; border-radius: 0px; "
-                    f"border-bottom: 3px solid {accent};")
+                    if material else f"background: transparent; color: {text};")
+    chip_bar = "" if material else accent
     return {
         "light": light,
         "window": frame,
@@ -171,6 +171,7 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
         "toolbar_text": toolbar_text,
         "tab_checked": tab_checked,
         "chip_checked": chip_checked,
+        "chip_bar": chip_bar,
         "tab_bar_room": tab_bar_room,
         "tab_on_text": on_accent if material else text,
         "media_bar": frame,

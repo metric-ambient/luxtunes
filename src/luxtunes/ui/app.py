@@ -167,15 +167,22 @@ def _watch_for_freezes(app) -> None:
     the act. A timer on the window's thread keeps putting the moment off;
     Python's own watchdog thread writes it if the timer stops coming."""
     import faulthandler
+    import os
     if _crash_log is None or not hasattr(faulthandler, "dump_traceback_later"):
         return
     from PySide6.QtCore import QTimer
+    # LUXTUNES_FREEZE_SECONDS=2 (say) also catches short pauses, to find what
+    # makes the window hang for a few seconds.
+    try:
+        seconds = max(0.5, float(os.environ.get("LUXTUNES_FREEZE_SECONDS") or FREEZE_SECONDS))
+    except ValueError:
+        seconds = FREEZE_SECONDS
 
     def still_here():
-        faulthandler.dump_traceback_later(FREEZE_SECONDS, repeat=False, file=_crash_log)
+        faulthandler.dump_traceback_later(seconds, repeat=False, file=_crash_log)
     still_here()
     timer = QTimer(app)
-    timer.setInterval(5000)
+    timer.setInterval(int(min(5000, seconds * 1000 / 3)))
     timer.timeout.connect(still_here)
     timer.start()
     app.aboutToQuit.connect(faulthandler.cancel_dump_traceback_later)

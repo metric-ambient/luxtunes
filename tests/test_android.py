@@ -1590,3 +1590,28 @@ def test_playlist_folders_go_to_the_phone_and_come_back(tmp_path):
     assert parent("Moods") is None and parent("Mix") is None
     assert _list(conn, "Mix") == ["Rovers"]
     assert conn.execute("SELECT COUNT(*) FROM playlists WHERE name = 'Road'").fetchone()[0] == 0
+
+
+def test_a_song_added_on_the_phone_and_already_here_is_no_problem(tmp_path):
+    """The phone added something the library already has (as when both downloaded
+    the same podcast episode): no warning, and the phone's copy counts as this
+    one's copy on the phone, so it isn't sent again."""
+    from luxtunes.core import add_files, organize
+    conn = small_library(tmp_path)
+    media = tmp_path / "Media"
+    organize.set_media_folder(conn, media)
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    here = _song_on_phone(tmp_path / "computer", "found.mp3")        # the same song, here
+    track_id = add_files.add_file(conn, str(here), True, media)
+    pid = conn.execute("SELECT persistent_id FROM tracks WHERE id = ?", (track_id,)).fetchone()[0]
+    nothing = dict(music_mode="selected", playlists=[], artists=[], albums=[], genres=[])
+    run(conn, phone, **nothing)
+    _song_on_phone(root)
+    _changes(root, conn, added=[_added()])
+    report = run(conn, phone, **nothing)
+    assert not report.problems, report.problems
+    assert conn.execute("SELECT COUNT(*) FROM tracks WHERE persistent_id = ?",
+                        (NEW_ID,)).fetchone()[0] == 0                 # not added twice
+    assert sync.read_manifest(root)["files"][pid]["path"] == NEW_PATH
+    assert report.added == 0 and (root / NEW_PATH).exists()

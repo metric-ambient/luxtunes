@@ -44,6 +44,59 @@ from PySide6.QtWidgets import (
 from luxtunes.ui.track_model import TRACK_IDS_MIME, track_ids_from_mime
 
 
+def paint_count_badge(button: QToolButton, count: int, swapped: bool = False) -> None:
+    """How many (Devices plugged in, songs in Up Next) in a small round badge
+    just right of the top of the button's icon: the accent with its text
+    color, or the other way round (swapped) on a button drawn in the accent."""
+    if not count:
+        return
+    from luxtunes.ui import theme
+    colors = theme.current
+    painter = QPainter(button)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    text = str(count) if count < 100 else "99+"
+    font = QFont(button.font())
+    font.setPixelSize(9)
+    font.setBold(True)
+    painter.setFont(font)
+    width = max(14, painter.fontMetrics().horizontalAdvance(text) + 6)
+    icon = button.iconSize().height()
+    # The icon is centered across; at the top (with text under it) or in the middle.
+    top = 3 if button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextUnderIcon \
+        else max(0, (button.height() - icon) // 2 - 5)
+    badge = QRectF(button.width() / 2 + 4, top, width, 14)
+    fill = QColor(colors.get("highlight", "#0099CC"))
+    ink = QColor(colors.get("highlight_text", "#FFFFFF"))
+    if swapped:
+        fill, ink = ink, fill
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(fill)
+    painter.drawRoundedRect(badge, 7, 7)
+    painter.setPen(ink)
+    painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+    painter.end()
+
+
+class DeviceChip(QToolButton):
+    """A device's pill-shaped button along the Devices screen's header. Chosen,
+    in Dark and Light, it keeps its pill and gets an accent bar along the flat
+    part of its bottom edge (in Material the whole pill is in the accent)."""
+
+    RADIUS = 12                     # the pill's round ends (theme.py: deviceChip)
+    BAR = 3
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        from luxtunes.ui import theme
+        bar = theme.current.get("chip_bar")
+        if not (self.isChecked() and bar):
+            return
+        painter = QPainter(self)
+        painter.fillRect(QRectF(self.RADIUS, self.height() - self.BAR,
+                                self.width() - 2 * self.RADIUS, self.BAR), QColor(bar))
+        painter.end()
+
+
 class LibraryTab(QToolButton):
     tracks_dropped = Signal(object, list)    # this tab's source, track ids
 
@@ -59,6 +112,16 @@ class LibraryTab(QToolButton):
         self.setIconSize(QSize(20, 20))
         self.setFixedSize(66, 50)
         self.setAcceptDrops(True)
+        self.count = 0                          # shown in a badge (Up Next: songs queued)
+
+    def set_count(self, count: int):
+        if count != self.count:
+            self.count = count
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        paint_count_badge(self, self.count)
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat(TRACK_IDS_MIME):
@@ -97,31 +160,11 @@ class DevicesButton(QToolButton):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self.count:
-            return
         from luxtunes.ui import theme
-        colors = theme.current
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        text = str(self.count) if self.count < 10 else "9+"
-        font = QFont(self.font())
-        font.setPixelSize(9)
-        font.setBold(True)
-        painter.setFont(font)
-        width = max(14, painter.fontMetrics().horizontalAdvance(text) + 6)
-        # Just right of the icon's top (the icon is centered, 20 wide).
-        badge = QRectF(self.width() / 2 + 4, 3, width, 14)
-        fill = QColor(colors.get("highlight", "#0099CC"))
-        ink = QColor(colors.get("highlight_text", "#FFFFFF"))
-        if self.isChecked() and "background" in str(colors.get("tab_checked", "")) \
-                and "transparent" not in str(colors.get("tab_checked", "")):
-            fill, ink = ink, fill            # on the accent box: swapped, so it stands out
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(badge, 7, 7)
-        painter.setPen(ink)
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
-        painter.end()
+        checked_style = str(theme.current.get("tab_checked", ""))
+        # On the accent box (Material, while chosen): swapped, so it stands out.
+        paint_count_badge(self, self.count, self.isChecked() and "background" in checked_style
+                          and "transparent" not in checked_style)
 
 
 class ArtThumb(QLabel):

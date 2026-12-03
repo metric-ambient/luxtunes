@@ -3414,7 +3414,15 @@ def test_playlist_folders_shortcuts_and_equalizer_button(window):
     window.reload_library()                                   # and it stays shut
     assert window.sidebar.select_source(("playlist", folder))
     assert not window.sidebar.currentItem().isExpanded()
-    window.sidebar.toggle_folder(window.sidebar.currentItem())
+    from PySide6.QtCore import Qt as _Qt
+    assert not window.sidebar.currentItem().flags() & _Qt.ItemFlag.ItemIsSelectable
+    window.show_source(("playlist", folder))                  # never a screen of its own
+    assert window._current_source != ("playlist", folder)
+    # Ctrl+L to a song playing from a playlist in a folded folder: it opens.
+    assert window.sidebar.reveal_source(("playlist", road))
+    assert window.sidebar.currentItem().isExpanded() and folder not in window.sidebar.collapsed_folders
+    assert not window.sidebar.reveal_source(("playlist", road))   # (open already)
+    window.sidebar.flash_source(("playlist", road))
     from PySide6.QtWidgets import QMenu
     menu = QMenu()                                            # right-clicking a folder
     assert window._fill_source_menu(menu, ("playlist", folder))
@@ -3434,3 +3442,15 @@ def test_playlist_folders_shortcuts_and_equalizer_button(window):
     window._equalizer_changed()
     assert window.equalizer_button.toolTip() == "Equalizer"
     assert theme.current["chip_checked"]
+
+
+def test_up_next_button_shows_how_many_are_queued(window):
+    """The Up Next button carries a number, as Devices does, while songs are queued."""
+    window.player.remove_from_up_next(list(range(len(window.player.up_next))))
+    assert window.up_next_button.count == 0
+    tracks = [window.model.track_at(i) for i in range(min(2, window.model.rowCount()))]
+    window.player.add_to_up_next(tracks)
+    assert window.up_next_button.count == len(tracks) == len(window.player.up_next)
+    window.up_next_button.repaint()                       # draws the badge without trouble
+    window.player.remove_from_up_next(list(range(len(window.player.up_next))))
+    assert window.up_next_button.count == 0
