@@ -550,7 +550,10 @@ class MessagesPopup(QWidget):
             self.list.addItem(f"{stamp}  {text}")
         screen = button.screen().availableGeometry()
         width = max(160, screen.width() // 8)
-        self.list.setFixedWidth(width - 16)
+        # Set outright: a window sized to its contents is never narrower than
+        # Qt's own minimum for windows.
+        self.setFixedWidth(width)
+        self.list.setFixedWidth(width - 18)
         # As tall as the messages need, up to half the screen (then it scrolls).
         tallest = screen.height() // 2 - 40
         rows = 0
@@ -559,7 +562,7 @@ class MessagesPopup(QWidget):
             if rows > tallest:
                 break
         self.list.setFixedHeight(min(tallest, max(24, rows + 4)))
-        self.adjustSize()
+        self.resize(width, self.sizeHint().height())
         corner = button.mapToGlobal(QPoint(button.width(), 0))
         x = max(screen.left(), min(corner.x() - self.width(), screen.right() - self.width()))
         y = max(screen.top(), corner.y() - self.height() - 4)

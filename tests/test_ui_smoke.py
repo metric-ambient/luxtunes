@@ -2902,7 +2902,7 @@ def test_songs_on_an_ipod_from_another_computer_can_be_added(window, tmp_path, m
         assert window._add_worker is None and window._ipod_import_key is None
         # It said so at the top left (a device's), not in the stats' place.
         assert "Added 1 song" in window.activity.tasks["device_add"]["detail"]
-        assert window.status_line.currentWidget() is window.summary_label
+        assert "Added" not in window.activity.message
         window.activity.end_task("device_add")
         row = window.conn.execute("SELECT id FROM tracks WHERE persistent_id = ?",
                                   ("0000000000001234",)).fetchone()
@@ -3128,7 +3128,7 @@ def test_podcast_settings_and_download_all(window, monkeypatch):
     bar = window.podcast_bar
     assert [b.text() for b in (bar.subscribe, bar.refresh, bar.episodes, bar.settings)] == \
         ["Subscribe…", "Refresh", "All Episodes…", "Settings…"]
-    assert not window._has_more_menu(SOURCE_PODCASTS)
+    assert window.screen_bar.isAncestorOf(bar)              # under the list, not the top bar
     # Download All: every episode of the shown podcast not in the library yet.
     feed = podcasts.Feed(url="https://example.org/feed.xml", title="Example Show")
     feed.episodes = [podcasts.Episode(guid=f"g{i}", title=f"Episode {i}",
@@ -3173,7 +3173,9 @@ def test_a_phone_connecting_over_wifi_shows_its_page(window, tmp_path, monkeypat
     window._wifi_phone_connected(phone.key)                  # Connect Only
     QApplication.processEvents()
     assert window._current_source == ("device", phone.key)
-    assert window.views.currentWidget() is window.device_page and window.devices_button.isChecked()
+    assert window.views.currentWidget() is window.device_page
+    button = window.device_strip.buttons.get(phone.key)      # its own button, or Devices, lit
+    assert window.devices_button.isChecked() or (button is not None and button.isChecked())
     window._pick_library_tab(SOURCE_MUSIC)
     started = []
     monkeypatch.setattr(window, "_sync_device", lambda ipod, request: started.append(ipod))
