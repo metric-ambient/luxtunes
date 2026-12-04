@@ -352,24 +352,40 @@ def test_ipod_device_page(window, tmp_path):
     app.processEvents()
     page = window.device_page
     assert window.views.currentWidget() is page
-    # Devices (top left) shows while something is plugged in, ticked while a
-    # device is on show; the header says Devices, with a button for each device,
-    # its own buttons, and ⋯ (Sync, Rename…, Eject).
+    # Devices (top left) shows while something is plugged in. Beside it, a
+    # button for each device when all of them fit (the one on show lit);
+    # otherwise Devices is lit and the screen's header has a button for each.
+    # The header says Devices, with its own buttons, and ⋯ (Sync, Rename…, Eject).
     assert not window.devices_button.isHidden() and window.devices_button.count == 1
-    assert window.devices_button.isChecked() and window.screen_title.text() == "Devices"
+    assert window.screen_title.text() == "Devices"
+    strip = window.device_strip
+    window.resize(1400, 800)
+    window.show()
+    app.processEvents()
+    assert strip.items_shown and strip.buttons[ipod.key].isChecked()
+    assert not window.devices_button.isChecked() and not window.device_chips.isVisibleTo(window)
+    # Too many to fit (made-up ones beside it): none of their buttons.
+    many = [(ipod.key, window._device_name(ipod), "ipod")] + [
+        (f"cd:{n}", f"Sample Disc {n}", "disc") for n in range(8)]
+    strip.set_devices(many, ipod.key)
+    app.processEvents()
+    assert not strip.items_shown and window.devices_button.isChecked()
     chips = window.device_chips.findChildren(QToolButton, "deviceChip")
-    assert [c.text() for c in chips] == [window._device_name(ipod)] and chips[0].isChecked()
-    assert page.actions.parent() is window.bar_actions and window.screen_more.isVisibleTo(window)
-    window._fill_screen_more_menu()
-    labels = [a.text() for a in window.screen_more_menu.actions()]
-    assert "Sync" in labels and "Rename…" in labels and "Eject" in labels
-    # While it syncs, its button says so.
+    assert window.device_chips.isVisibleTo(window) and chips[0].isChecked()
+    # While it syncs, its button there says so.
     window.sidebar.set_syncing(ipod.key)
     window._refresh_device_chips()
     app.processEvents()
     chips = window.device_chips.findChildren(QToolButton, "deviceChip")
     assert any("Syncing" in c.text() for c in chips)
     window.sidebar.set_syncing(None)
+    window.reload_library()                          # (the real devices again)
+    app.processEvents()
+    assert strip.items_shown
+    assert page.actions.parent() is window.bar_actions and window.screen_more.isVisibleTo(window)
+    window._fill_screen_more_menu()
+    labels = [a.text() for a in window.screen_more_menu.actions()]
+    assert "Sync" in labels and "Rename…" in labels and "Eject" in labels
     # Back on Music, Devices opens on the device last shown.
     window._pick_library_tab(("library", "music"))
     window.devices_button.click()
@@ -403,97 +419,62 @@ def test_ipod_device_page(window, tmp_path):
     assert window.views.currentWidget() is not page
 
 
-def test_sync_progress_in_the_display(window):
-    lcd = window.lcd
-    assert lcd._pages.currentIndex() == lcd.IDLE                # no song: "LuxTunes"
-    lcd.show_track({"name": "Rovers", "artist": "Example Band", "album": "Harbor",
-                    "total_time": 1000})
-    assert lcd._pages.currentIndex() == lcd.TRACK               # nothing else on: the song
-    assert lcd.title.text() == "Rovers" and lcd.subtitle.text() == "Example Band — Harbor"
-    lcd.start_task("sync", "Syncing “Test iPod”", "Preparing to sync…", "Stop syncing")
-    assert lcd.showing_task == "sync" and lcd.stop_button.isVisibleTo(lcd)
-    assert not lcd.toggle_button.isVisibleTo(lcd)               # (one task: nothing to step to)
-    lcd.update_count("sync", "Copying “Rovers”", 0, 3)
-    lcd.show_track({"name": "Caramel", "total_time": 1000})     # a new song doesn't hide the sync
-    assert lcd.showing_task == "sync"
-    # A short message shows over it while it lasts, then the sync again.
-    lcd.show_message("“Test iPod” was plugged in.")
-    assert lcd._pages.currentIndex() == lcd.MESSAGE and not lcd.stop_button.isVisibleTo(lcd)
-    lcd.show_message("")
-    assert lcd._pages.currentIndex() == lcd.SYNC and lcd.showing_task == "sync"
-    lcd.finish_task("sync", "iPod sync is complete.")
-    lcd.end_task("sync")
-    assert lcd.showing_task is None and lcd._pages.currentIndex() == lcd.TRACK
-    assert lcd.title.text() == "Caramel" and not lcd.subtitle.isVisibleTo(lcd)
-    lcd.clear()                                                 # stopped: "LuxTunes" again
-    assert lcd._pages.currentIndex() == lcd.IDLE
-
-
-def test_display_shows_bars_while_a_song_plays(window):
-    import time
-    lcd = window.lcd
-    wanted, asked = [], []
-    lcd.visualizer_shown.connect(wanted.append)
-    lcd.equalizer_requested.connect(lambda: asked.append("equalizer"))
-    lcd.task_clicked.connect(asked.append)
-    lcd.show_track({"name": "Rovers", "artist": "Example Band", "total_time": 1000})
-    lcd.set_playing(True)
-    assert lcd._pages.currentIndex() == lcd.VISUALIZER and wanted == [True]
-    lcd.set_levels(([1.0] * 18, [0.5] * 18))
-    assert lcd.bars.levels()[0][0] == 1.0
-    time.sleep(0.05)
-    lcd.set_levels(([0.0] * 18, [0.0] * 18))
-    assert 0 < lcd.bars.levels()[0][0] < 1.0                # bars fall back slowly
-    from PySide6.QtCore import QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
-    middle = QPointF(lcd.width() / 2, lcd.height() / 2)
-    lcd.mouseReleaseEvent(QMouseEvent(QMouseEvent.Type.MouseButtonRelease, middle, middle,
-                                      Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
-                                      Qt.KeyboardModifier.NoModifier))
-    assert asked == ["equalizer"]
-    lcd.set_playing(False)                                   # paused: the song's name
-    assert lcd._pages.currentIndex() == lcd.TRACK and wanted == [True, False]
-    assert lcd._click_target() == "equalizer"
-    lcd.set_playing(True)
-    # A sync takes over the display (no bars, so no levels), and a click on it
-    # goes to the device; a task without a link does nothing.
-    lcd.start_task("sync", "Syncing “Test iPod”", "Preparing…", "Stop syncing",
+def test_a_device_task_shows_at_the_top_left(window):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    hub, strip = window.activity, window.device_strip
+    window.resize(1400, 800)
+    window.show()
+    strip.set_devices([("ipod-1", "Test iPod", "ipod"), ("android:1", "Test Phone", "smartphone")],
+                      None)
+    app.processEvents()
+    assert strip.items_shown                            # room for both: their buttons
+    clicked = []
+    hub.task_clicked.connect(clicked.append)
+    hub.start_task("sync", "Syncing “Test iPod”", "Preparing to sync…", "Stop syncing",
                    link="Show “Test iPod”")
-    assert lcd._pages.currentIndex() == lcd.SYNC and wanted[-1] is False
-    assert lcd._click_target() == "sync" and lcd.toolTip() == "Show “Test iPod”"
-    lcd.start_task("tags", "Saving changes", "Writing…", "Stop")
-    assert lcd._click_target() is None
-    lcd.end_task("tags")
-    lcd.end_task("sync")
-    assert lcd._pages.currentIndex() == lcd.VISUALIZER and wanted[-1] is True
-    lcd.show_track({"name": "Clip", "media_kind": "movie", "total_time": 1000})
-    assert lcd._pages.currentIndex() == lcd.TRACK            # a video: its name, no bars
-    lcd.clear()
-    assert lcd._pages.currentIndex() == lcd.IDLE and lcd._click_target() is None
-
-
-def test_display_steps_through_a_sync_and_an_import(window):
-    lcd = window.lcd
-    lcd.show_track({"name": "Rovers", "total_time": 1000})
-    lcd.start_task("sync", "Syncing “Test iPod”", "Preparing to sync…", "Stop syncing")
-    lcd.start_task("import", "Importing “The Quay”", "Starting…", "Stop importing")
-    assert lcd.showing_task == "import" and lcd.toggle_button.isVisibleTo(lcd)
-    lcd.update_count("sync", "Copying “Rovers”", 4, 10)      # kept up to date while hidden
-    seen = []
-    for _ in range(4):
-        lcd.toggle()
-        seen.append(lcd.showing_task)
-    assert seen == ["sync", "import", "sync", "import"]
-    lcd.toggle()
-    assert lcd.showing_task == "sync" and lcd.sync_detail.text() == "Copying “Rovers” (5 of 10)"
+    app.processEvents()
+    assert not strip.items_shown and list(strip._rows) == ["sync"]   # the sync in their place
+    hub.update_count("sync", "Copying “Rovers”", 0, 3)
+    row = strip._rows["sync"]
+    assert "Copying “Rovers” (1 of 3)" in row.toolTip()
     stopped = []
-    lcd.stop_requested.connect(stopped.append)
-    lcd.stop_button.click()                                   # ✕ stops the one on show
+    hub.stop_requested.connect(stopped.append)
+    row.stop.click()
     assert stopped == ["sync"]
-    lcd.end_task("sync")                                      # the next one takes its place
-    assert lcd.showing_task == "import" and lcd.sync_title.text() == "Importing “The Quay”"
-    lcd.end_task("import")
-    assert lcd.showing_task is None and lcd._pages.currentIndex() == lcd.IDLE
+    hub.set_stopping("sync", "Stopping…")
+    assert not row.stop.isEnabled()
+    # A second device task: each gets a short line.
+    hub.start_task("import", "Importing “The Quay”", "Starting…", "Stop importing")
+    app.processEvents()
+    assert set(strip._rows) == {"sync", "import"} and all(r.compact for r in strip._rows.values())
+    assert window.status_line.currentWidget() is window.summary_label   # (not at the bottom)
+    hub.end_task("import")
+    hub.finish_task("sync", "iPod sync is complete.")
+    assert "complete" in strip._rows["sync"].detail.text()
+    hub.end_task("sync")
+    app.processEvents()
+    assert strip.items_shown and not strip._rows
+    window.reload_library()                              # (the real devices again)
+
+
+def test_other_tasks_and_messages_show_at_the_bottom_right(window):
+    hub, line = window.activity, window.status_line
+    assert line.currentWidget() is window.summary_label  # the library stats
+    hub.start_task("tags", "Saving changes", "Writing them into the files…", "Stop")
+    assert line.currentWidget() is not window.summary_label and line.row.key == "tags"
+    hub.start_task("add", "Adding to Library", "Looking for music…", "Stop adding")
+    assert line.row.key == "add"                          # the newest
+    assert hub.is_visible("add") and not hub.is_visible("tags")
+    assert window.device_strip._rows == {}               # (not at the top)
+    window.statusBar().showMessage("Saved.", 1000)
+    assert line.currentWidget() is line.message and line.message.toolTip() == "Saved."
+    window.statusBar().clearMessage()
+    assert line.row.key == "add"
+    hub.end_task("add")
+    assert line.row.key == "tags"
+    hub.end_task("tags")
+    assert line.currentWidget() is window.summary_label and line.row is None
 
 
 def test_one_ipod_syncs_at_a_time(window, monkeypatch):
@@ -960,13 +941,14 @@ def test_background_sync(window, tmp_path, monkeypatch):
     window.sidebar.select_source(("device", ipod.key))
     app.processEvents()
     window._sync_device()
-    assert window.lcd.showing_task == "sync"
+    assert "sync" in window.activity.tasks and "sync" in window.device_strip._rows
     deadline = time.time() + 60
     while window._sync_worker is not None and time.time() < deadline:
         app.processEvents()                 # the window stays usable while it syncs
         time.sleep(0.02)
     assert window._sync_worker is None
-    assert "complete" in window.lcd.sync_detail.text() or "Sync" in window.lcd.sync_detail.text()
+    detail = window.activity.tasks["sync"]["detail"] if "sync" in window.activity.tasks else ""
+    assert "complete" in detail or "Sync" in detail
     assert played == [True]                                  # the "done" sound
 
 
@@ -1158,7 +1140,7 @@ def test_audio_cd_import(window, tmp_path, monkeypatch):
     played = []
     monkeypatch.setattr(sounds, "play_done_sound", lambda: played.append(True))
     window._start_import(key)
-    assert window.lcd.showing_task == "import" and window.sidebar.is_busy(key)
+    assert "import" in window.activity.tasks and window.sidebar.is_busy(key)
     assert page.import_button.text() == "Stop Importing"
     worker = window._import_worker
     assert worker.wait(60_000), "the import didn't finish"  # runs in the background
@@ -1848,7 +1830,7 @@ def test_adding_a_folder_runs_in_the_background_and_can_be_stopped(window, tmp_p
     monkeypatch.setattr(add_files, "add_file", slow)
     window._add_paths([str(folder)])
     assert reached.wait(10)
-    assert window.lcd.showing_task == "add"              # the window stays usable meanwhile
+    assert window.status_line.row.key == "add"           # the window stays usable meanwhile
     window._stop_task("add")
     _wait_for_adding(window)
     assert library.count_tracks(window.conn, "music") == before + 2      # the first two stay
@@ -2004,7 +1986,7 @@ def test_closing_during_a_sync_asks_then_stops_safely_first(window, monkeypatch)
 
     window._sync_worker = FakeWorker()
     window._sync_name = "Pixel 7"
-    window.lcd.start_task("sync", "Syncing", "…", "Stop syncing")
+    window.activity.start_task("sync", "Syncing", "…", "Stop syncing")
     answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
     asked = []
     monkeypatch.setattr(QMessageBox, "warning",
@@ -3234,7 +3216,7 @@ def test_help_shows_the_sync_logs_and_stop_says_stopping(window, tmp_path, monke
     worker = Worker()
     window._sync_worker = worker
     window._sync_name = "Phone"
-    window.lcd.start_task("sync", "Syncing “Phone”", "Copying…", "Stop syncing")
+    window.activity.start_task("sync", "Syncing “Phone”", "Copying…", "Stop syncing")
     window._stop_sync()
     assert worker.stopped
     window._sync_worker = None
@@ -3332,8 +3314,8 @@ def test_every_style_stays_readable():
 
 
 def test_new_layout_tabs_media_bar_and_art_corner(window):
-    """The playlists button, library tabs and Devices at the top left, the
-    display exactly centered (with short messages), the media bar along the
+    """The playlists button and Devices at the top left, the library tabs
+    exactly centered, short messages in the stats' place, the media bar along the
     bottom (the art and the playing song, playback, position, Up Next, Radio
     Mix, sleep, equalizer, volume, stats), the screen's header, and the album
     art that opens over the bottom-left corner."""
@@ -3348,15 +3330,19 @@ def test_new_layout_tabs_media_bar_and_art_corner(window):
     app.processEvents()
     assert window._current_source == SOURCE_MUSIC
     assert window.library_tabs[SOURCE_MUSIC].isChecked()
-    center = window.lcd.mapTo(window, window.lcd.rect().center()).x()
-    assert abs(center - window.width() / 2) <= 2                    # exactly in the middle
+    tabs = [tab for tab in window.library_tabs.values() if not tab.isHidden()]
+    left = tabs[0].mapTo(window, tabs[0].rect().topLeft()).x()
+    right = tabs[-1].mapTo(window, tabs[-1].rect().topRight()).x()
+    assert abs((left + right) / 2 - window.width() / 2) <= 3        # the tabs in the middle
     assert window.media_bar.isVisible() and not window.statusBar().isVisible()
     assert window.summary_label.text()                              # the library stats
     window.statusBar().showMessage("Saved.", 1000)
-    assert window.lcd.message_text == "Saved."                      # messages show at the top
-    assert window.summary_label.text() == window._summary_text      # …and the stats stay
+    assert window.activity.message == "Saved."             # messages in the stats' place
+    assert window.status_line.currentWidget() is window.status_line.message
+    assert window.summary_label.text() == window._summary_text      # …which come back after
     window.statusBar().clearMessage()
-    assert window.lcd.message_text == ""
+    assert window.activity.message == ""
+    assert window.status_line.currentWidget() is window.summary_label
     assert window.screen_title.text() == "Music" and window.screen_header.isVisible()
     # The devices are in Devices, Up Next and Radio Mix are buttons: the
     # sidebar shows only the playlists.

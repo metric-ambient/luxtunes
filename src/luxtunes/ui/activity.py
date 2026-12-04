@@ -1,0 +1,459 @@
+"""What LuxTunes is doing, and the devices plugged in.
+
+ActivityHub keeps the tasks running in the background (each with a key such
+as "sync", "import", "add", "tags", or "loudness": a title, a line of detail,
+a progress bar, and ✕ to stop it) and the window's short messages. Two
+places show them:
+
+  - DeviceStrip, at the top left beside the Devices tab: a button for each
+    device plugged in (when all of them fit), or, while a device is busy (a
+    sync, a CD import: DEVICE_TASKS), that task in their place.
+  - StatusLine, at the bottom right under the volume: the library stats, or
+    in their place the newest other task, or a short message while it lasts.
+
+A click on a device task (one started with a link) asks for that device's
+screen (task_clicked).
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QPainter
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QSizePolicy,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+DEVICE_TASKS = ("sync", "import")
+
+
+class ActivityHub(QObject):
+    changed = Signal()
+    stop_requested = Signal(str)        # the key of the task whose ✕ was clicked
+    task_clicked = Signal(str)          # the key of a device task with a link
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.tasks: dict[str, dict] = {}    # key -> title, detail, bar, stop_tip, stoppable, done…
+        self.message = ""
+        self._end_timers: dict[str, QTimer] = {}
+
+    # ---- Tasks ---------------------------------------------------------------------
+
+    def start_task(self, key: str, title: str, detail: str, stop_tip: str,
+                   link: str = "", icon: QIcon | None = None):
+        """A background task starts (or starts again). link: the tip for a
+        click on it (which goes to its device), or "" for none; icon: the
+        device's, for a device task."""
+        self._stop_timer(key)
+        self.tasks.pop(key, None)               # a restarted task is the newest again
+        self.tasks[key] = {"title": title, "detail": detail, "bar": (0, 0, 0),
+                           "stop_tip": stop_tip, "stoppable": True, "done": False,
+                           "link": link, "icon": icon}
+        self.changed.emit()
+
+    def update_task(self, key: str, title: str | None, detail: str, fraction: float | None):
+        """Both lines and the bar (fraction None: busy, no amount known)."""
+        task = self.tasks.get(key)
+        if task is None:
+            return
+        if title is not None:
+            task["title"] = title
+        task["detail"] = detail
+        task["bar"] = (0, 0, 0) if fraction is None else \
+            (0, 1000, int(max(0.0, min(1.0, fraction)) * 1000))
+        self.changed.emit()
+
+    def update_count(self, key: str, text: str, done: int, total: int):
+        """"Copying “Song” (3 of 40)" and the bar to match."""
+        task = self.tasks.get(key)
+        if task is None:
+            return
+        task["detail"] = f"{text} ({done + 1} of {total})" if total else text
+        task["bar"] = (0, total, done) if total else (0, 0, 0)
+        self.changed.emit()
+
+    def set_stopping(self, key: str, detail: str):
+        """Stop was clicked: say so, and its ✕ cannot be clicked again."""
+        task = self.tasks.get(key)
+        if task is None:
+            return
+        task["detail"] = detail
+        task["stoppable"] = False
+        self.changed.emit()
+
+    def finish_task(self, key: str, message: str, seconds: int = 6):
+        """A task ended: it says how for a few seconds, then goes."""
+        task = self.tasks.get(key)
+        if task is None:
+            return
+        task.update(detail=message, bar=(0, 1, 1), stoppable=False, done=True)
+        self.changed.emit()
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda: self.end_task(key))
+        self._end_timers[key] = timer
+        timer.start(seconds * 1000)
+
+    def end_task(self, key: str):
+        self._stop_timer(key)
+        if self.tasks.pop(key, None) is not None:
+            self.changed.emit()
+
+    def _stop_timer(self, key: str):
+        timer = self._end_timers.pop(key, None)
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+
+    def device_tasks(self) -> list[str]:
+        return [key for key in self.tasks if key in DEVICE_TASKS]
+
+    def other_tasks(self) -> list[str]:
+        return [key for key in self.tasks if key not in DEVICE_TASKS]
+
+    def is_visible(self, key: str) -> bool:
+        """The task can be seen: a device task always (top left); another one
+        while it is the newest of them and no message covers it (bottom right)."""
+        if key in DEVICE_TASKS:
+            return key in self.tasks
+        others = self.other_tasks()
+        return bool(others) and others[-1] == key and not self.message
+
+    def stop(self, key: str):
+        task = self.tasks.get(key)
+        if task is not None and task["stoppable"] and not task["done"]:
+            self.stop_requested.emit(key)
+
+    # ---- Short messages ------------------------------------------------------------
+
+    def show_message(self, text: str):
+        """A short message at the bottom right ("" takes it away)."""
+        self.message = text or ""
+        self.changed.emit()
+
+
+class TaskIcon(QWidget):
+    """A device's icon, with the turning "syncing" arrows on its corner while
+    its task runs."""
+
+    SIZE = 20
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.icon = QIcon()
+        self.busy = False
+        self._angle = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._turn)
+        self.setFixedSize(self.SIZE + 10, self.SIZE + 8)
+
+    def set_state(self, icon: QIcon | None, busy: bool):
+        self.icon = icon or QIcon()
+        self.busy = busy
+        if busy and self.isVisible():
+            self._timer.start()
+        elif not busy:
+            self._timer.stop()
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.busy:
+            self._timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _turn(self):
+        self._angle = (self._angle + 9) % 360
+        self.update()
+
+    def paintEvent(self, event):
+        from luxtunes.ui import theme
+        from luxtunes.ui.widgets import draw_sync_arrows
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        top = 6
+        self.icon.paint(painter, 0, top, self.SIZE, self.SIZE)
+        if self.busy:
+            from PySide6.QtGui import QColor
+            draw_sync_arrows(painter, QColor(theme.current["highlight"]),
+                             self.SIZE + 2, top + 1, self._angle)
+        painter.end()
+
+
+class TaskRow(QWidget):
+    """One task: (an icon,) its title and detail, a progress bar, and ✕.
+    compact: one line (title and detail side by side) with a short bar."""
+
+    clicked = Signal(str)
+
+    def __init__(self, hub: ActivityHub, key: str, compact: bool, with_icon: bool, parent=None):
+        super().__init__(parent)
+        self.hub, self.key, self.compact = hub, key, compact
+        self.icon = TaskIcon() if with_icon else None
+        from luxtunes.ui.media_bar import ElidedLabel        # long texts end in "…"
+        self.title = ElidedLabel()
+        self.title.setObjectName("activityTitle")
+        self.detail = ElidedLabel()
+        self.detail.setObjectName("activityDetail")
+        for label in (self.title, self.detail):
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.bar = QProgressBar()
+        self.bar.setObjectName("activityProgress")
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(4)
+        self.stop = QToolButton()
+        self.stop.setObjectName("activityStop")
+        self.stop.setText("✕")
+        self.stop.setFixedSize(18, 18)
+        self.stop.clicked.connect(lambda: hub.stop(key))
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        if self.icon is not None:
+            row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        if compact:
+            self.title.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+            row.addWidget(self.title)
+            row.addWidget(self.detail, 1)
+            self.bar.setFixedWidth(80)
+            row.addWidget(self.bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        else:
+            text = QVBoxLayout()
+            text.setContentsMargins(0, 0, 0, 0)
+            text.setSpacing(1)
+            text.addWidget(self.title)
+            text.addWidget(self.detail)
+            text.addSpacing(2)
+            text.addWidget(self.bar)
+            row.addLayout(text, 1)
+        row.addWidget(self.stop, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.refresh()
+
+    def refresh(self):
+        task = self.hub.tasks.get(self.key)
+        if task is None:
+            return
+        if self.title.text() != task["title"]:
+            self.title.setText(task["title"])
+        if self.detail.text() != task["detail"]:
+            self.detail.setText(task["detail"])
+        low, high, value = task["bar"]
+        self.bar.setRange(low, high)
+        if high:
+            self.bar.setValue(value)
+        self.stop.setVisible(not task["done"])
+        self.stop.setEnabled(task["stoppable"])
+        self.stop.setToolTip(task["stop_tip"])
+        if self.icon is not None:
+            self.icon.set_state(task["icon"], not task["done"])
+        link = task["link"]
+        self.setCursor(Qt.CursorShape.PointingHandCursor if link else Qt.CursorShape.ArrowCursor)
+        self.setToolTip("\n".join(part for part in (task["title"], task["detail"], link)
+                                  if part))
+
+    def mouseReleaseEvent(self, event):
+        task = self.hub.tasks.get(self.key)
+        if event.button() == Qt.MouseButton.LeftButton and task and task["link"] \
+                and self.rect().contains(event.position().toPoint()):
+            self.hub.task_clicked.emit(self.key)
+        super().mouseReleaseEvent(event)
+
+
+class DeviceStrip(QWidget):
+    """Top left, beside the Devices tab: a button for each device plugged in,
+    but only when all of them fit (else none: Devices opens the Devices
+    screen, which has them all); while a device is busy, its task instead."""
+
+    device_clicked = Signal(str)            # the device's key
+    device_menu = Signal(str, object)       # the device's key, where (global)
+    items_shown_changed = Signal(bool)
+
+    ITEM_WIDTH, GAP = 88, 6
+
+    def __init__(self, hub: ActivityHub, parent=None):
+        super().__init__(parent)
+        self.hub = hub
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._devices: list[tuple[str, str, str]] = []     # key, name, icon shape
+        self._current: str | None = None
+        self.items_shown = False
+        self.buttons: dict[str, QToolButton] = {}
+        self._rows: dict[str, TaskRow] = {}
+        self._row_layout = None
+
+        self._pages = QStackedWidget(self)
+        self._items = QWidget()
+        self._items_row = QHBoxLayout(self._items)
+        self._items_row.setContentsMargins(0, 0, 0, 0)
+        self._items_row.setSpacing(self.GAP)
+        self._items_row.addStretch(1)
+        self._tasks = QWidget()
+        self._tasks_column = QVBoxLayout(self._tasks)
+        self._tasks_column.setContentsMargins(4, 0, 0, 0)
+        self._tasks_column.setSpacing(4)
+        self._pages.addWidget(self._items)
+        self._pages.addWidget(self._tasks)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self._pages)
+        hub.changed.connect(self._refresh)
+
+    # ---- Devices -------------------------------------------------------------------
+
+    def set_devices(self, devices: list[tuple[str, str, str]], current: str | None):
+        """devices: (key, name, icon shape) for each device plugged in, in order;
+        current: the one whose screen is on show, or None."""
+        if devices != self._devices:
+            self._devices = list(devices)
+            self._build_buttons()
+        self.set_current(current)
+        self._refresh()
+
+    def set_current(self, current: str | None):
+        self._current = current
+        for key, button in self.buttons.items():
+            if button.isChecked() != (key == current):
+                button.setChecked(key == current)
+
+    def _build_buttons(self):
+        for button in self.buttons.values():
+            button.hide()
+            button.setParent(None)
+            button.deleteLater()
+        self.buttons = {}
+        for key, name, _shape in self._devices:
+            button = QToolButton()
+            button.setObjectName("libraryTab")              # looks like the tabs
+            button.setCheckable(True)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIconSize(QSize(20, 20))
+            button.setFixedSize(self.ITEM_WIDTH, 50)
+            button.setToolTip(name)
+            button.setAccessibleName(name)
+            button.setProperty("full_name", name)
+            button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            button.clicked.connect(lambda checked=False, k=key: self.device_clicked.emit(k))
+            button.customContextMenuRequested.connect(
+                lambda pos, k=key, b=button: self.device_menu.emit(k, b.mapToGlobal(pos)))
+            self._items_row.insertWidget(self._items_row.count() - 1, button)
+            self.buttons[key] = button
+        self.refresh_icons()
+
+    def refresh_icons(self):
+        """The buttons' icons and names, in the style's colors (and after a resize:
+        a name too long for its button ends in "…")."""
+        from luxtunes.ui import line_icons, theme
+        colors = theme.current
+        shapes = {key: shape for key, _name, shape in self._devices}
+        for key, button in self.buttons.items():
+            button.setIcon(line_icons.tab_icon(shapes[key], colors["text_dim"],
+                                               colors["tab_on_text"], 20))
+            name = button.property("full_name")
+            text = button.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight,
+                                                   self.ITEM_WIDTH - 8)
+            button.setText(text.replace("&", "&&"))
+
+    def items_fit(self) -> bool:
+        n = len(self._devices)
+        return n > 0 and n * self.ITEM_WIDTH + (n - 1) * self.GAP <= self.width()
+
+    # ---- Showing -------------------------------------------------------------------
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh()
+
+    def _refresh(self):
+        busy = self.hub.device_tasks()
+        if busy:
+            self._show_tasks(busy)
+            self._pages.setCurrentWidget(self._tasks)
+            shown = False
+        else:
+            self._show_tasks([])
+            self._pages.setCurrentWidget(self._items)
+            shown = self.items_fit()
+            self._items.setVisible(shown)
+        if shown != self.items_shown:
+            self.items_shown = shown
+            self.items_shown_changed.emit(shown)
+
+    def _show_tasks(self, keys: list[str]):
+        compact = len(keys) > 1
+        if set(keys) != set(self._rows) or any(row.compact != compact
+                                               for row in self._rows.values()):
+            for row in self._rows.values():
+                row.hide()
+                row.setParent(None)
+                row.deleteLater()
+            self._rows = {}
+            for key in keys:
+                row = TaskRow(self.hub, key, compact, with_icon=not compact)
+                self._tasks_column.addWidget(row)
+                self._rows[key] = row
+        for row in self._rows.values():
+            row.refresh()
+
+
+class StatusLine(QStackedWidget):
+    """Bottom right, under the volume: the library stats (stats_label), or in
+    their place the newest task that is not a device's, or a short message."""
+
+    def __init__(self, hub: ActivityHub, stats_label: QLabel, parent=None):
+        super().__init__(parent)
+        self.hub = hub
+        self.stats = stats_label
+        self.addWidget(stats_label)
+        from luxtunes.ui.media_bar import ElidedLabel
+        self.message = ElidedLabel()
+        self.message.setObjectName("libraryStats")
+        self.message.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.addWidget(self.message)
+        self._task_page = QWidget()
+        self._task_box = QHBoxLayout(self._task_page)
+        self._task_box.setContentsMargins(0, 0, 0, 0)
+        self.addWidget(self._task_page)
+        self.row: TaskRow | None = None
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(20)
+        hub.changed.connect(self._refresh)
+        self._refresh()
+
+    def _refresh(self):
+        others = self.hub.other_tasks()
+        newest = others[-1] if others else None
+        if self.row is not None and self.row.key != newest:
+            self.row.hide()
+            self.row.setParent(None)
+            self.row.deleteLater()
+            self.row = None
+        if newest is not None and self.row is None:
+            self.row = TaskRow(self.hub, newest, compact=True, with_icon=False)
+            self._task_box.addWidget(self.row)
+        if self.row is not None:
+            self.row.refresh()
+            if len(others) > 1:      # the rest, in the tooltip
+                names = [f"{self.hub.tasks[k]['title']}: {self.hub.tasks[k]['detail']}"
+                         for k in others]
+                self.row.setToolTip("\n".join(names))
+        if self.hub.message:
+            self.message.setText(self.hub.message)
+            self.message.setToolTip(self.hub.message)
+            self.setCurrentWidget(self.message)
+        elif self.row is not None:
+            self.setCurrentWidget(self._task_page)
+        else:
+            self.setCurrentWidget(self.stats)

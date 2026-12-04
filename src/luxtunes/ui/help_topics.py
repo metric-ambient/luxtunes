@@ -12,7 +12,7 @@ GUIDES = [
 your <i>iTunes Music Library.xml</i>. Songs, ratings, play counts, and playlists (smart ones
 too) come along.</li>
 <li><b>Adding files:</b> <b>File → Add File to Library…</b> (Ctrl+O) or <b>Add Folder to
-Library…</b>. The display at the top shows the progress, with ✕ to stop.</li>
+Library…</b>. The progress shows at the bottom right, with ✕ to stop.</li>
 <li>What you add is copied into your LuxTunes Media folder, so your whole library is in one
 place. The originals stay where they were. (To leave songs where they are instead, see
 <i>Your LuxTunes Media folder</i>.)</li>
@@ -20,18 +20,19 @@ place. The originals stay where they were. (To leave songs where they are instea
 
     ("The window", "What's where", """
 <ul>
-<li><b>Top left:</b> the playlists button (Ctrl+P shows or hides the playlists), then the
-library's sections as tabs: Music, Movies, TV Shows, Podcasts, and Audiobooks.
-<b>Devices</b> appears beside them while an iPod, phone, or CD is plugged in.</li>
-<li><b>Top middle:</b> the display. While a song plays, it shows a visualizer; while it is
-paused, its name, artist, and album. Click it to open the equalizer. While LuxTunes is busy
-(a sync, an import), it shows that instead, with ✕ to stop it; click a sync or an import to
-go to its device. Short messages show there too.</li>
+<li><b>Top left:</b> the playlists button (Ctrl+P shows or hides the playlists). Then
+<b>Devices</b>, while an iPod, phone, or CD is plugged in (or Wi-Fi sync is on), with a
+button for each device beside it when there is room. While a device syncs or a CD imports,
+that shows there instead, with ✕ to stop it; click it to go to the device.</li>
+<li><b>Top middle:</b> the library's sections as tabs: Music, Movies, TV Shows, Podcasts, and
+Audiobooks.</li>
 <li><b>Top right:</b> the views (List, Album, Grid, Carousel) and the search box.</li>
 <li><b>Bottom:</b> the album art and the song playing (click its artist or album to go
 there); shuffle, the playback buttons, and repeat; then <b>Up Next</b>, <b>Radio Mix</b>, the
 sleep timer's moon, and the <b>Equalizer</b> (lit while it is on), beside the volume. Under
-them are the totals for what's on screen.</li>
+them are the totals for what's on screen. While LuxTunes adds files, saves changes into
+files, or checks volumes, that shows there instead, with ✕ to stop it; short messages show
+there too.</li>
 <li><b>Above the list:</b> the screen's name and its own buttons, such as <b>Sync</b> for an
 iPod. <b>⋯</b> has the rest, such as Rename… for a device.</li>
 <li><b>The album art:</b> click it for the Pop-Out Player. The arrow in its corner (or
@@ -358,7 +359,7 @@ settings, kept the same by syncing.</li>
     ("Updates and privacy", "Nothing goes online unless you allow it", """
 <ul>
 <li>LuxTunes only goes online when you agree: CD names, Get Track Info Online…, Get Lyrics
-Online…, podcasts, and updates. The display at the top says whenever it connects.</li>
+Online…, podcasts, and updates. The bottom right says whenever it connects.</li>
 <li><b>Preferences → Network</b> lets each of those go ahead without asking (all off at
 first). Turning one on tells you what it sends, and to whom. For podcasts, this is in
 <b>Podcast Settings</b>.</li>

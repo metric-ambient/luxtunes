@@ -50,11 +50,12 @@ Made for Linux Mint, and it runs on most recent Linux systems.
 - **Three looks, as on the phone:** Dark, Material (the default), and Light, each with your
   own background, text, and accent colors, or an accent taken from the playing song's album
   art (View → Appearance…).
-- Music, Movies, TV Shows, Podcasts, and Audiobooks are tabs along the top. The display in
-  the middle shows a visualizer while a song plays (click it for the equalizer), or what
-  LuxTunes is doing while it is busy. The views and search are on the right.
+- Music, Movies, TV Shows, Podcasts, and Audiobooks are tabs in the middle of the top bar.
+  Devices and a button for each device plugged in are at the left (a sync shows there), and
+  the views and search are on the right.
 - Along the bottom: the album art and the song playing, the playback controls, and Up Next,
-  Radio Mix, the sleep timer, and the equalizer beside the volume.
+  Radio Mix, the sleep timer, and the equalizer beside the volume, with the library's totals
+  under them (or what LuxTunes is doing, while it adds files, for example).
 - Each screen's own buttons (Sync, Display All, Radio Mix's, the podcasts') sit above its
   list. The playlists fold away with one click (Ctrl+P) when the list needs the room.
 - On Linux, LuxTunes draws its own title bar in the look's colors, with the menus in it
@@ -138,7 +139,7 @@ collected.
 
 - **Preferences → Network** can let any of those go ahead without asking (all off at first).
   For podcasts, this is in Podcast Settings.
-- The display at the top shows whenever LuxTunes connects, and only secure (https://)
+- The bottom right shows whenever LuxTunes connects, and only secure (https://)
   connections are made.
 - LuxTunes accepts no connections, with one exception you can turn on: **Wi-Fi sync**.
 

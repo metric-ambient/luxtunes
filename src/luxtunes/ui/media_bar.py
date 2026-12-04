@@ -366,34 +366,36 @@ class ArtCorner(QObject):
 
 
 class TopBarSizer(QObject):
-    """Keeps the top bar's two sides the same width, so the display between them
-    stays in the middle: as wide as the view buttons and a full-size search
-    need, less when the window is narrow. Then what is on each side is fitted
-    into it:
-      - the library tabs (left) get narrower, down to their icons only;
-      - on the right the search box shrinks first, then becomes a round
-        button that opens it in a small box below (SearchPopup), and then the
-        view buttons get narrower, down to their icons only.
-    So every tab, view, and the search can still be reached in the narrowest
-    window LuxTunes allows."""
+    """Keeps the library tabs in the middle of the top bar, with the two sides
+    beside them the same width:
+      - left: the playlists button, Devices, and the device buttons (or a
+        device's sync) in the rest of the room;
+      - right: the views and the search.
+    When the window is too narrow for the tabs at full size and a side at
+    SIDE_MIN, the tabs (and Devices, which matches them) get narrower, down to
+    their icons only. On the right the search box shrinks first, then becomes
+    a round button that opens it in a small box below (SearchPopup), and then
+    the view buttons get narrower, down to their icons only. So every tab,
+    view, and the search can still be reached in the narrowest window
+    LuxTunes allows."""
 
     TAB_FULL, TAB_LEAST, TAB_GAP, TAB_HEIGHT = 66, 38, 6, 50
     TAB_TEXT = 62                       # narrower than this: the icon only
     VIEW_FULL, VIEW_LEAST, VIEW_GAP, VIEW_HEIGHT = 54, 34, 2, 46
     VIEW_TEXT = 50
     SEARCH_MAX, SEARCH_MIN, SEARCH_BUTTON, GAP = 240, 130, 34, 10
+    SIDE_MIN = 210
 
-    def __init__(self, bar, left, right, layout, tabs, views, search, search_button,
-                 display_min: int = 260, left_extras=()):
-        """tabs: the library tabs and Devices (all sized alike); left_extras:
-        the other things on the left (the playlists button), whose room the
-        tabs leave free."""
+    def __init__(self, bar, left, center, right, layout, tabs, views, search, search_button,
+                 matching=()):
+        """tabs: the library tabs in the middle; matching: buttons sized like
+        them elsewhere (Devices)."""
         super().__init__(bar)
-        self.bar, self.left, self.right, self.layout = bar, left, right, layout
+        self.bar, self.left, self.center, self.right = bar, left, center, right
+        self.layout = layout
         self.tabs, self.views = list(tabs), list(views)
-        self.left_extras = list(left_extras)
+        self.matching = list(matching)
         self.search, self.search_button = search, search_button
-        self.display_min = display_min
         self.compact_search = False
         self._fitted_right = None
         self._fitted = None                      # what fit() last fitted to
@@ -412,37 +414,46 @@ class TopBarSizer(QObject):
             self._follow_search()
         return False
 
-    def side_width(self) -> int:
+    def _room(self) -> int:
         margins = self.layout.contentsMargins()
-        room = self.bar.width() - margins.left() - margins.right() - 2 * self.layout.spacing()
-        return max(0, min(self.full, (room - self.display_min) // 2))
+        return self.bar.width() - margins.left() - margins.right() - 2 * self.layout.spacing()
+
+    def _shown_tabs(self) -> list:
+        return [tab for tab in self.tabs if not tab.isHidden()] or self.tabs
+
+    def tab_width(self) -> int:
+        """The tabs' width: full when there is room for them and both sides at
+        SIDE_MIN, otherwise what is left in the middle."""
+        n = len(self._shown_tabs())
+        middle = self._room() - 2 * self.SIDE_MIN
+        width = (middle - self.TAB_GAP * (n - 1)) // max(n, 1)
+        return max(self.TAB_LEAST, min(self.TAB_FULL, width))
+
+    def side_width(self) -> int:
+        n = len(self._shown_tabs())
+        middle = n * self.tab_width() + self.TAB_GAP * (n - 1)
+        return max(0, (self._room() - middle) // 2)
 
     def fit(self):
-        """Fit both sides to the bar's width (also after a tab is shown or hidden).
+        """Fit the bar to its width (also after a tab is shown or hidden).
         This runs on every step of resizing the window, so it does nothing
         unless the room or the tabs shown changed (each change makes the bar
         lay itself out again, and doing that needlessly made resizing stutter)."""
-        side = self.side_width()
-        state = (side, tuple(tab.isHidden() for tab in self.tabs))
+        width, side = self.tab_width(), self.side_width()
+        state = (width, side, tuple(tab.isHidden() for tab in self.tabs))
         if state == self._fitted:
             return
         self._fitted = state
         for widget in (self.left, self.right):
             if widget.width() != side or widget.maximumWidth() != side:
                 widget.setFixedWidth(side)
-        self._fit_tabs(side)
+        self._fit_tabs(width)
         self._fit_right(side)
 
-    def _fit_tabs(self, side: int):
-        shown = [tab for tab in self.tabs if not tab.isHidden()] or self.tabs
-        n = len(shown)
-        room = side - sum(w.width() + self.TAB_GAP for w in self.left_extras
-                          if not w.isHidden())
-        width = (room - self.TAB_GAP * (n - 1)) // max(n, 1)
-        width = max(self.TAB_LEAST, min(self.TAB_FULL, width))
+    def _fit_tabs(self, width: int):
         style = (Qt.ToolButtonStyle.ToolButtonTextUnderIcon if width >= self.TAB_TEXT
                  else Qt.ToolButtonStyle.ToolButtonIconOnly)
-        for tab in self.tabs:
+        for tab in self.tabs + self.matching:
             if tab.width() != width or tab.minimumWidth() != width:
                 tab.setFixedSize(width, self.TAB_HEIGHT)
             if tab.toolButtonStyle() != style:
@@ -463,8 +474,6 @@ class TopBarSizer(QObject):
                 self.search.setMaximumWidth(0)
             else:
                 self.search.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-                self.search.setMinimumWidth(self.SEARCH_MIN)
-                self.search.setMaximumWidth(self.SEARCH_MAX)
         if compact:
             rest = side - 2 * self.GAP - self.SEARCH_BUTTON
         else:
@@ -478,6 +487,13 @@ class TopBarSizer(QObject):
                 view.setFixedSize(width, self.VIEW_HEIGHT)
             if view.toolButtonStyle() != style:
                 view.setToolButtonStyle(style)
+        if not compact:
+            # Whatever the views leave, up to SEARCH_MAX (a set width: the side
+            # may be wider than both need, and the spare room stays at its left).
+            views = 4 * width + 3 * self.VIEW_GAP
+            search = max(self.SEARCH_MIN, min(self.SEARCH_MAX, side - views - self.GAP))
+            if self.search.width() != search or self.search.minimumWidth() != search:
+                self.search.setFixedWidth(search)
         self._follow_search()
 
     def _follow_search(self):

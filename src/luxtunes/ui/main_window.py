@@ -133,10 +133,10 @@ from luxtunes.ui.widgets import (
     playlist_icon,
     ArtworkPane,
     JumpSlider,
-    NowPlayingDisplay,
     RatingDelegate,
     Sidebar,
 )
+from luxtunes.ui.activity import ActivityHub, DeviceStrip, StatusLine
 
 VIDEO_KINDS = ("movie", "tvshow")
 log = logging.getLogger(__name__)
@@ -371,32 +371,49 @@ class MainWindow(QMainWindow):
     # ======================================================================
 
     def _build_ui(self):
-        # ---- Top bar: playlists button, library tabs, Devices · the display
-        # (exactly centered, what LuxTunes is doing) · views, search -------------
-        # The two sides always share the room equally, so the display stays in
-        # the middle of the window whatever is on either side.
+        # ---- Top bar: playlists button, Devices, and the device buttons (or a
+        # device's sync) · the library tabs, in the middle · views, search ------
+        # The two sides are always the same width (TopBarSizer), so the tabs stay
+        # in the middle of the window whatever is on either side.
         toolbar = QWidget()
         toolbar.setObjectName("toolbar")
         bar = QHBoxLayout(toolbar)
         # The window's edge, the playlists button and each tab are the same
-        # distance apart (TopBarSizer.TAB_GAP); the right side matches, so the
-        # display stays in the middle.
+        # distance apart (TopBarSizer.TAB_GAP); the right side matches.
         bar.setContentsMargins(TopBarSizer.TAB_GAP, 5, TopBarSizer.TAB_GAP, 5)
         bar.setSpacing(16)
-        top_left, top_right = QWidget(), QWidget()
+        top_left, top_middle, top_right = QWidget(), QWidget(), QWidget()
         for side in (top_left, top_right):
-            policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            policy.setHorizontalStretch(1)
-            side.setSizePolicy(policy)
-        tabs = QHBoxLayout(top_left)
-        tabs.setContentsMargins(0, 0, 0, 0)
-        tabs.setSpacing(TopBarSizer.TAB_GAP)
+            side.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        left_row = QHBoxLayout(top_left)
+        left_row.setContentsMargins(0, 0, 0, 0)
+        left_row.setSpacing(TopBarSizer.TAB_GAP)
         # Show or hide the playlists column (View → Show Playlists).
         self.sidebar_toggle = self._tool_button("sidebarToggle", None, "Hide the playlists")
         self.sidebar_toggle.setCheckable(True)
         self.sidebar_toggle.setChecked(True)
         self.sidebar_toggle.setFixedSize(30, TopBarSizer.TAB_HEIGHT)   # as tall as the tabs
-        tabs.addWidget(self.sidebar_toggle)
+        left_row.addWidget(self.sidebar_toggle)
+        # Devices: the Devices screen (there while something is plugged in, or
+        # Wi-Fi sync is on), then a button for each device when all of them
+        # fit, or a device's sync or CD import in their place (activity.py).
+        self.devices_button = DevicesButton()
+        self.devices_button.clicked.connect(self._open_devices)
+        self.devices_button.hide()
+        left_row.addWidget(self.devices_button)
+        self._last_device: str | None = None      # the device Devices opens on
+        self._device_list: list[tuple[str, str]] = []
+        self.activity = ActivityHub(self)
+        self.device_strip = DeviceStrip(self.activity)
+        self.device_strip.device_clicked.connect(lambda key: self._pick_library_tab(("device", key)))
+        self.device_strip.device_menu.connect(self._device_item_menu)
+        self.device_strip.items_shown_changed.connect(lambda _shown: self._update_library_tabs())
+        left_row.addWidget(self.device_strip, 1)
+        bar.addWidget(top_left)
+
+        tabs = QHBoxLayout(top_middle)
+        tabs.setContentsMargins(0, 0, 0, 0)
+        tabs.setSpacing(TopBarSizer.TAB_GAP)
         self.library_tabs = {}
         for source, label, shape in LIBRARY_TABS:
             tab = LibraryTab(source, label)
@@ -404,29 +421,15 @@ class MainWindow(QMainWindow):
             tab.clicked.connect(lambda checked=False, s=source: self._pick_library_tab(s))
             tabs.addWidget(tab)
             self.library_tabs[source] = tab
-        tabs.addStretch(1)
-        # Devices: the Devices screen (shown only while something is plugged in).
-        self.devices_button = DevicesButton()
-        self.devices_button.clicked.connect(self._open_devices)
-        self.devices_button.hide()
-        tabs.addWidget(self.devices_button)
-        self._last_device: str | None = None      # the device Devices opens on
-        self._device_list: list[tuple[str, str]] = []
-        bar.addWidget(top_left, 1)
-
-        self.lcd = NowPlayingDisplay()
-        self.lcd.setMinimumWidth(260)
-        self.lcd.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        bar.addWidget(self.lcd, 1)
+        bar.addWidget(top_middle, 1, Qt.AlignmentFlag.AlignHCenter)
 
         right_row = QHBoxLayout(top_right)
         right_row.setContentsMargins(0, 0, 0, 0)
         right_row.setSpacing(10)
-        # No stretch before the views: it would share the spare room with the
-        # search (both stretch), leaving the search squeezed with a gap to the
-        # views' left. The side is sized to fit views + search (TopBarSizer), so
-        # the search takes all of the room it's given, up to its 240 maximum.
-        # The four views, named, smaller than the tabs so the display fits in the middle.
+        # The side may be wider than the views and search need: the spare room
+        # stays at their left (TopBarSizer gives the search a set width).
+        right_row.addStretch(1)
+        # The four views, named, smaller than the tabs.
         self.view_group = QButtonGroup(self)
         self.view_buttons = []
         views_box = QHBoxLayout()
@@ -477,20 +480,19 @@ class MainWindow(QMainWindow):
         policy = self.search.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.search.setSizePolicy(policy)
-        right_row.addWidget(self.search, 1)
+        right_row.addWidget(self.search)
         # In a narrow window the search box becomes this button (TopBarSizer).
         self.search_button = SearchButton(self.search, self._search_menu, self._search_icon)
         self.search_button.hide()
         right_row.addWidget(self.search_button)
-        bar.addWidget(top_right, 1)
-        # Both sides as wide as the views and search need: the display fills the
-        # rest, out to the views, and stays centered. In a narrow window the
-        # search shrinks first, then becomes a button, and the tabs and views get
-        # narrower (icons only), so all of them stay in the window.
-        self.top_sizer = TopBarSizer(toolbar, top_left, top_right, bar,
-                                     [*self.library_tabs.values(), self.devices_button],
-                                     self.view_buttons, self.search, self.search_button,
-                                     left_extras=[self.sidebar_toggle])
+        bar.addWidget(top_right)
+        # In a narrow window the search shrinks first, then becomes a button, and
+        # the tabs and views get narrower (icons only), so all of them stay in
+        # the window.
+        self.top_sizer = TopBarSizer(toolbar, top_left, top_middle, top_right, bar,
+                                     list(self.library_tabs.values()), self.view_buttons,
+                                     self.search, self.search_button,
+                                     matching=[self.devices_button])
 
         # ---- Media bar along the bottom: the art and the playing song's name,
         # artist and album · playback and position · Up Next, Radio Mix, sleep,
@@ -565,15 +567,17 @@ class MainWindow(QMainWindow):
         center_column.addLayout(controls)
         position = QHBoxLayout()
         position.setSpacing(10)
-        self.lcd.slider.setObjectName("seekSlider")
-        self.lcd.slider.setAccessibleName("Position")
-        for label in (self.lcd.elapsed, self.lcd.remaining):
+        self.seek_slider = JumpSlider(Qt.Orientation.Horizontal)
+        self.seek_slider.setObjectName("seekSlider")
+        self.seek_slider.setAccessibleName("Position")
+        self.elapsed_label, self.remaining_label = QLabel("0:00"), QLabel("-0:00")
+        for label in (self.elapsed_label, self.remaining_label):
             label.setObjectName("seekTime")
             label.setMinimumWidth(38)
-        self.lcd.elapsed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        position.addWidget(self.lcd.elapsed)
-        position.addWidget(self.lcd.slider, 1)
-        position.addWidget(self.lcd.remaining)
+        self.elapsed_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        position.addWidget(self.elapsed_label)
+        position.addWidget(self.seek_slider, 1)
+        position.addWidget(self.remaining_label)
         center_column.addLayout(position)
         media.addWidget(center, 0)
 
@@ -633,8 +637,12 @@ class MainWindow(QMainWindow):
         self.summary_label = ElidedLabel()           # the library stats
         self.summary_label.setObjectName("libraryStats")
         self.summary_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        volume_column.addWidget(self.summary_label)
         self.summary_label.setMinimumWidth(120)
+        # The stats, or in their place a task that is not a device's (adding
+        # songs, saving changes into files, Sound Check) or a short message.
+        self.status_line = StatusLine(self.activity, self.summary_label)
+        self.status_line.setMinimumWidth(120)
+        volume_column.addWidget(self.status_line)
         volume_column.addStretch(1)
         sound_row.addLayout(volume_column)
         media.addWidget(sound, 1)
@@ -1049,11 +1057,9 @@ class MainWindow(QMainWindow):
         self.next_button.clicked.connect(self.player.next)
         self.prev_button.clicked.connect(self.player.previous)
         self.volume.valueChanged.connect(self._on_volume)
-        self.lcd.seek_requested.connect(self.player.seek)
-        self.lcd.equalizer_requested.connect(self._show_equalizer)
-        self.lcd.task_clicked.connect(self._lcd_task_clicked)
-        self.lcd.visualizer_shown.connect(self.player.set_levels_wanted)
-        self.player.levels.connect(self.lcd.set_levels)
+        self.seek_slider.clicked_to.connect(self.player.seek)
+        self.seek_slider.sliderReleased.connect(lambda: self.player.seek(self.seek_slider.value()))
+        self.activity.task_clicked.connect(self._activity_task_clicked)
 
         self.shuffle_button.toggled.connect(self._set_shuffle)
         self.shuffle_action.toggled.connect(self._set_shuffle)
@@ -1129,7 +1135,7 @@ class MainWindow(QMainWindow):
         self.device_page.format_requested.connect(self._format_device)
         self.device_page.restore_requested.connect(self._restore_from_firmware)
         self.device_page.search_hint_changed.connect(self._device_search_hint)
-        self.lcd.stop_requested.connect(self._stop_task)
+        self.activity.stop_requested.connect(self._stop_task)
         self.cd_page.import_clicked.connect(self._cd_import_clicked)
         self.cd_page.settings_clicked.connect(self._edit_import_settings)
         self.cd_page.lookup_clicked.connect(
@@ -1162,6 +1168,13 @@ class MainWindow(QMainWindow):
             devices.append((NETWORK_DEVICE, "Network Device"))
         self._device_list = list(devices)           # the Devices screen's buttons
         plugged_in = sum(1 for key, _ in devices if key != NETWORK_DEVICE)
+        # Beside Devices: a button for each device plugged in (Network Device is
+        # reached through Devices itself).
+        current = self._current_source
+        self.device_strip.set_devices(
+            [(key, name, self._device_shape(key)) for key, name in devices
+             if key != NETWORK_DEVICE],
+            current[1] if current and current[0] == "device" else None)
         self.devices_button.set_count(plugged_in)
         # Devices is there while something is plugged in, and while Wi-Fi sync is
         # on (with no number: it opens Network Device, which a phone connecting
@@ -1694,7 +1707,7 @@ class MainWindow(QMainWindow):
         if self._eq_window is not None:
             self._eq_window.show_song(track)
         self.model.set_missing(track["id"], False)  # it's back, if it was ever missing
-        self.lcd.show_track(track)
+        self._update_position_widgets(0, track.get("total_time") or 0)
         self._show_now_playing(track)
         self._find_auto_accent(track)
         self.model.set_now_playing(track["id"])
@@ -1724,7 +1737,6 @@ class MainWindow(QMainWindow):
             self._hide_video()
 
     def _on_playing_changed(self, playing: bool):
-        self.lcd.set_playing(playing)
         self._update_play_button()
         self.video_panel.set_playing(playing)
         if self._art_window is not None:
@@ -1733,7 +1745,7 @@ class MainWindow(QMainWindow):
             self._mini_player.set_playing(playing)
 
     def _on_position(self, position: int, duration: int):
-        self.lcd.update_position(position, duration)
+        self._update_position_widgets(position, duration)
         if self.showing_video():
             self.video_panel.update_position(position, duration)
         if self._art_window is not None:
@@ -1782,7 +1794,7 @@ class MainWindow(QMainWindow):
     def _on_stopped(self):
         QTimer.singleShot(0, self._release_deferred_tags)    # once the player has let go
         self._hide_video()
-        self.lcd.clear()
+        self._update_position_widgets(0, 0)
         self._show_now_playing(None)
         self.model.set_now_playing(None)
         self._playing_source = None
@@ -1876,6 +1888,7 @@ class MainWindow(QMainWindow):
                                                            on_width=2.4))
         self._set_sleep_icon()
         self.devices_button.setIcon(line_icons.tab_icon("smartphone", dim, chosen, 20))
+        self.device_strip.refresh_icons()
         self.up_next_button.setIcon(line_icons.toggle_icon("queue_music", dim, accent, 20,
                                                            dot_when_on=False))
         self.radio_button.setIcon(line_icons.toggle_icon("radio", dim, accent, 20,
@@ -2254,7 +2267,6 @@ class MainWindow(QMainWindow):
         self.player.refresh_track(track_id, track)   # e.g. the file's new location
         current = self.player.current
         if current is not None and current["id"] == track_id:
-            self.lcd.show_track(current)
             self._show_now_playing(current)     # the media bar shows the new name
             self.player.apply_volume()          # a new Volume Adjustment applies right away
             self.player.apply_equalizer()       # and a new Equalizer Preset
@@ -2371,13 +2383,13 @@ class MainWindow(QMainWindow):
         from luxtunes.ui.tag_worker import TagWriteWorker
         worker = TagWriteWorker(db_path, jobs, self)
         self._tag_worker = worker
-        worker.progress.connect(lambda done, total, name: self.lcd.update_count(
+        worker.progress.connect(lambda done, total, name: self.activity.update_count(
             "tags", f"“{name}”", done, total))
         worker.item_done.connect(self._on_tag_written)
         worker.done.connect(self._on_tags_done)
         worker.finished.connect(worker.deleteLater)
-        self.lcd.start_task("tags", "Saving changes", "Writing them into the files…",
-                            "Saving can't be stopped part-way")
+        self.activity.start_task("tags", "Saving changes", "Writing them into the files…",
+                                 "Saving cannot be stopped part-way")
         worker.start()
 
     def _on_tag_written(self, track_id: int, problem: str):
@@ -2387,7 +2399,7 @@ class MainWindow(QMainWindow):
 
     def _on_tags_done(self, written: int, problems: list):
         self._tag_worker = None
-        self._lcd_finished("tags", f"Saved changes into {written:,} file"
+        self._task_finished("tags", f"Saved changes into {written:,} file"
                                    f"{'s' if written != 1 else ''}.")
         self._refresh_artwork()
         self._update_summary()
@@ -2707,13 +2719,13 @@ class MainWindow(QMainWindow):
             return
         worker = LoudnessWorker(db_path, self)
         self._loudness_worker = worker
-        worker.progress.connect(lambda done, total, name: self.lcd.update_count(
+        worker.progress.connect(lambda done, total, name: self.activity.update_count(
             "loudness", f"“{name}”", done, total))
         worker.measured.connect(self._on_loudness_measured)
         worker.done.connect(self._on_loudness_done)
         worker.finished.connect(worker.deleteLater)
-        self.lcd.start_task("loudness", "Sound Check", "Checking song volumes…",
-                            "Stop (carries on next time)")
+        self.activity.start_task("loudness", "Sound Check", "Checking song volumes…",
+                                 "Stop (carries on next time)")
         worker.start()
 
     def _read_old_comments(self):
@@ -2749,7 +2761,7 @@ class MainWindow(QMainWindow):
             message = f"Sound Check paused after {count:,} songs; it carries on next time."
         else:
             message = f"Sound Check is ready ({count:,} songs checked)."
-        self._lcd_finished("loudness", message)
+        self._task_finished("loudness", message)
         if no_ffmpeg:
             QMessageBox.information(
                 self, "Sound Check",
@@ -3084,9 +3096,17 @@ class MainWindow(QMainWindow):
 
     # ---- Equalizer ---------------------------------------------------------------------
 
-    def _lcd_task_clicked(self, key: str):
-        """A click on the display while a sync or a CD import is on show:
-        that device's screen."""
+    def _update_position_widgets(self, position: int, duration: int):
+        """The position slider and times under the playback buttons."""
+        if self.seek_slider.isSliderDown():
+            return
+        self.seek_slider.setMaximum(max(0, duration))
+        self.seek_slider.setValue(position)
+        self.elapsed_label.setText(formatting.format_duration(position))
+        self.remaining_label.setText("-" + formatting.format_duration(max(0, duration - position)))
+
+    def _activity_task_clicked(self, key: str):
+        """A click on a sync or a CD import (top left): that device's screen."""
         if key == "sync" and self._sync_worker is not None:
             self._pick_library_tab(("device", self._sync_ipod.key))
         elif key == "import" and self._import_key is not None:
@@ -4423,25 +4443,27 @@ class MainWindow(QMainWindow):
         worker.succeeded.connect(self._sync_finished)
         worker.failed.connect(self._sync_failed)
         worker.finished.connect(self._sync_thread_done)
-        self.lcd.start_task("sync", f"Syncing “{self._sync_name}”", "Preparing to sync…",
-                            "Stop syncing", link=f"Show “{self._sync_name}”")
+        self.activity.start_task("sync", f"Syncing “{self._sync_name}”", "Preparing to sync…",
+                                 "Stop syncing", link=f"Show “{self._sync_name}”",
+                                 icon=phone_icon() if ipod.key.startswith("android:")
+                                 else device_icon())
         self.device_page.set_syncing(ipod.key)
         self.sidebar.set_syncing(ipod.key)
         self._refresh_device_chips()           # (Syncing… beside it, or not)
         worker.start()
 
     def _on_sync_progress(self, text: str, done: int, total: int):
-        self.lcd.update_count("sync", text, done, total)
+        self.activity.update_count("sync", text, done, total)
 
-    def _lcd_finished(self, task: str, message: str, seconds: int = 6):
-        """A sync or import ended: the display says how. If another task is on
-        show, the message also goes to the status bar."""
-        if self.lcd.showing_task != task:
+    def _task_finished(self, task: str, message: str, seconds: int = 6):
+        """A task ended: it says how for a few seconds. If it can't be seen
+        (another one at the bottom right is newer), the message shows too."""
+        if not self.activity.is_visible(task):
             self.statusBar().showMessage(message, 8000)
-        self.lcd.finish_task(task, message, seconds)
+        self.activity.finish_task(task, message, seconds)
 
     def _stop_task(self, key: str):
-        """The ✕ in the display: stops the task on show."""
+        """A task's ✕: stops it."""
         if key == "import":
             self._stop_import()
         elif key == "sync":
@@ -4449,13 +4471,13 @@ class MainWindow(QMainWindow):
         elif key == "add":
             self._stop_adding()
         elif key == "loudness" and self._loudness_worker is not None:
-            self.lcd.set_stopping("loudness", "Stopping…")
+            self.activity.set_stopping("loudness", "Stopping…")
             self._loudness_worker.stop()
 
     def _stop_sync(self):
         if self._sync_worker is not None:
             # Even a copy in progress is cut short (core/android/copier.py).
-            self.lcd.set_stopping("sync", "Stopping…")
+            self.activity.set_stopping("sync", "Stopping…")
             self._sync_worker.stop()
             worker = self._sync_worker
             QTimer.singleShot(90_000, lambda: self._sync_still_stopping(worker))
@@ -4552,7 +4574,7 @@ class MainWindow(QMainWindow):
             self._tag_jobs.extend((track_id, UNCHANGED) for track_id in edited)
             self._start_tag_writes()
         if report.cancelled and not (report.added or report.removed or report.imported):
-            self._lcd_finished("sync", "Sync cancelled.", 3)
+            self._task_finished("sync", "Sync cancelled.", 3)
             self._finish_request(cancelled=True, problems=report.problems)
             # The phone's playlist changes and plays may be in the library already.
             self.reload_library()
@@ -4572,9 +4594,9 @@ class MainWindow(QMainWindow):
             self._ipods[ipod.key] = refreshed
         self.reload_library()
         if report.cancelled:
-            self._lcd_finished("sync", f"Sync stopped: {report.added:,} copied, {report.removed:,} removed.")
+            self._task_finished("sync", f"Sync stopped: {report.added:,} copied, {report.removed:,} removed.")
         else:
-            self._lcd_finished("sync", f"{'Phone' if phone else 'iPod'} sync is complete. "
+            self._task_finished("sync", f"{'Phone' if phone else 'iPod'} sync is complete. "
                                  f"{report.added:,} added, {report.removed:,} removed.")
             if appearance(self.settings)["sync_done_sound"]:
                 from luxtunes.core import sounds
@@ -4629,7 +4651,7 @@ class MainWindow(QMainWindow):
                                 + "\n\nThe sync log has the details (Help → Show Sync Logs).")
 
     def _sync_failed(self, message: str):
-        self._lcd_finished("sync", "The sync didn't finish.", 4)
+        self._task_finished("sync", "The sync didn't finish.", 4)
         self.reload_library()             # what the phone sent before it stopped is in
         if self._finish_request(problems=[f"The sync did not finish: {message}"]):
             return
@@ -4854,11 +4876,11 @@ class MainWindow(QMainWindow):
         self._add_playlist = None
         self._ipod_import_key = ipod.key
         self._ipod_import_name = name
-        worker.progress.connect(lambda done, total, song: self.lcd.update_count(
+        worker.progress.connect(lambda done, total, song: self.activity.update_count(
             "add", f"“{song}”", done, total))
         worker.done.connect(self._on_ipod_import_done)
         worker.finished.connect(worker.deleteLater)
-        self.lcd.start_task("add", f"Adding songs from “{name}”", "Copying…", "Stop adding")
+        self.activity.start_task("add", f"Adding songs from “{name}”", "Copying…", "Stop adding")
         self._update_device_actions()
         worker.start()
 
@@ -4878,7 +4900,7 @@ class MainWindow(QMainWindow):
             message = f"Added {songs} from “{name}” to your library."
         else:
             message = "Nothing was added."
-        self._lcd_finished("add", message)
+        self._task_finished("add", message)
         self.statusBar().showMessage(message, 8000)
         if result.failed:
             QMessageBox.warning(self, "Add Songs to Library",
@@ -5233,8 +5255,8 @@ class MainWindow(QMainWindow):
         worker.all_done.connect(self._on_import_done)
         worker.finished.connect(worker.deleteLater)
         first = next(t.name for t in disc.tracks if t.checked)
-        self.lcd.start_task("import", f"Importing “{first}”", "Starting…", "Stop importing",
-                            link="Show the CD")
+        self.activity.start_task("import", f"Importing “{first}”", "Starting…", "Stop importing",
+                                 link="Show the CD", icon=cd_icon())
         self.sidebar.set_busy(key, True)
         self._refresh_device_chips()           # (Syncing… beside it, or not)
         if self.cd_page.disc is not None and self.cd_page.disc.key == key:
@@ -5246,7 +5268,7 @@ class MainWindow(QMainWindow):
 
     def _stop_import(self):
         if self._import_worker is not None:
-            self.lcd.set_stopping("import", "Stopping…")
+            self.activity.set_stopping("import", "Stopping…")
             self._import_worker.stop()
 
     def _import_page_shows(self) -> bool:
@@ -5255,13 +5277,13 @@ class MainWindow(QMainWindow):
     def _on_import_track_started(self, number: int, name: str):
         if self._import_page_shows():
             self.cd_page.set_track_state(number, "importing")
-        self.lcd.update_task("import", f"Importing “{name}”", "Time remaining: calculating…", 0.0)
+        self.activity.update_task("import", f"Importing “{name}”", "Time remaining: calculating…", 0.0)
 
     def _on_import_progress(self, number: int, name: str, fraction: float, remaining: float,
                             speed: float):
         left = formatting.format_duration(int(remaining * 1000))
-        self.lcd.update_task("import", f"Importing “{name}”",
-                             f"Time remaining: {left} ({speed:.1f}x)", fraction)
+        self.activity.update_task("import", f"Importing “{name}”",
+                                  f"Time remaining: {left} ({speed:.1f}x)", fraction)
 
     def _on_import_track_done(self, number: int, track_id: int):
         if self._import_page_shows():
@@ -5293,7 +5315,7 @@ class MainWindow(QMainWindow):
             message = f"Imported {songs}; {len(failures)} couldn't be imported."
         else:
             message = f"Import complete: {songs} added to your library."
-        self._lcd_finished("import", message)
+        self._task_finished("import", message)
         if not stopped and imported and appearance(self.settings)["import_done_sound"]:
             from luxtunes.core import sounds
             sounds.play_done_sound()            # the desktop's "done" sound
@@ -5514,21 +5536,21 @@ class MainWindow(QMainWindow):
         worker = AddWorker(db_path, paths, self)
         self._add_worker = worker
         worker.searching.connect(
-            lambda count: self.lcd.update_task("add", None, f"Looking for music… {count:,} found",
-                                               None))
+            lambda count: self.activity.update_task("add", None, f"Looking for music… {count:,} found",
+                                                    None))
         worker.progress.connect(self._on_add_progress)
         worker.done.connect(self._on_add_done)
         worker.finished.connect(worker.deleteLater)
-        self.lcd.start_task("add", "Adding to Library", "Looking for music…", "Stop adding")
+        self.activity.start_task("add", "Adding to Library", "Looking for music…", "Stop adding")
         worker.start()
 
     def _on_add_progress(self, done: int, total: int, path: str):
         from luxtunes.ui.add_worker import AddWorker
-        self.lcd.update_count("add", f"“{AddWorker.short_name(path)}”", done, total)
+        self.activity.update_count("add", f"“{AddWorker.short_name(path)}”", done, total)
 
     def _stop_adding(self):
         if self._add_worker is not None:
-            self.lcd.set_stopping("add", "Stopping…")
+            self.activity.set_stopping("add", "Stopping…")
             self._add_worker.stop()
 
     def _on_add_done(self, result):
@@ -5551,7 +5573,7 @@ class MainWindow(QMainWindow):
             message = "Those items are already in your library."
         else:
             message = "Nothing was added."
-        self._lcd_finished("add", message)
+        self._task_finished("add", message)
         self.statusBar().showMessage(message, 8000)
         if result.failed:
             QMessageBox.warning(
@@ -6117,9 +6139,25 @@ class MainWindow(QMainWindow):
             return
         self._pick_library_tab(("device", key))
 
+    @staticmethod
+    def _device_shape(key: str) -> str:
+        """The line icon for a device: an iPod, a phone, or a CD."""
+        if key.startswith("cd:"):
+            return "disc"
+        if key.startswith("android:") or key.startswith(NETWORK_PREFIX):
+            return "smartphone"
+        return "ipod"
+
+    def _device_item_menu(self, key: str, where):
+        """Right-click a device's button at the top left: what its screen's ⋯ has."""
+        menu = QMenu(self)
+        if self._fill_source_menu(menu, ("device", key)):
+            menu.exec(where)
+
     def _refresh_device_chips(self):
         """The Devices screen's header: a button for each device, the one on
-        show ticked (and "Syncing…" or "Importing…" beside a busy one)."""
+        show ticked (and "Syncing…" or "Importing…" beside a busy one). Only
+        while the top bar can't show them all beside Devices."""
         row = self.device_chips_row
         while row.count():
             chip = row.takeAt(0).widget()
@@ -6128,7 +6166,7 @@ class MainWindow(QMainWindow):
                 chip.setParent(None)                # (gone from the header at once)
                 chip.deleteLater()
         current = self._current_source
-        showing = bool(current) and current[0] == "device"
+        showing = bool(current) and current[0] == "device" and not self.device_strip.items_shown
         self.device_chips.setVisible(showing)
         if not showing:
             return
@@ -6213,7 +6251,12 @@ class MainWindow(QMainWindow):
         for source, tab in self.library_tabs.items():
             tab.setChecked(source == current)
         if hasattr(self, "devices_button"):
-            self.devices_button.setChecked(bool(current) and current[0] == "device")
+            device = current[1] if current and current[0] == "device" else None
+            self.device_strip.set_current(device)
+            # Devices is lit for a device whose own button isn't showing (all
+            # of them didn't fit, or it is Network Device).
+            self.devices_button.setChecked(device is not None and not (
+                self.device_strip.items_shown and device in self.device_strip.buttons))
             self.up_next_button.setChecked(current == SOURCE_UP_NEXT)
             self.radio_button.setChecked(current in (SOURCE_RADIO, SOURCE_RADIO_LIKES))
             self._refresh_screen_header()
@@ -6226,8 +6269,8 @@ class MainWindow(QMainWindow):
 
     def _show_status_message(self, message: str):
         """The window's short messages ("Saved…", a device plugged in, a CD
-        imported) show in the display at the top while they last."""
-        self.lcd.show_message(message)
+        imported) show at the bottom right, in the stats' place, while they last."""
+        self.activity.show_message(message)
 
     def _bar_context(self) -> tuple[str, str]:
         """What the shown screen's buttons are about, for the stats line (the
@@ -6244,8 +6287,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_stats(self):
         """The line under the volume: the stats, after what the screen is
-        ("Displaying Duplicates · 12 songs…"). (Short messages show in the
-        display at the top.)"""
+        ("Displaying Duplicates · 12 songs…"). (A task or a short message
+        shows in their place while it lasts: StatusLine.)"""
         if not hasattr(self, "summary_label"):
             return
         summary = getattr(self, "_summary_text", "")
@@ -6920,7 +6963,7 @@ class MainWindow(QMainWindow):
             # The quickest safe stop: the copy in progress is cut short (its
             # half-copied file removed), then what's there is saved.
             self._closing_after_sync = True
-            self.lcd.set_stopping("sync", "Stopping safely, then closing…")
+            self.activity.set_stopping("sync", "Stopping safely, then closing…")
             self.statusBar().showMessage(
                 "Stopping the sync safely; LuxTunes closes when it's done.")
             self._sync_worker.stop()

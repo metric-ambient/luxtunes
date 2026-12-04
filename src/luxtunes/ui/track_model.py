@@ -141,7 +141,8 @@ _FOREGROUND = Qt.ItemDataRole.ForegroundRole.value
 _DECORATION = Qt.ItemDataRole.DecorationRole.value
 _BACKGROUND = Qt.ItemDataRole.BackgroundRole.value
 _TOOLTIP = Qt.ItemDataRole.ToolTipRole.value
-_ANSWERED = {_DISPLAY, _EDIT, _TRACK, _CHECK, _ALIGN, _FOREGROUND, _DECORATION, _TOOLTIP}
+_ANSWERED = {_DISPLAY, _EDIT, _TRACK, _CHECK, _ALIGN, _FOREGROUND, _BACKGROUND, _DECORATION,
+             _TOOLTIP}
 _DRAWN = ("enabled", "rating", "album_group", "radio_opinion")   # a checkbox / stars / album cell / ♥ ⊘
 # Cells whose text comes from other fields too ("3 of 12", Album List's "#").
 _SOURCES = {"name": ("name", "featured_artist"),

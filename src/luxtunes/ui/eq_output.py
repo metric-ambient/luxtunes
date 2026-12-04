@@ -9,24 +9,18 @@ the pace they're played.
 
 The filtering and our audio sink run in a thread of their own, so a busy
 window (dragging sliders, scrolling a long list) never makes the sound stutter.
-
-The same pieces feed the visualizer in the display at the top (set_levels):
-its band levels are worked out in that thread too (core/spectrum.py) and sent
-to the window about 30 times a second. Without the equalizer, the pieces are
-only looked at: the player's own output stays on, and nothing is filtered.
 """
 
 from __future__ import annotations
 
 import ctypes
 import logging
-import time
 
 import numpy as np
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
-from luxtunes.core import equalizer, spectrum
+from luxtunes.core import equalizer
 
 try:
     from PySide6.QtMultimedia import QAudioBuffer, QAudioBufferOutput
@@ -38,8 +32,6 @@ log = logging.getLogger(__name__)
 CHANNELS = 2
 BUFFER_SECONDS = 0.2          # the sink's own buffer
 MAX_BEHIND_SECONDS = 0.4      # more waiting than this (the window was busy): drop the oldest
-LEVEL_BANDS = 18              # visualizer bars for each side (left and right)
-LEVELS_PER_SECOND = 30        # how often the visualizer is sent new levels
 
 
 def available() -> bool:
@@ -93,17 +85,10 @@ def samples(buffer) -> np.ndarray | None:
 
 
 class _AudioWorker(QObject):
-    """Lives in the audio thread: filters the pieces and feeds our sink, and
-    works out the visualizer's levels."""
-
-    levels = Signal(object)                # (left, right): LEVEL_BANDS levels each, 0..1
+    """Lives in the audio thread: filters the pieces and feeds our sink."""
 
     def __init__(self):
         super().__init__()
-        self._levels_on = False
-        self._analyzers = None             # (left, right) while the visualizer is on
-        self._levels_rate = 0
-        self._last_levels = 0.0
         self._rate = 0
         self._sink = None
         self._io = None
@@ -147,27 +132,6 @@ class _AudioWorker(QObject):
         self._sink = self._io = self._filter = None
         self._pending.clear()
 
-    @Slot(bool)
-    def set_levels(self, on: bool) -> None:
-        self._analyzers = None
-        self._levels_rate = 0
-        self._levels_on = on
-
-    def _send_levels(self, block: np.ndarray, rate: int) -> None:
-        if not self._levels_on or not rate:
-            return
-        if self._analyzers is None or rate != self._levels_rate:
-            self._analyzers = (spectrum.Analyzer(rate, LEVEL_BANDS),
-                               spectrum.Analyzer(rate, LEVEL_BANDS))
-            self._levels_rate = rate
-        left = self._analyzers[0].feed(block[:, :1])
-        right = self._analyzers[1].feed(block[:, 1:2])
-        now = time.monotonic()
-        if left is None or right is None or now - self._last_levels < 1 / LEVELS_PER_SECOND:
-            return
-        self._last_levels = now
-        self.levels.emit((left, right))
-
     @Slot(object)
     def set_preset(self, preset) -> None:
         self._preset = preset
@@ -210,16 +174,8 @@ class _AudioWorker(QObject):
     # LuxTunes froze (the equalizer on, as one song handed over to the next).
     @Slot(QAudioBuffer if QAudioBuffer is not None else object)   # (Qt 6.8+ only uses it)
     def on_buffer(self, buffer) -> None:
-        if not buffer.isValid() or buffer.frameCount() == 0:
+        if self._sink is None or not buffer.isValid() or buffer.frameCount() == 0:
             return                                # the end of a song
-        if self._sink is None:                    # no equalizer: only the visualizer
-            try:
-                block = samples(buffer)
-                if block is not None:
-                    self._send_levels(block, buffer.format().sampleRate() or 48_000)
-            except Exception:
-                log.exception("visualizer: a piece of audio couldn't be looked at")
-            return
         try:
             rate = buffer.format().sampleRate()
             if rate and rate != self._rate:
@@ -227,9 +183,7 @@ class _AudioWorker(QObject):
             block = samples(buffer)
             if block is None:
                 return
-            filtered = self._filter.process(block)
-            self._pending += filtered.tobytes()
-            self._send_levels(filtered, self._rate)          # what is heard
+            self._pending += self._filter.process(block).tobytes()
         except Exception:
             log.exception("equalizer: a piece of audio couldn't be processed")
             return
@@ -260,8 +214,6 @@ class EqualizerOutput(QObject):
     _volume = Signal(float)
     _flush = Signal()
     _pause = Signal(bool)
-    _levels = Signal(bool)
-    levels = Signal(object)             # the visualizer's (left, right) levels
 
     def __init__(self, media_player, parent=None):
         super().__init__(parent)
@@ -269,8 +221,6 @@ class EqualizerOutput(QObject):
         self._buffers = None
         self._thread = None
         self._worker = None
-        self._eq_on = False             # the equalizer's sound is playing
-        self._levels_on = False         # the visualizer wants levels
 
     def _ensure_thread(self) -> None:
         if self._thread is not None:
@@ -286,65 +236,32 @@ class EqualizerOutput(QObject):
         self._volume.connect(self._worker.set_volume)
         self._flush.connect(self._worker.flush)
         self._pause.connect(self._worker.pause)
-        self._levels.connect(self._worker.set_levels)
-        self._worker.levels.connect(self.levels)      # to the window's thread
         self._thread.start()
 
     @property
     def active(self) -> bool:
-        """The equalizer's sound is playing (the player's own is muted)."""
-        return self._eq_on
+        return self._buffers is not None
 
-    def _rate(self) -> int:
-        return QMediaDevices.defaultAudioOutput().preferredFormat().sampleRate() or 48000
-
-    def _take_audio(self) -> None:
-        """Hand the player's audio pieces to the audio thread (once)."""
-        if self._buffers is not None:
+    def start(self) -> None:
+        if self.active or not available():
             return
-        self._buffers = QAudioBufferOutput(_format(self._rate()), self)
+        self._ensure_thread()
+        rate = QMediaDevices.defaultAudioOutput().preferredFormat().sampleRate() or 48000
+        self._open.emit(rate)
+        self._buffers = QAudioBufferOutput(_format(rate), self)
         # Straight to the audio thread, never through the window's.
         self._buffers.audioBufferReceived.connect(self._worker.on_buffer)
         self._media_player.setAudioBufferOutput(self._buffers)
+        log.info("equalizer output started (%d Hz)", rate)
 
-    def _release_audio(self) -> None:
-        """No longer needed by the equalizer or the visualizer: let go."""
-        if self._buffers is None or self._eq_on or self._levels_on:
+    def stop(self) -> None:
+        if not self.active:
             return
         self._media_player.setAudioBufferOutput(None)
         self._buffers.deleteLater()
         self._buffers = None
-
-    def start(self) -> None:
-        if self._eq_on or not available():
-            return
-        self._ensure_thread()
-        rate = self._rate()
-        self._open.emit(rate)
-        self._eq_on = True
-        self._take_audio()
-        log.info("equalizer output started (%d Hz)", rate)
-
-    def stop(self) -> None:
-        if not self._eq_on:
-            return
-        self._eq_on = False
         self._close.emit()
-        self._release_audio()
         log.info("equalizer output stopped")
-
-    def set_levels(self, on: bool) -> None:
-        """The visualizer is showing (on) or not: look at the audio for it."""
-        on = bool(on) and available()
-        if on == self._levels_on:
-            return
-        self._ensure_thread()
-        self._levels_on = on
-        self._levels.emit(on)
-        if on:
-            self._take_audio()
-        else:
-            self._release_audio()
 
     def attach(self, media_player) -> None:
         """Playback moved to another QMediaPlayer (crossfade or gapless): take
@@ -358,7 +275,6 @@ class EqualizerOutput(QObject):
 
     def shutdown(self) -> None:
         """When LuxTunes closes: end the audio thread."""
-        self.set_levels(False)
         self.stop()
         if self._thread is not None:
             self._thread.quit()

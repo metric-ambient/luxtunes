@@ -1,5 +1,5 @@
-"""What the visualizer in the display listens to: the loudness of a few
-frequency bands, from the audio as it plays (ui/eq_output.py feeds it).
+"""What the visualizer listens to: the loudness of a few frequency bands, from
+the audio as it plays.
 
 Fed the decoded audio in pieces (float stereo); about 60 times a second of
 audio (at most once a piece) it looks at the last FFT_SIZE samples and

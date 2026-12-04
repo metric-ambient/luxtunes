@@ -527,24 +527,15 @@ QScrollBar#coverFlowScroll::handle:horizontal {
 QScrollBar#coverFlowScroll::add-line, QScrollBar#coverFlowScroll::sub-line { width: 0px; }
 QSplitter#songsSplit::handle { background: #2a2a2a; height: 5px; }
 
-QFrame#lcd {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $lcd_top, stop:1 $lcd_bottom);
-    border: 1px solid $lcd_border;
-    border-radius: 4px;
+QLabel#activityTitle { font-weight: bold; font-size: 12px; }
+QLabel#activityDetail { color: $text_dim; font-size: 11px; }
+QProgressBar#activityProgress { border: none; border-radius: 2px; background: $button_top; }
+QProgressBar#activityProgress::chunk { background: $highlight; border-radius: 2px; }
+QToolButton#activityStop {
+    color: $text; background: transparent; border: 1px solid $border; border-radius: 9px;
+    font-size: 9px; font-weight: bold; padding: 0;
 }
-QFrame#lcd QLabel { color: $lcd_text; background: transparent; }
-QLabel#lcdIdle { font-size: 20px; font-weight: bold; }
-QLabel#lcdTitle { font-weight: bold; }
-QLabel#lcdMessage { font-size: 12px; }
-QToolButton#lcdButton {
-    color: $lcd_text; background: transparent; border: 1px solid $lcd_border; border-radius: 10px;
-    font-weight: bold; padding: 0;
-}
-QToolButton#lcdButton:hover { background: rgba(127, 127, 127, 60); }
-QProgressBar#lcdProgress {
-    border: 1px solid $lcd_border; border-radius: 4px; background: transparent;
-}
-QProgressBar#lcdProgress::chunk { background: $lcd_text; border-radius: 3px; }
+QToolButton#activityStop:hover { background: $button_top; }
 QSlider#lcdSlider::groove:horizontal {
     height: 6px; border: 1px solid $lcd_border; background: transparent; border-radius: 3px;
 }
