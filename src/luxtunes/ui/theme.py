@@ -142,13 +142,11 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
     # (Dark, Light).
     tab_bar_room = "" if material else ("border-top: 3px solid transparent; "
                                         "border-bottom: 3px solid transparent;")
-    # A chosen pill-shaped button (a device on the Devices screen): the whole
-    # pill in the accent (Material), or the pill as it is with a straight accent
-    # bar along its flat bottom edge (Dark, Light; drawn by DeviceChip, as a
-    # stylesheet border would follow the round ends too).
-    chip_checked = (f"background: {accent}; color: {on_accent}; border-radius: 12px;"
-                    if material else f"background: transparent; color: {text};")
-    chip_bar = "" if material else accent
+    # The chosen library tab (and device) in Material: the accent shape is drawn
+    # by the top bar (media_bar.TopBar), joined to the accent line along the
+    # bar's bottom, so the tab itself has no box of its own.
+    library_tab_checked = (f"background: transparent; color: {on_accent}; border-radius: 6px;"
+                           if material else tab_checked)
     return {
         "light": light,
         "window": frame,
@@ -171,8 +169,8 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
         "toolbar_border": mix(toolbar, text, 0.2) if not material else mix(accent, "#000000", 0.25),
         "toolbar_text": toolbar_text,
         "tab_checked": tab_checked,
-        "chip_checked": chip_checked,
-        "chip_bar": chip_bar,
+        "library_tab_checked": library_tab_checked,
+        "tab_flare": material,
         "tab_bar_room": tab_bar_room,
         "tab_on_text": on_accent if material else text,
         "media_bar": frame,
@@ -272,8 +270,10 @@ QToolButton#libraryTab, QToolButton#viewTab {
 }
 QToolButton#viewTab { font-size: 10px; }
 QToolButton#libraryTab:hover:!checked, QToolButton#viewTab:hover:!checked { background: $button_top; }
-QToolButton#libraryTab:checked, QToolButton#viewTab:checked { $tab_checked font-weight: bold; }
-QToolButton#libraryTab:checked:hover, QToolButton#viewTab:checked:hover { $tab_checked }
+QToolButton#viewTab:checked { $tab_checked font-weight: bold; }
+QToolButton#viewTab:checked:hover { $tab_checked }
+QToolButton#libraryTab:checked { $library_tab_checked font-weight: bold; }
+QToolButton#libraryTab:checked:hover { $library_tab_checked }
 QWidget#mediaBar { background: $media_bar; border-top: 1px solid $toolbar_border; }
 QWidget#titleBar { background: $toolbar_top; }
 QLabel#titleText { color: $text_dim; }
@@ -296,33 +296,40 @@ QToolButton#artCornerButton {
 }
 QToolButton#artCornerButton:hover { background: rgba(0, 0, 0, 220); }
 QToolButton#libraryTab::menu-indicator { image: none; width: 0px; }
-QWidget#screenHeader { background: $base; border-bottom: 1px solid $border; }
-QLabel#screenTitle { color: $text; font-size: 16px; font-weight: bold; }
+QWidget#screenBar { background: $toolbar_top; border-top: 1px solid $border; }
+QLabel#screenBarLabel { color: $text; font-weight: bold; }
+QLabel#emptyNote { color: $text_dim; font-size: 14px; background: transparent; }
+QToolButton#messagesButton { background: transparent; border: none; border-radius: 9px; padding: 0; }
+QToolButton#messagesButton:hover { background: $button_top; }
+QFrame#messagesPopup {
+    background: $media_bar; border: 1px solid $toolbar_border; border-radius: 8px;
+}
+QLabel#messagesPopupTitle { color: $text_dim; font-size: 11px; font-weight: bold; }
+QListWidget#messagesList { background: transparent; color: $text; font-size: 11px; }
+QListWidget#messagesList::item { padding: 3px 0px; border-bottom: 1px solid $border; }
 QToolButton#screenMore {
     color: $text; border: 1px solid $button_border; border-radius: 8px; padding: 1px 8px;
     background: $button_top; font-weight: bold;
 }
 QToolButton#screenMore::menu-indicator { image: none; width: 0px; }
-QToolButton#deviceChip {
-    color: $text; border: 1px solid $button_border; border-radius: 12px; padding: 2px 10px;
-    background: transparent;
-}
-QToolButton#deviceChip:hover:!checked { background: $button_top; }
-QToolButton#deviceChip:checked { $chip_checked font-weight: bold; }
 QToolButton#sleepToggle {
     background: transparent; border: none; border-radius: 6px; color: $text_dim;
     padding: 0px;
 }
 QToolButton#sleepToggle:checked { color: $highlight; }
 QToolButton#sleepToggle:hover { background: $button_top; }
-QWidget#barActions, QWidget#barGroup { background: transparent; }
-QWidget#barActions QPushButton {
+QWidget#barGroup { background: transparent; }
+QWidget#screenBar QPushButton, QWidget#capacityPanel QPushButton {
     color: $text; border: 1px solid $button_border; border-radius: 8px; padding: 2px 12px;
     background: $button_top; min-height: 20px;
 }
-QWidget#barActions QPushButton:pressed { background: $button_pressed; }
-QWidget#barActions QPushButton:disabled { color: $text_disabled; }
-QWidget#barActions QToolButton#dupButton { padding: 2px 12px; min-height: 20px; }
+QWidget#screenBar QPushButton:pressed, QWidget#capacityPanel QPushButton:pressed {
+    background: $button_pressed;
+}
+QWidget#screenBar QPushButton:disabled, QWidget#capacityPanel QPushButton:disabled {
+    color: $text_disabled;
+}
+QWidget#screenBar QToolButton#dupButton { padding: 2px 12px; min-height: 20px; }
 QFrame#sleepPopup {
     background: $media_bar; border: 1px solid $toolbar_border; border-radius: 8px;
 }

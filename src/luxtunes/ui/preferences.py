@@ -61,6 +61,7 @@ APPEARANCE = {
     "sound_check": False,
     "mini_on_top": True,            # the Mini Player stays above other windows
     "follow_lyrics": True,          # Pop-Out Player: highlight the line being sung
+    "follow_search": False,         # a search changes what plays next (in the list it started from)
 }
 
 
@@ -308,10 +309,16 @@ class PreferencesDialog(QDialog):
         self.mini_on_top = QCheckBox("Keep the Mini Player on top of other windows")
         self.mini_on_top.setChecked(look["mini_on_top"])
         on_top_note = QLabel("The Mini Player stays visible above the programs you're using.")
+        self.follow_search = QCheckBox("Playback follows search")
+        self.follow_search.setChecked(look["follow_search"])
+        search_note = QLabel("While songs play from a list, searching that list changes what "
+                             "plays next to the songs that match. Off: what plays next stays "
+                             "the list it was started from, so you can search and edit while "
+                             "the music plays, until you start something new.")
         layout = QVBoxLayout(page)
         for widget, note in ((self.crossfade, fade_note), (self.gapless, gapless_note),
-                             (self.sound_check, check_note), (self.follow_lyrics, follow_note),
-                             (self.mini_on_top, on_top_note)):
+                             (self.sound_check, check_note), (self.follow_search, search_note),
+                             (self.follow_lyrics, follow_note), (self.mini_on_top, on_top_note)):
             note.setWordWrap(True)
             note.setContentsMargins(24, 0, 0, 0)
             note.setObjectName("hintNote")      # a tip: the dimmed text color (theme.py)
@@ -483,4 +490,5 @@ class PreferencesDialog(QDialog):
         s.setValue("prefs/show_source_icons", self.source_icons.isChecked())
         s.setValue("prefs/show_list_checkboxes", self.list_checkboxes.isChecked())
         s.setValue("prefs/group_compilations", self.group_compilations.isChecked())
+        s.setValue("prefs/follow_search", self.follow_search.isChecked())
         self.accept()

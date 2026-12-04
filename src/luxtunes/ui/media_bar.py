@@ -77,23 +77,44 @@ def paint_count_badge(button: QToolButton, count: int, swapped: bool = False) ->
     painter.end()
 
 
-class DeviceChip(QToolButton):
-    """A device's pill-shaped button along the Devices screen's header. Chosen,
-    in Dark and Light, it keeps its pill and gets an accent bar along the flat
-    part of its bottom edge (in Material the whole pill is in the accent)."""
+class TopBar(QWidget):
+    """The top bar. In Material, the chosen library tab (or device) is drawn
+    here rather than by the tab: the accent from the tab's top down to the
+    accent line along the bar's bottom, curving out into that line at both
+    sides, so the tab looks open onto the window below it."""
 
-    RADIUS = 12                     # the pill's round ends (theme.py: deviceChip)
-    BAR = 3
+    RADIUS, FLARE = 6, 6
 
     def paintEvent(self, event):
-        super().paintEvent(event)
+        from PySide6.QtGui import QPainterPath
+        from PySide6.QtWidgets import QStyle, QStyleOption
         from luxtunes.ui import theme
-        bar = theme.current.get("chip_bar")
-        if not (self.isChecked() and bar):
-            return
+        option = QStyleOption()
+        option.initFrom(self)
         painter = QPainter(self)
-        painter.fillRect(QRectF(self.RADIUS, self.height() - self.BAR,
-                                self.width() - 2 * self.RADIUS, self.BAR), QColor(bar))
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, option, painter, self)
+        if theme.current.get("tab_flare"):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.current["highlight"]))
+            bottom = float(self.height())
+            r, f = self.RADIUS, self.FLARE
+            for tab in self.findChildren(QToolButton, "libraryTab"):
+                if not (tab.isChecked() and tab.isVisibleTo(self)):
+                    continue
+                top_left = tab.mapTo(self, QPoint(0, 0))
+                x, y, w = float(top_left.x()), float(top_left.y()), float(tab.width())
+                path = QPainterPath()
+                path.moveTo(x - f, bottom)
+                path.quadTo(x, bottom, x, bottom - f)
+                path.lineTo(x, y + r)
+                path.quadTo(x, y, x + r, y)
+                path.lineTo(x + w - r, y)
+                path.quadTo(x + w, y, x + w, y + r)
+                path.lineTo(x + w, bottom - f)
+                path.quadTo(x + w, bottom, x + w + f, bottom)
+                path.closeSubpath()
+                painter.drawPath(path)
         painter.end()
 
 
@@ -144,7 +165,7 @@ class DevicesButton(QToolButton):
         super().__init__(parent)
         self.setObjectName("libraryTab")            # looks like the tabs beside it
         self.setText("Devices")
-        self.setToolTip("Devices: the iPods, phones and CDs plugged in")
+        self.setToolTip("Devices: the iPods, phones, and CDs plugged in")
         self.setAccessibleName("Devices")
         self.setCheckable(True)                     # (checked while a device is on show)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
@@ -666,10 +687,16 @@ class Follow(QObject):
         widget.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide) and not event.spontaneous():
+        kind = event.type()
+        if kind in (QEvent.Type.Show, QEvent.Type.Hide) and not event.spontaneous():
             buttons = self.pairs.get(obj)
             if buttons is not None:
-                buttons.setVisible(event.type() == QEvent.Type.Show)
+                buttons.setVisible(kind == QEvent.Type.Show)
             if self.callback is not None:
                 self.callback()
+        elif kind in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent) \
+                and self.callback is not None:
+            # Shown or hidden while what holds it is hidden (no Show or Hide
+            # then): e.g. Display All while the top bar had no buttons to show.
+            self.callback()
         return False

@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QMenu,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -621,6 +622,7 @@ class DevicePage(QWidget):
     format_requested = Signal()        # Format iPod…
     restore_requested = Signal()       # Restore from Firmware…
     eject_requested = Signal()         # Eject (beside Sync)
+    more_requested = Signal(object)    # ⋯ is opening: fill this QMenu (Rename…, …)
     wifi_unpaired = Signal(str)        # "Sync this phone over Wi-Fi" unticked: its device key
     wifi_allowed = Signal()            # Wi-Fi sync turned on from here
     settings_saved = Signal()
@@ -636,7 +638,13 @@ class DevicePage(QWidget):
         self.record: DeviceRecord | None = None
         self.settings = SyncSettings()
         self._space = None
-        self._spaces: dict[str, ipod_device.Space] = {}   # last measured, by iPod
+        self._spaces: dict[str, ipod_device.Space] = {}   # measured, by device (and storage)
+        # What switching between devices would otherwise work out again each
+        # time (it took a couple of seconds): kept while the library is as it
+        # was (library_stamp).
+        self._smart_stamp = None
+        self._choices: dict = {}            # phone? -> (stamp, choices)
+        self._plans: dict = {}              # device key -> (what it depends on, plan)
         self._loading = False
         self._photo_count_cache: dict[tuple, tuple[int, int]] = {}   # -> (photos, file bytes)
         self._refresh_timer = QTimer(self)
@@ -678,7 +686,7 @@ class DevicePage(QWidget):
             scroll.setWidget(content)
             self.pages.addWidget(scroll)
 
-        # The capacity bar along the bottom (its buttons are in the screen's header).
+        # The capacity bar along the bottom, with the device's buttons at its right.
         bottom = QWidget()
         bottom.setObjectName("capacityPanel")
         bottom_row = QHBoxLayout(bottom)
@@ -691,8 +699,8 @@ class DevicePage(QWidget):
         bar_column.addWidget(self.capacity_bar)
         bar_column.addWidget(self.warning)
         bottom_row.addLayout(bar_column, 1)
-        # Revert / Apply / Sync / Eject live at the right of the window's header
-        # for the screen while this page is shown (main_window puts them there).
+        # Revert / Apply / Sync / Eject, and ⋯ for the rest (Rename…, Add Songs to
+        # Library…: main_window fills it, more_requested).
         self.actions = QWidget()
         self.actions.setObjectName("barGroup")
         buttons = QHBoxLayout(self.actions)
@@ -710,6 +718,19 @@ class DevicePage(QWidget):
         self.apply_button.clicked.connect(self.apply)
         self.sync_button.clicked.connect(self._on_sync_button)
         self.eject_button.clicked.connect(self.eject_requested)
+        self.more_button = QToolButton()
+        self.more_button.setObjectName("screenMore")
+        self.more_button.setText("⋯")
+        self.more_button.setToolTip("More")
+        self.more_button.setAccessibleName("More")
+        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_menu = QMenu(self.more_button)
+        self.more_menu.aboutToShow.connect(lambda: (self.more_menu.clear(),
+                                                    self.more_requested.emit(self.more_menu)))
+        self.more_button.setMenu(self.more_menu)
+        buttons.addWidget(self.more_button)
+        bottom_row.addSpacing(12)
+        bottom_row.addWidget(self.actions, 0, Qt.AlignmentFlag.AlignVCenter)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -725,11 +746,29 @@ class DevicePage(QWidget):
     def is_android(self) -> bool:
         return getattr(self.ipod, "key", "").startswith("android:")
 
+    def library_stamp(self):
+        """Changes when the library does: by LuxTunes itself (this connection)
+        or by another connection (a sync, adding files, in the background)."""
+        if self.conn is None:
+            return None
+        return (self.conn.total_changes,
+                self.conn.execute("PRAGMA data_version").fetchone()[0])
+
+    def forget_space(self, key: str | None = None):
+        """What is on a device changed (a sync, a format), or it was unplugged:
+        measure it again next time (key None: every device)."""
+        for cached in list(self._spaces):
+            if key is None or cached.split("|")[0] == key:
+                del self._spaces[cached]
+
     def set_device(self, conn, ipod, record: DeviceRecord):
         """Show an iPod (ipod_device.IPod) or an Android device (android.device.Phone)."""
         self.conn, self.ipod, self.record = conn, ipod, record
         from luxtunes.core import smart
-        smart.refresh_all(conn)              # the counts include smart playlists' current songs
+        if self.library_stamp() != self._smart_stamp:
+            # The counts include smart playlists' current songs.
+            smart.refresh_all(conn)
+            self._smart_stamp = self.library_stamp()
         self.settings = copy.deepcopy(record.settings)
         self._apply_kind()
         if self.is_android:
@@ -848,10 +887,13 @@ class DevicePage(QWidget):
 
     def _measure_ipod(self, ipod):
         """Adding up the iPod's files over USB takes a while, so it happens on
-        another thread. Until it's done the page shows the last measure, or
-        an empty bar the first time."""
+        another thread, the first time the iPod is shown (until it's done the
+        page shows an empty bar). Then it is kept, until a sync or a format
+        changes what's on it (forget_space)."""
         from luxtunes.ui import background
         self._space = self._spaces.get(ipod.key)
+        if self._space is not None:
+            return
 
         def measured(space):
             if isinstance(space, Exception):
@@ -884,8 +926,10 @@ class DevicePage(QWidget):
         from luxtunes.core.android import sync as android_sync
         from luxtunes.ui import background
         phone = self.ipod
-        self._space = self._spaces.get(phone.key)
-        if getattr(self, "_syncing_key", None) == phone.key:
+        # Kept by phone and storage, as for an iPod.
+        cache_key = f"{phone.key}|{self.settings.android_storage}"
+        self._space = self._spaces.get(cache_key, self._spaces.get(phone.key))
+        if cache_key in self._spaces or getattr(self, "_syncing_key", None) == phone.key:
             return
         storage = phone.storage(self.settings.android_storage,
                                 self.settings.android_storage_kind)
@@ -893,7 +937,7 @@ class DevicePage(QWidget):
         def measured(space):
             if isinstance(space, Exception):
                 return                          # (unplugged meanwhile, ...)
-            self._spaces[phone.key] = space
+            self._spaces[cache_key] = space
             if self.ipod is phone:              # still the phone on show
                 self._space = space
                 self._fill_summary()
@@ -910,9 +954,13 @@ class DevicePage(QWidget):
             self._stopping = False                  # a new sync (or none): not stopping
         self._syncing_key = key
         self._update_buttons()
-        if was is not None and key != was and self.ipod is not None \
-                and self.ipod.key == was and self.is_android:
-            self._measure_phone()                   # (not asked while it synced)
+        if was is not None and key != was:
+            self.forget_space(was)                  # what's on it changed: measured again
+            if self.ipod is not None and self.ipod.key == was:
+                if self.is_android:
+                    self._measure_phone()           # (not asked while it synced)
+                else:
+                    self._measure_ipod(self.ipod)
 
     def set_formatting(self, key: str | None):
         """The iPod being formatted (None: none): its buttons wait until it's done."""
@@ -1933,7 +1981,13 @@ class DevicePage(QWidget):
     # ---- Settings <-> controls ---------------------------------------------------------------
 
     def _fill_lists(self):
-        choices = ipod_plan.library_choices(self.conn, phone=self.is_android)
+        stamp = self.library_stamp()
+        cached = self._choices.get(self.is_android)
+        if cached is not None and cached[0] == stamp:
+            choices = cached[1]                     # (the library has not changed)
+        else:
+            choices = ipod_plan.library_choices(self.conn, phone=self.is_android)
+            self._choices[self.is_android] = (stamp, choices)
         s = self.settings
         for header in self._list_headers.values():       # (another device: all rows again)
             if header.showing_selected:
@@ -2153,10 +2207,17 @@ class DevicePage(QWidget):
         else:
             alac_ok = getattr(self.ipod, "supports_alac", True)
             kbps_for = lambda song, settings: ipod_plan.transfer_kbps(song, settings, alac_ok)
-        return ipod_plan.build_plan(self.conn, self.settings, free_space=free, seed=0,
-                                    kbps_for=kbps_for, phone=self.is_android,
-                                    video=self.is_android or getattr(self.ipod, "supports_video",
-                                                                      True))
+        video = self.is_android or getattr(self.ipod, "supports_video", True)
+        # The same settings on the same library: the plan worked out last time.
+        depends = (self.library_stamp(), self.settings.to_json(), free, self.is_android, video,
+                   getattr(self.ipod, "supports_alac", True))
+        cached = self._plans.get(self.ipod.key)
+        if cached is not None and cached[0] == depends:
+            return cached[1]
+        plan = ipod_plan.build_plan(self.conn, self.settings, free_space=free, seed=0,
+                                    kbps_for=kbps_for, phone=self.is_android, video=video)
+        self._plans[self.ipod.key] = (depends, plan)
+        return plan
 
     def _refresh_plan(self):
         if self.conn is None:

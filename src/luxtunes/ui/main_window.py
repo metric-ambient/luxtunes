@@ -24,7 +24,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPalette, QPixmap,
     QShortcut,
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -88,13 +89,13 @@ from luxtunes.ui.media_bar import (
     ArtCorner,
     ArtThumb,
     ClickLabel,
-    DeviceChip,
     DevicesButton,
     ElidedLabel,
     Follow,
     LibraryTab,
     MediaBarSizer,
     SearchButton,
+    TopBar,
     TopBarSizer,
 )
 from luxtunes.ui.playlist_window import PlaylistWindow
@@ -136,7 +137,7 @@ from luxtunes.ui.widgets import (
     RatingDelegate,
     Sidebar,
 )
-from luxtunes.ui.activity import ActivityHub, DeviceStrip, StatusLine
+from luxtunes.ui.activity import ActivityHub, DeviceStrip, MessagesPopup, StatusLine
 
 VIDEO_KINDS = ("movie", "tvshow")
 log = logging.getLogger(__name__)
@@ -188,7 +189,6 @@ class MainWindow(QMainWindow):
         super().mousePressEvent(event)
 
     def changeEvent(self, event):
-        from PySide6.QtCore import QEvent
         if event.type() == QEvent.Type.WindowStateChange and getattr(self, "frame", None):
             self.frame.update_margins()
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "art") \
@@ -249,6 +249,10 @@ class MainWindow(QMainWindow):
         self._redo_stack: list[tuple[str, object, object]] = []
         self._playing_source = None      # the list the current song was started from
         self._play_follows_search = False   # it was started from that list's rows: a new search re-scopes it
+        # The selection is on the playing song (pressing play, Ctrl+L, a click on
+        # its name or its row): it moves along when the next song starts. Selecting
+        # another song stops that, and a new song then leaves the list alone.
+        self._focus_on_playing = True
         self._search_follow_timer = QTimer(self)
         self._search_follow_timer.setSingleShot(True)
         self._search_follow_timer.setInterval(400)     # once you've stopped typing
@@ -372,11 +376,13 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self):
         # ---- Top bar: playlists button, Devices, and the device buttons (or a
-        # device's sync) · the library tabs, in the middle · views, search ------
+        # device's sync), the screen's own buttons · the library tabs, in the
+        # middle · views, search -----------------------------------------------
         # The two sides are always the same width (TopBarSizer), so the tabs stay
         # in the middle of the window whatever is on either side.
-        toolbar = QWidget()
+        toolbar = TopBar()
         toolbar.setObjectName("toolbar")
+        self.top_bar = toolbar
         bar = QHBoxLayout(toolbar)
         # The window's edge, the playlists button and each tab are the same
         # distance apart (TopBarSizer.TAB_GAP); the right side matches.
@@ -642,7 +648,21 @@ class MainWindow(QMainWindow):
         # songs, saving changes into files, Sound Check) or a short message.
         self.status_line = StatusLine(self.activity, self.summary_label)
         self.status_line.setMinimumWidth(120)
-        volume_column.addWidget(self.status_line)
+        # ↑: the messages that showed here lately (some go by too fast to read).
+        self.messages_button = QToolButton()
+        self.messages_button.setObjectName("messagesButton")
+        self.messages_button.setToolTip("Recent messages")
+        self.messages_button.setAccessibleName("Recent messages")
+        self.messages_button.setFixedSize(18, 18)
+        self.messages_button.setIconSize(QSize(12, 12))
+        self.messages_popup = MessagesPopup(self.activity, self)
+        self.messages_button.clicked.connect(
+            lambda: self.messages_popup.open_above(self.messages_button))
+        status_row = QHBoxLayout()
+        status_row.setSpacing(4)
+        status_row.addWidget(self.status_line, 1)
+        status_row.addWidget(self.messages_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        volume_column.addLayout(status_row)
         volume_column.addStretch(1)
         sound_row.addLayout(volume_column)
         media.addWidget(sound, 1)
@@ -768,14 +788,17 @@ class MainWindow(QMainWindow):
         self.network_page.sync_requested.connect(self._remote_sync)
         self._select_when_seen: str | None = None     # a phone that just connected over Wi-Fi
 
-        # File → Display Duplicates / Missing: [Display All] in the header, and
-        # "Displaying Duplicates" under the volume.
+        # File → Display Duplicates / Missing: "Displaying Duplicates" and
+        # [Display All], in the middle of the bar under the list, so it is plain
+        # that not everything is shown.
         self.dup_bar = QWidget()
         self.dup_bar.setObjectName("barGroup")
         bar = QHBoxLayout(self.dup_bar)
         bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(12)
         self.filter_label = QLabel("Displaying Duplicates", self.dup_bar)
-        self.filter_label.hide()
+        self.filter_label.setObjectName("screenBarLabel")
+        bar.addWidget(self.filter_label)
         self.dup_button = QToolButton()
         self.dup_button.setObjectName("dupButton")
         self.dup_button.setText("Display All")
@@ -785,59 +808,58 @@ class MainWindow(QMainWindow):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
-        # The screen's header: its name, and its own buttons at the right
-        # (Display All, Radio Mix's and Podcasts' buttons, an iPod's Sync, a
-        # CD's Import CD; each group is put in below, once it's made), and ⋯
-        # for the rest (what right-clicking it in the sidebar used to offer).
-        self.screen_header = QWidget()
-        self.screen_header.setObjectName("screenHeader")
-        header_row = QHBoxLayout(self.screen_header)
-        header_row.setContentsMargins(16, 8, 12, 8)
-        header_row.setSpacing(12)
-        self.screen_title = QLabel()
-        self.screen_title.setObjectName("screenTitle")
-        self.screen_title.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-        header_row.addWidget(self.screen_title)
-        # On the Devices screen: a button for each device plugged in.
-        self.device_chips = QWidget()
-        self.device_chips_row = QHBoxLayout(self.device_chips)
-        self.device_chips_row.setContentsMargins(8, 0, 0, 0)
-        self.device_chips_row.setSpacing(4)
-        self.device_chips.hide()
-        header_row.addWidget(self.device_chips)
-        header_row.addStretch(1)
-        self.bar_actions = QWidget()
-        self.bar_actions.setObjectName("barActions")
-        self.bar_actions_row = QHBoxLayout(self.bar_actions)
-        self.bar_actions_row.setContentsMargins(0, 0, 0, 0)
-        self.bar_actions_row.setSpacing(12)
-        header_row.addWidget(self.bar_actions, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.screen_more = QToolButton()
-        self.screen_more.setObjectName("screenMore")
-        self.screen_more.setText("⋯")
-        self.screen_more.setToolTip("More")
-        self.screen_more.setAccessibleName("More")
-        self.screen_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.screen_more_menu = QMenu(self.screen_more)
-        self.screen_more_menu.aboutToShow.connect(self._fill_screen_more_menu)
-        self.screen_more.setMenu(self.screen_more_menu)
-        self.screen_more.hide()
-        header_row.addWidget(self.screen_more, 0, Qt.AlignmentFlag.AlignVCenter)
-        right_layout.addWidget(self.screen_header)
         right_layout.addWidget(self.views, 1)
+        # Under the list, while a screen has buttons of its own: Display All in
+        # the middle; Radio Mix's and the podcasts' at the right.
+        self.screen_bar = QWidget()
+        self.screen_bar.setObjectName("screenBar")
+        screen_row = QGridLayout(self.screen_bar)
+        screen_row.setContentsMargins(12, 5, 12, 5)
+        screen_row.setColumnStretch(0, 1)
+        screen_row.setColumnStretch(2, 1)
+        screen_row.addWidget(self.dup_bar, 0, 1)
+        self.screen_bar_right = QHBoxLayout()
+        self.screen_bar_right.setSpacing(6)
+        self.screen_bar_right.addStretch(1)
+        screen_row.addLayout(self.screen_bar_right, 0, 2)
+        self.screen_bar.hide()
+        right_layout.addWidget(self.screen_bar)
+        # An empty Up Next or Radio Mix: how to fill it, in the middle of the list.
+        self.empty_note = QLabel(self.views)
+        self.empty_note.setObjectName("emptyNote")
+        self.empty_note.setWordWrap(True)
+        self.empty_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.empty_note.hide()
+        self.views.installEventFilter(self)
         self.radio_bar = RadioBar()              # Radio Mix: Save as Playlist, Refresh...
         from luxtunes.ui.podcast_window import PodcastBar
         self.podcast_bar = PodcastBar(self)      # Podcasts: Subscribe…, Refresh, All Episodes…, Settings…
-        # All of their buttons sit in the screen's header; the stats line under
-        # the volume says what's shown ("Displaying Duplicates", the radio's name…).
-        self._bar_watch = Follow(self, self._refresh_stats)
-        for group in (self.dup_bar, self.radio_bar, self.podcast_bar,
-                      self.device_page.actions, self.cd_page.actions):
-            self.bar_actions_row.addWidget(group)
-        for group in (self.dup_bar, self.radio_bar, self.podcast_bar):
+        # Up Next: Clear Up Next, while songs are queued.
+        self.up_next_bar = QWidget()
+        self.up_next_bar.setObjectName("barGroup")
+        up_next_row = QHBoxLayout(self.up_next_bar)
+        up_next_row.setContentsMargins(0, 0, 0, 0)
+        self.clear_up_next_button = QToolButton()
+        self.clear_up_next_button.setObjectName("dupButton")
+        self.clear_up_next_button.setText("Clear Up Next")
+        self.clear_up_next_button.clicked.connect(
+            lambda: self.player.remove_from_up_next(list(range(len(self.player.up_next)))))
+        up_next_row.addWidget(self.clear_up_next_button)
+        self.up_next_bar.hide()
+        # Their buttons sit in the bar under the list; the stats line under the
+        # volume says what's shown (the radio's name…).
+        self._bar_watch = Follow(self, self._on_screen_buttons_changed)
+        # (An iPod's or phone's own buttons, and its ⋯, are at the bottom of its
+        # page, beside how full it is.)
+        for group in (self.radio_bar, self.podcast_bar, self.up_next_bar, self.cd_page.actions):
+            self.screen_bar_right.addWidget(group)
+        for group in (self.dup_bar, self.radio_bar, self.podcast_bar, self.up_next_bar):
             self._bar_watch.watch(group)
-        self._bar_watch.watch(self.device_page, self.device_page.actions)
         self._bar_watch.watch(self.cd_page, self.cd_page.actions)
+        self.device_page.more_requested.connect(
+            lambda menu: self._current_source is not None
+            and self._fill_source_menu(menu, self._current_source))
         self.radio_bar.changed.connect(self._refresh_stats)
         self.podcast_bar.changed.connect(self._refresh_stats)
         self.cd_page.status_changed.connect(lambda _text: self._refresh_stats())
@@ -1138,6 +1160,8 @@ class MainWindow(QMainWindow):
         self.activity.stop_requested.connect(self._stop_task)
         self.cd_page.import_clicked.connect(self._cd_import_clicked)
         self.cd_page.settings_clicked.connect(self._edit_import_settings)
+        self.cd_page.eject_clicked.connect(
+            lambda: self.cd_page.disc is not None and self._eject_device(self.cd_page.disc.key))
         self.cd_page.lookup_clicked.connect(
             lambda: self.cd_page.disc and self._offer_cd_lookup(self.cd_page.disc.key,
                                                                 then_continue=False))
@@ -1214,17 +1238,23 @@ class MainWindow(QMainWindow):
         drill_scroll = self.table.verticalScrollBar().value()
         self._remember_scroll()
         self._current_source = source
+        self.empty_note.hide()                  # (shown again once the list is in, if empty)
         self._update_library_tabs()
         self._end_duplicates()
         self.radio_bar.hide()
+        self.up_next_bar.hide()
         self.podcast_bar.setVisible(source == SOURCE_PODCASTS)
         if source == SOURCE_PODCASTS:
             self.podcast_bar.update_state(self.conn)
         if source[0] == "device":
             self._show_device(source[1])
+            self._update_play_button()
             return
         if self._showing_device_page():     # back from a device's, a CD's, or Network Device's page
             self.views.setCurrentIndex(1 if self.view_mode == "grid" else 0)
+            # A device's page hid Carousel's covers: back with them (the view
+            # is set again below only when this screen's own view is another).
+            self.cover_flow.setVisible(self.view_mode == "coverflow")
             self.search.setEnabled(True)
             self.search.show()
         if self._drilled:
@@ -1349,7 +1379,8 @@ class MainWindow(QMainWindow):
 
     def _remember_sort(self, column: int, order):
         """A column header was clicked: this screen keeps that sort."""
-        if self._automatic_sort or self._drilled or self._showing_device_page():
+        if self._automatic_sort or self._drilled or self._showing_device_page() \
+                or self._dup_ids is not None:     # (Duplicates' sorts are its own)
             return
         key = self._screen_key()
         if key is None:
@@ -1401,7 +1432,9 @@ class MainWindow(QMainWindow):
             return
         self.model.set_filter(text)
         self._update_summary()
-        if self._play_follows_search:
+        # Preferences → Playback → Playback follows search (off: what plays next
+        # stays the list it was started from, so you can search while it plays).
+        if self._play_follows_search and appearance(self.settings)["follow_search"]:
             self._search_follow_timer.start()
 
     def _follow_search(self):
@@ -1412,6 +1445,7 @@ class MainWindow(QMainWindow):
             self.player.rescope(self.model.visible_tracks())
 
     def _update_summary(self):
+        self._refresh_empty_note()
         if self.view_mode == "grid" and not self._drilled:
             # Grid counts tiles: "3 albums, 54.8 minutes, 127.7 MB".
             groups = self.grid.model.groups
@@ -1459,6 +1493,7 @@ class MainWindow(QMainWindow):
     def _play_row(self, row: int):
         if not 0 <= row < self.model.rowCount():
             return
+        self._focus_on_playing = True
         if self._current_source == SOURCE_UP_NEXT:
             self.player.play_from_up_next(self.model.track_at(row)["_queue_index"])
         else:
@@ -1472,9 +1507,12 @@ class MainWindow(QMainWindow):
 
     def _stop_mode(self) -> bool:
         """Show Stop (not Pause) while you look at a different list
-        from the one that's playing."""
+        from the one that's playing. A device's or CD's page is no list to
+        play from: Pause there, so play carries on where it was."""
+        current = self._current_source
         return (self.player.is_playing and self._playing_source is not None
-                and self._current_source not in (self._playing_source, SOURCE_UP_NEXT))
+                and current not in (self._playing_source, SOURCE_UP_NEXT)
+                and not (current and current[0] == "device"))
 
     def _update_play_button(self):
         if self._stop_mode():
@@ -1482,6 +1520,9 @@ class MainWindow(QMainWindow):
         else:
             icon = self._pause_icon if self.player.is_playing else self._play_icon
         self.play_button.setIcon(icon)
+        # Nothing to start from on a device's or CD's page (pause and resume work).
+        self.play_button.setEnabled(self.player.current is not None
+                                    or not self._showing_device_page())
 
     # ---- Media keys (Play/Pause, Next, Previous, Stop, Mute) ------------------------------
 
@@ -1570,12 +1611,34 @@ class MainWindow(QMainWindow):
             self.player.stop()                 # Stop: everything stops
         elif self.player.current is not None:
             self.player.toggle()               # Pause / resume
+            self._focus_on_playing = True      # …and the selection goes back to it
+            if self._current_source == self._playing_source:
+                self._refocus_on_playing()
         else:
             self._start_in_current_list()
 
+    def _refocus_on_playing(self):
+        """Select the playing song in the list on screen, and scroll to it
+        (and Carousel's covers to its album)."""
+        track = self.player.current
+        if track is None or self.table.state() == QAbstractItemView.State.EditingState:
+            return                             # (never in the middle of typing a change)
+        row = self.model.row_of(track["id"])
+        if row < 0:
+            return
+        self.table.selectRow(row)
+        self.table.scrollTo(self.model.index(row, NAME_COLUMN),
+                            QAbstractItemView.ScrollHint.PositionAtCenter)
+        if self.cover_flow.isVisible():
+            self.cover_flow.center_on_track(self.model.track_at(row))
+
     def _start_in_current_list(self):
         """Play from the list on screen: the selected song if there is one,
-        otherwise a random song (Shuffle on) or the top of the list."""
+        otherwise a random song (Shuffle on) or the top of the list. A
+        device's or CD's page is no list: nothing starts there (the list
+        behind it is one you are not looking at)."""
+        if self._showing_device_page():
+            return
         count = self.model.rowCount()
         if count == 0:
             return
@@ -1715,15 +1778,10 @@ class MainWindow(QMainWindow):
         self._art_mode = "playing"
         self._refresh_artwork()
         self._update_play_button()
-        if self.player.shuffle and self._current_source == self._playing_source:
-            # The view follows a shuffle (scrolls to the song, and Carousel's
-            # covers glide to its album) but your selection stays where it was.
-            row = self.model.row_of(track["id"])
-            if row >= 0:
-                self.table.scrollTo(self.model.index(row, NAME_COLUMN),
-                                    QAbstractItemView.ScrollHint.PositionAtCenter)
-                if self.cover_flow.isVisible():
-                    self.cover_flow.center_on_track(self.model.track_at(row))
+        if self._focus_on_playing and self._current_source == self._playing_source:
+            # The selection was on the song that played: it moves to this one
+            # (and the list scrolls to it). Selected elsewhere, the list stays put.
+            self._refocus_on_playing()
         if self._art_window is not None:
             self._art_window.show_track(track, self._artwork_for(track))
             self._art_window.set_lyrics(self._lyrics_for(track),
@@ -1889,6 +1947,7 @@ class MainWindow(QMainWindow):
         self._set_sleep_icon()
         self.devices_button.setIcon(line_icons.tab_icon("smartphone", dim, chosen, 20))
         self.device_strip.refresh_icons()
+        self.messages_button.setIcon(line_icons.icon("up", dim, 12))
         self.up_next_button.setIcon(line_icons.toggle_icon("queue_music", dim, accent, 20,
                                                            dot_when_on=False))
         self.radio_button.setIcon(line_icons.toggle_icon("radio", dim, accent, 20,
@@ -2210,12 +2269,19 @@ class MainWindow(QMainWindow):
         if track is None:
             return
         source = self._playing_source or SOURCE_MUSIC
+        if source[0] == "device":
+            source = SOURCE_MUSIC                # (never a list to go back to)
         if source[0] == "playlist" and self.sidebar.reveal_source(source):
             self.sidebar.flash_source(source)
         if self._current_source != source:
             if not self.sidebar.select_source(source):
                 self.sidebar.select_source(SOURCE_MUSIC)
         row = self.model.row_of(track["id"])
+        if row < 0 and (self._dup_ids is not None or self._showing_missing):
+            self._display_all()                  # Display Duplicates / Missing was hiding it
+            if self._current_source != source and not self.sidebar.select_source(source):
+                self.sidebar.select_source(SOURCE_MUSIC)
+            row = self.model.row_of(track["id"])
         if row < 0 and self.search.text():
             self.search.clear()                  # a search was hiding it
             row = self.model.row_of(track["id"])
@@ -2224,6 +2290,7 @@ class MainWindow(QMainWindow):
             row = self.model.row_of(track["id"])
         if row < 0:
             return
+        self._focus_on_playing = True
         self.table.scrollTo(self.model.index(row, NAME_COLUMN),
                             QAbstractItemView.ScrollHint.PositionAtCenter)
         self.table.setFocus()
@@ -3111,6 +3178,8 @@ class MainWindow(QMainWindow):
             self._pick_library_tab(("device", self._sync_ipod.key))
         elif key == "import" and self._import_key is not None:
             self._pick_library_tab(("device", self._import_key))
+        elif key == "device_add" and self._ipod_import_key is not None:
+            self._pick_library_tab(("device", self._ipod_import_key))
 
     def _toggle_equalizer(self):
         """View > Show Equalizer (Ctrl+T); hides it when it's already showing."""
@@ -4100,6 +4169,7 @@ class MainWindow(QMainWindow):
         for mountpoint, key in known.items():
             if mountpoint not in ipod_mounts:       # unplugged / ejected
                 del self._ipods[key]
+                self.device_page.forget_space(key)
                 self._ipods_checked.discard(key)     # plugged in again: offered again
         for mountpoint in ipod_mounts - set(known):
             if mountpoint in new_ipods:
@@ -4114,7 +4184,7 @@ class MainWindow(QMainWindow):
                 continue
             self._ipods[ipod.key] = ipod
             ipod_settings.load_device(self.conn, ipod.key, ipod.name, ipod.model_number, ipod.serial)
-            self.statusBar().showMessage(f"“{ipod.name}” is connected.", 5000)
+            self._device_message(f"“{ipod.name}” is connected.", 5000)
             # Read its songs on its own only if it's an Apple device (its USB says so):
             # any drive with an iPod_Control folder would otherwise be read as one.
             if ipod.key not in self._ipods_checked and ipod.usb_product:
@@ -4166,7 +4236,9 @@ class MainWindow(QMainWindow):
         for key, phone in phones.items():
             if key not in self._phones:
                 android_sync.load_record(self.conn, phone)
-                self.statusBar().showMessage(f"“{self._device_name(phone)}” is connected.", 5000)
+                self._device_message(f"“{self._device_name(phone)}” is connected.", 5000)
+        for key in set(self._phones) - set(phones):
+            self.device_page.forget_space(key)     # unplugged: measured again next time
         self._phones = phones
         return before != {k: sorted(p.storages) for k, p in phones.items()}
 
@@ -4218,7 +4290,7 @@ class MainWindow(QMainWindow):
                     # Mounted: if it's later unmounted elsewhere, leave it that way.
                     self._mount_tries[partition] = self.MOUNT_TRIES
                 elif last:
-                    self.statusBar().showMessage(
+                    self._device_message(
                         f"Couldn't open the iPod: {error}. Try clicking it in the file manager.",
                         20000)
             if snapshot is None:
@@ -4293,8 +4365,8 @@ class MainWindow(QMainWindow):
         record = self._record(ipod)
         ipod_settings.rename_device(self.conn, record.id, name)
         if key in self._ipods:
-            self.statusBar().showMessage("The new name is written to the iPod at the next sync.",
-                                         6000)
+            self._device_message("The new name is written to the iPod at the next sync.",
+                                 6000)
         QTimer.singleShot(0, self.reload_library)
 
     def _current_device(self):
@@ -4449,7 +4521,6 @@ class MainWindow(QMainWindow):
                                  else device_icon())
         self.device_page.set_syncing(ipod.key)
         self.sidebar.set_syncing(ipod.key)
-        self._refresh_device_chips()           # (Syncing… beside it, or not)
         worker.start()
 
     def _on_sync_progress(self, text: str, done: int, total: int):
@@ -4468,7 +4539,7 @@ class MainWindow(QMainWindow):
             self._stop_import()
         elif key == "sync":
             self._stop_sync()
-        elif key == "add":
+        elif key in ("add", "device_add"):
             self._stop_adding()
         elif key == "loudness" and self._loudness_worker is not None:
             self.activity.set_stopping("loudness", "Stopping…")
@@ -4604,7 +4675,7 @@ class MainWindow(QMainWindow):
         if getattr(report, "library_renamed", None):
             # Renamed on the phone (Settings → Library & Sync → Rename Library…).
             self.setWindowTitle(f"LuxTunes — {library.library_name(self.conn)}")
-            self.statusBar().showMessage(
+            self._device_message(
                 f"The library was renamed on “{self._sync_name}”: it's now "
                 f"“{report.library_renamed}”.", 8000)
         if getattr(report, "equalizer_from_phone", False):
@@ -4619,27 +4690,27 @@ class MainWindow(QMainWindow):
             parts = [f"{len(v)} {w}" for v, w in ((changes.created, "new"),
                                                   (changes.updated, "changed"),
                                                   (changes.deleted, "deleted")) if v]
-            self.statusBar().showMessage(f"Playlists from “{self._sync_name}”: "
-                                         + ", ".join(parts) + ".", 8000)
+            self._device_message(f"Playlists from “{self._sync_name}”: "
+                                 + ", ".join(parts) + ".", 8000)
         if report.stats and report.stats.plays:
             rockbox_plays = getattr(report, "rockbox_plays", 0)
-            self.statusBar().showMessage(
+            self._device_message(
                 f"{report.stats.plays:,} plays were read from “{self._sync_name}”"
                 + (f" ({rockbox_plays:,} of them from Rockbox)" if rockbox_plays
                    else "") + ".", 8000)
         fixed = getattr(report, "rockbox_fixed", 0)
         if fixed:
-            self.statusBar().showMessage(
+            self._device_message(
                 f"{fixed:,} song{'s' if fixed != 1 else ''} on “{self._sync_name}” got details "
                 "or a cover Rockbox can show.", 8000)
         restored = getattr(report, "artwork_restored", 0)
         if restored:
-            self.statusBar().showMessage(
+            self._device_message(
                 f"Album artwork was missing on “{self._sync_name}” for {restored:,} "
                 f"song{'s' if restored != 1 else ''}; it's back now.", 8000)
         imported = len(getattr(report, "imported", None) or [])
         if imported:
-            self.statusBar().showMessage(
+            self._device_message(
                 f"{imported:,} song{'s' if imported != 1 else ''} added on “{self._sync_name}” "
                 f"{'were' if imported != 1 else 'was'} added to your library.", 8000)
         by_phone = self._finish_request(added=report.added, removed=report.removed,
@@ -4668,7 +4739,6 @@ class MainWindow(QMainWindow):
         self._sync_worker = None
         self.device_page.set_syncing(None)
         self.sidebar.set_syncing(None)
-        self._refresh_device_chips()           # (Syncing… beside it, or not)
         self._update_device_actions()
         if self._closing_after_sync:
             QTimer.singleShot(0, self.close)      # stopped safely: now close
@@ -4710,17 +4780,18 @@ class MainWindow(QMainWindow):
         from luxtunes.ui.sync_worker import FormatWorker
         worker = FormatWorker(ipod, self)
         self._format_worker, self._format_ipod = worker, ipod
-        worker.progress.connect(lambda text: self.statusBar().showMessage(text))
+        worker.progress.connect(lambda text: self._device_message(text))
         worker.succeeded.connect(self._format_finished)
         worker.failed.connect(self._format_failed)
         worker.finished.connect(self._format_thread_done)
         self.device_page.set_formatting(ipod.key)       # (its buttons wait meanwhile)
-        self.statusBar().showMessage(f"Formatting “{name}”…")
+        self._device_message(f"Formatting “{name}”…")
         QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         worker.start()
 
     def _format_finished(self, report):
         ipod = self._format_ipod
+        self.device_page.forget_space(ipod.key)
         try:
             refreshed = ipod_device.read_ipod(ipod.mountpoint, ipod.device, ipod.filesystem)
         except OSError:
@@ -4732,7 +4803,7 @@ class MainWindow(QMainWindow):
                 f"files erased, {freed} freed.")
         if report.problems:
             text += ("\n\nSome files couldn't be erased:\n" + "\n".join(report.problems[:8]))
-        self.statusBar().showMessage(text.split("\n")[0], 8000)
+        self._device_message(text.split("\n")[0], 8000)
         QApplication.restoreOverrideCursor()
         self._format_cursor_restored = True
         QMessageBox.information(self, "Format iPod", text)
@@ -4740,7 +4811,7 @@ class MainWindow(QMainWindow):
     def _format_failed(self, message: str):
         QApplication.restoreOverrideCursor()
         self._format_cursor_restored = True
-        self.statusBar().clearMessage()
+        self.activity.clear_note()
         QMessageBox.warning(self, "Format iPod", f"The iPod couldn't be formatted.\n\n{message}")
 
     def _format_thread_done(self):
@@ -4802,7 +4873,7 @@ class MainWindow(QMainWindow):
             key, songs, protected, asked))
         worker.finished.connect(self._ipod_check_done)
         if asked:
-            self.statusBar().showMessage(f"Reading the songs on “{self._device_name(ipod)}”…")
+            self._device_message(f"Reading the songs on “{self._device_name(ipod)}”…")
         worker.start()
 
     def _ipod_check_done(self):
@@ -4818,7 +4889,7 @@ class MainWindow(QMainWindow):
             return                                   # unplugged meanwhile
         name = self._device_name(ipod)
         if asked:
-            self.statusBar().clearMessage()
+            self.activity.clear_note()
         left_out = (f"\n\n{protected:,} song{'s' if protected != 1 else ''} from the iTunes Store "
                     f"{'are' if protected != 1 else 'is'} copy-protected and can't be played "
                     "here, so " + ("they're" if protected != 1 else "it's") + " left out."
@@ -4877,10 +4948,11 @@ class MainWindow(QMainWindow):
         self._ipod_import_key = ipod.key
         self._ipod_import_name = name
         worker.progress.connect(lambda done, total, song: self.activity.update_count(
-            "add", f"“{song}”", done, total))
+            "device_add", f"“{song}”", done, total))
         worker.done.connect(self._on_ipod_import_done)
         worker.finished.connect(worker.deleteLater)
-        self.activity.start_task("add", f"Adding songs from “{name}”", "Copying…", "Stop adding")
+        self.activity.start_task("device_add", f"Adding songs from “{name}”", "Copying…",
+                                 "Stop adding", link=f"Show “{name}”", icon=device_icon())
         self._update_device_actions()
         worker.start()
 
@@ -4900,8 +4972,7 @@ class MainWindow(QMainWindow):
             message = f"Added {songs} from “{name}” to your library."
         else:
             message = "Nothing was added."
-        self._task_finished("add", message)
-        self.statusBar().showMessage(message, 8000)
+        self._task_finished("device_add", message)
         if result.failed:
             QMessageBox.warning(self, "Add Songs to Library",
                                 f"{message}\n\n{len(result.failed):,} song(s) couldn't be added:\n\n"
@@ -4958,7 +5029,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Eject", f"“{name}” couldn't be ejected.\n\n{error}")
             return
         self._phone_tries[phone.uri] = -1        # don't open it again until it's replugged
-        self.statusBar().showMessage(f"“{name}” can now be disconnected.", 6000)
+        self._device_message(f"“{name}” can now be disconnected.", 6000)
         self._scan_devices()
 
     EJECT_TRIES, EJECT_WAIT_MS = 5, 1500
@@ -4974,15 +5045,15 @@ class MainWindow(QMainWindow):
         finally:
             QApplication.restoreOverrideCursor()
         if error and ipod_device.is_busy_error(error) and attempt < self.EJECT_TRIES:
-            self.statusBar().showMessage(f"Waiting for “{ipod.name}” to be free…")
+            self._device_message(f"Waiting for “{ipod.name}” to be free…")
             QTimer.singleShot(self.EJECT_WAIT_MS, lambda: self._try_eject(ipod, attempt + 1))
             return
-        self.statusBar().clearMessage()
+        self.activity.clear_note()
         if error:
             QMessageBox.warning(self, "Eject", self._eject_problem(ipod, error))
             return
         self._mount_ejected.add(ipod.device)    # don't mount it again until it's replugged
-        self.statusBar().showMessage(f"“{ipod.name}” can now be disconnected.", 6000)
+        self._device_message(f"“{ipod.name}” can now be disconnected.", 6000)
         self._scan_devices()
 
     def _eject_problem(self, ipod, error: str) -> str:
@@ -5024,7 +5095,7 @@ class MainWindow(QMainWindow):
             if not present and not drive.readable:
                 if device not in self._cd_unreadable:
                     self._cd_unreadable.add(device)
-                    self.statusBar().showMessage(
+                    self._device_message(
                         f"LuxTunes can't read the CD drive {device}. Add yourself to the "
                         "“cdrom” group (sudo usermod -aG cdrom $USER), then log out and back in.",
                         15000)
@@ -5038,7 +5109,7 @@ class MainWindow(QMainWindow):
                 except cd.CdError as error:
                     if device not in self._cd_unreadable:
                         self._cd_unreadable.add(device)
-                        self.statusBar().showMessage(str(error), 8000)
+                        self._device_message(str(error), 8000)
                     continue
                 self._cd_unreadable.discard(device)
                 self._discs[key] = disc
@@ -5130,7 +5201,7 @@ class MainWindow(QMainWindow):
                            "numbers. You can type the names in the list.")
         if problem:
             log.info("CD track names for %s: %s", disc.toc.disc_id(), problem)
-            self.statusBar().showMessage(f"Track names: {problem}", 8000)
+            self._device_message(f"Track names: {problem}", 8000)
         self.reload_library()                         # the sidebar shows the album's name
         if self._current_source == ("device", key):
             self._show_cd(key)
@@ -5258,7 +5329,6 @@ class MainWindow(QMainWindow):
         self.activity.start_task("import", f"Importing “{first}”", "Starting…", "Stop importing",
                                  link="Show the CD", icon=cd_icon())
         self.sidebar.set_busy(key, True)
-        self._refresh_device_chips()           # (Syncing… beside it, or not)
         if self.cd_page.disc is not None and self.cd_page.disc.key == key:
             for number in numbers:
                 self.cd_page.set_track_state(number, None)
@@ -5301,7 +5371,6 @@ class MainWindow(QMainWindow):
         self._import_worker = None
         self._import_key = None
         self.sidebar.set_busy(key, False)
-        self._refresh_device_chips()           # (Syncing… beside it, or not)
         self._update_device_actions()
         disc = self._discs.get(key)
         if self.cd_page.disc is not None and self.cd_page.disc.key == key:
@@ -5550,7 +5619,8 @@ class MainWindow(QMainWindow):
 
     def _stop_adding(self):
         if self._add_worker is not None:
-            self.activity.set_stopping("add", "Stopping…")
+            self.activity.set_stopping("device_add" if self._ipod_import_key else "add",
+                                       "Stopping…")
             self._add_worker.stop()
 
     def _on_add_done(self, result):
@@ -5871,6 +5941,9 @@ class MainWindow(QMainWindow):
         counts = Counter(self._duplicate_key(t) for t in tracks)
         self._dup_ids = {t["id"] for t in tracks if counts[self._duplicate_key(t)] > 1}
         self.model.set_id_filter(self._dup_ids)
+        header = self.table.horizontalHeader()
+        # Display All puts your own sort back (Duplicates' by-name sort is its own).
+        self._sort_before_duplicates = (header.sortIndicatorSection(), header.sortIndicatorOrder())
         if self.view_mode != "grid":
             self._automatic_sort = True               # not a sort you chose for this screen
             self.table.sortByColumn(NAME_COLUMN, Qt.SortOrder.AscendingOrder)   # pairs side by side
@@ -5892,6 +5965,13 @@ class MainWindow(QMainWindow):
             self._leave_drill(show_grid=self.view_mode == "grid")
         else:
             self.model.set_id_filter(None)
+        before = getattr(self, "_sort_before_duplicates", None)
+        if before is not None and self.view_mode != "grid":
+            column, order = before
+            self._automatic_sort = True               # (not a new sort you chose)
+            self.table.sortByColumn(column, order)
+            self._automatic_sort = False
+        self._sort_before_duplicates = None
         self._update_summary()
 
     def _end_duplicates(self):
@@ -6131,8 +6211,15 @@ class MainWindow(QMainWindow):
         self.up_next_button.setAccessibleName(tip)
 
     def _open_devices(self):
-        """Devices (top left): the device last shown, or the first one."""
+        """Devices (top left): the device last shown, or the first one. With
+        no room for a button for each device beside it, and more than one
+        device, a menu of them instead."""
         keys = [key for key, _ in self._device_list]
+        if len(keys) > 1 and not self.device_strip.items_shown:
+            self._update_library_tabs()          # (a click toggled it: as it was)
+            menu = self._devices_menu()
+            menu.exec(self.devices_button.mapToGlobal(QPoint(0, self.devices_button.height())))
+            return
         key = self._last_device if self._last_device in keys else (keys[0] if keys else None)
         if key is None:
             self._update_library_tabs()
@@ -6154,80 +6241,88 @@ class MainWindow(QMainWindow):
         if self._fill_source_menu(menu, ("device", key)):
             menu.exec(where)
 
-    def _refresh_device_chips(self):
-        """The Devices screen's header: a button for each device, the one on
-        show ticked (and "Syncing…" or "Importing…" beside a busy one). Only
-        while the top bar can't show them all beside Devices."""
-        row = self.device_chips_row
-        while row.count():
-            chip = row.takeAt(0).widget()
-            if chip is not None:
-                chip.hide()
-                chip.setParent(None)                # (gone from the header at once)
-                chip.deleteLater()
+    def _devices_menu(self) -> QMenu:
+        """Devices, when the top bar has no room for a button for each device:
+        a menu of them (the one on show ticked, "Syncing…" beside a busy one)."""
+        menu = QMenu(self)
         current = self._current_source
-        showing = bool(current) and current[0] == "device" and not self.device_strip.items_shown
-        self.device_chips.setVisible(showing)
-        if not showing:
-            return
         for key, name in self._device_list:
-            is_cd = key.startswith("cd:")
-            network = key.startswith(NETWORK_PREFIX)
-            icon = cd_icon() if is_cd else \
-                phone_icon() if key.startswith("android:") or network else device_icon()
             busy = self.sidebar.is_busy(key)
-            chip = DeviceChip()
-            chip.setObjectName("deviceChip")
-            chip.setIcon(icon)
-            chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            chip.setText((name + (" (Importing…)" if busy and is_cd else
-                                  " (Syncing…)" if busy else "")).replace("&", "&&"))
-            chip.setCheckable(True)
-            chip.setChecked(current == ("device", key))
-            chip.setAccessibleName(name)
-            chip.clicked.connect(lambda checked=False, s=("device", key): self._pick_library_tab(s))
-            row.addWidget(chip)
+            text = name + (" (Importing…)" if busy and key.startswith("cd:") else
+                           " (Syncing…)" if busy else "")
+            action = menu.addAction(self._device_icon(key), text.replace("&", "&&"),
+                                    lambda k=key: self._pick_library_tab(("device", k)))
+            action.setCheckable(True)
+            action.setChecked(current == ("device", key))
+        return menu
 
-    def _fill_screen_more_menu(self):
-        self.screen_more_menu.clear()
-        if self._current_source is not None:
-            self._fill_source_menu(self.screen_more_menu, self._current_source)
+    def _device_icon(self, key: str) -> QIcon:
+        if key.startswith("cd:"):
+            return cd_icon()
+        if key.startswith("android:") or key.startswith(NETWORK_PREFIX):
+            return phone_icon()
+        return device_icon()
 
-    def _has_more_menu(self, source) -> bool:
-        return source is not None and (source in (SOURCE_UP_NEXT, SOURCE_RADIO) or (
-            source[0] == "device" and not str(source[1]).startswith(NETWORK_PREFIX)))
+    def _on_screen_buttons_changed(self):
+        """A screen's buttons were shown or hidden: the bar under the list is
+        there while any are, and the stats say what is shown."""
+        if hasattr(self, "screen_bar"):
+            wanted = any(not group.isHidden()
+                         for group in (self.dup_bar, self.radio_bar, self.podcast_bar,
+                                       self.up_next_bar, self.cd_page.actions))
+            if self.screen_bar.isHidden() == wanted:
+                self.screen_bar.setVisible(wanted)
+        self._refresh_stats()
 
-    def _screen_name(self, source) -> str:
-        """What the screen's header says it is."""
-        if source is None:
-            return ""
-        kind, value = source
-        if kind == "library":
-            names = {key: label for key, label, _shape in LIBRARY_TABS}
-            return names.get(source, value.title())
-        if source == SOURCE_UP_NEXT:
-            return "Up Next"
-        if source == SOURCE_RADIO:
-            return "Radio Mix"
-        if source == SOURCE_RADIO_LIKES:
-            return "Radio Mix Likes & Dislikes"
-        if kind == "device":
-            return "Devices"
-        if kind == "playlist":
-            playlist = self._playlist_by_id(value)
-            return playlist["name"] if playlist else ""
-        return ""
+    UP_NEXT_EMPTY = ("Up Next is empty.\n\nRight-click songs and choose Add to Queue to play "
+                     "them next, or Add to End of Queue. You can also drag songs onto the Up Next "
+                     "button.")
+    RADIO_EMPTY = ("No Radio Mix yet.\n\nRight-click a song and choose Start Radio Mix, from "
+                   "the song, its album, or its artist. LuxTunes picks songs from your library "
+                   "that go with it, and keeps the mix going as it plays.")
+
+    def _refresh_empty_note(self):
+        """Up Next or Radio Mix with nothing in it (and no search hiding it):
+        how to fill it, in the middle of the list. (And Up Next's Clear button,
+        while something is queued.)"""
+        if not hasattr(self, "empty_note"):
+            return
+        source = self._current_source
+        queued = source == SOURCE_UP_NEXT and bool(self.player.up_next)
+        if self.up_next_bar.isHidden() == queued:
+            self.up_next_bar.setVisible(queued)
+        text = ""
+        if self.model.rowCount() == 0 and not self.search.text() \
+                and not self._showing_device_page():
+            text = {SOURCE_UP_NEXT: self.UP_NEXT_EMPTY,
+                    SOURCE_RADIO: self.RADIO_EMPTY}.get(source, "")
+        self.empty_note.setText(text)
+        self.empty_note.setVisible(bool(text))
+        if text:
+            self._place_empty_note()
+
+    def _place_empty_note(self):
+        width = min(420, max(200, self.views.width() - 80))
+        height = self.empty_note.heightForWidth(width)
+        self.empty_note.setGeometry((self.views.width() - width) // 2,
+                                    max(0, (self.views.height() - height) // 2), width, height)
+        self.empty_note.raise_()
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "views", None) and event.type() == QEvent.Type.Resize \
+                and self.empty_note.isVisible():
+            self._place_empty_note()
+        return super().eventFilter(obj, event)
 
     def _refresh_screen_header(self):
+        """The top bar follows the screen: Devices, and the chosen tab."""
         source = self._current_source
         if source and source[0] == "device":
             self._last_device = source[1]
             if not self.devices_button.isVisible() and self._device_list:
                 self.devices_button.show()
                 self.top_sizer.fit()
-        self.screen_title.setText(self._screen_name(source))
-        self.screen_more.setVisible(self._has_more_menu(source))
-        self._refresh_device_chips()
+        self.top_bar.update()              # (the chosen tab's accent is drawn by the bar)
 
     def _rename_device(self, source):
         """⋯ → Rename… for an iPod or phone."""
@@ -6267,6 +6362,11 @@ class MainWindow(QMainWindow):
         self._summary_text = text
         self._refresh_stats()
 
+    def _device_message(self, message: str, ms: int = 0):
+        """A short message about a device (connected, synced, ejected, a CD),
+        at the top left beside Devices, for ms milliseconds (0: until the next)."""
+        self.activity.note(message, ms)
+
     def _show_status_message(self, message: str):
         """The window's short messages ("Saved…", a device plugged in, a CD
         imported) show at the bottom right, in the stats' place, while they last."""
@@ -6276,7 +6376,7 @@ class MainWindow(QMainWindow):
         """What the shown screen's buttons are about, for the stats line (the
         old bars' labels): text, and a tooltip with more."""
         if not self.dup_bar.isHidden():
-            return self.filter_label.text(), ""
+            return "", ""                       # (it says so in the bar under the list)
         if not self.radio_bar.isHidden():
             return self.radio_bar.label.text(), self.radio_bar.label.toolTip()
         if not self.podcast_bar.isHidden():
@@ -6308,6 +6408,11 @@ class MainWindow(QMainWindow):
         viewer.raise_()
 
     def _on_current_row_changed(self, current, previous):
+        if current.isValid() and self.player.current is not None:
+            # On the playing song (a click on it, Ctrl+L, a new song followed):
+            # the selection follows from now on; on another song, it stays.
+            track = self.model.track_at(current.row())
+            self._focus_on_playing = bool(track) and track["id"] == self.player.current["id"]
         if current.isValid():            # you clicked (or moved to) a song
             self._art_mode = "selected"
             if self.cover_flow.isVisible() and not self._syncing:
@@ -6946,7 +7051,7 @@ class MainWindow(QMainWindow):
             # close once it has (see _sync_thread_done).
             event.ignore()
             if self._closing_after_sync:
-                self.statusBar().showMessage(
+                self._device_message(
                     "LuxTunes will close as soon as the sync has stopped safely.", 8000)
                 return
             answer = QMessageBox.warning(
@@ -6964,7 +7069,7 @@ class MainWindow(QMainWindow):
             # half-copied file removed), then what's there is saved.
             self._closing_after_sync = True
             self.activity.set_stopping("sync", "Stopping safely, then closing…")
-            self.statusBar().showMessage(
+            self._device_message(
                 "Stopping the sync safely; LuxTunes closes when it's done.")
             self._sync_worker.stop()
             return

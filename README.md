@@ -56,8 +56,9 @@ Made for Linux Mint, and it runs on most recent Linux systems.
 - Along the bottom: the album art and the song playing, the playback controls, and Up Next,
   Radio Mix, the sleep timer, and the equalizer beside the volume, with the library's totals
   under them (or what LuxTunes is doing, while it adds files, for example).
-- Each screen's own buttons (Sync, Display All, Radio Mix's, the podcasts') sit above its
-  list. The playlists fold away with one click (Ctrl+P) when the list needs the room.
+- Each screen's own buttons (Radio Mix's, the podcasts') sit in a bar under its list, and
+  Display All in the middle of it; an iPod's or phone's (Sync, Eject) are at the bottom of its
+  page. The playlists fold away with one click (Ctrl+P) when the list needs the room.
 - On Linux, LuxTunes draws its own title bar in the look's colors, with the menus in it
   (you can turn this off).
 

@@ -71,6 +71,7 @@ class CdPage(QWidget):
     import_clicked = Signal()            # Import CD (or Stop Importing while it runs)
     settings_clicked = Signal()
     lookup_clicked = Signal()            # Get Track Names (asks before going online)
+    eject_clicked = Signal()
     edited = Signal()                    # a name / artist / album / genre was corrected
     status_changed = Signal(str)         # shown under the volume in the media bar
 
@@ -103,7 +104,7 @@ class CdPage(QWidget):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
         self.table.itemChanged.connect(self._on_item_changed)
 
-        # The buttons live in the screen's header while this page is shown
+        # The buttons live in the bar under the list while this page is shown
         # (main_window puts them there); the status shows under the volume.
         self.actions = QWidget()
         self.actions.setObjectName("barGroup")
@@ -117,14 +118,18 @@ class CdPage(QWidget):
         self.lookup_button.setToolTip("Look up the song names online (LuxTunes asks first)")
         self.settings_button = QPushButton("Import Settings…")
         self.import_button = QPushButton("Import CD")
-        for button in (self.lookup_button, self.settings_button, self.import_button):
+        self.eject_button = QPushButton("Eject")
+        for button in (self.lookup_button, self.settings_button, self.import_button,
+                       self.eject_button):
             button.setObjectName("cdButton")
+        self.eject_button.clicked.connect(self.eject_clicked)
         self.lookup_button.clicked.connect(self.lookup_clicked)
         self.settings_button.clicked.connect(self.settings_clicked)
         self.import_button.clicked.connect(self.import_clicked)
         row.addWidget(self.lookup_button)
         row.addWidget(self.settings_button)
         row.addWidget(self.import_button)
+        row.addWidget(self.eject_button)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -198,6 +203,7 @@ class CdPage(QWidget):
         self.import_button.setText("Stop Importing" if importing else "Import CD")
         self.settings_button.setEnabled(not importing)
         self.lookup_button.setEnabled(not importing)
+        self.eject_button.setEnabled(not importing)
         self._filling = True
         try:
             for row in range(self.table.rowCount()):

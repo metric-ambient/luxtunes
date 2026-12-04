@@ -257,7 +257,7 @@ class PodcastWindow(QDialog):
 
 
 class PodcastBar(QWidget):
-    """The Podcasts section's buttons, at the right of the screen's header:
+    """The Podcasts section's buttons, at the right of the bar under the list:
     Subscribe…, Refresh (Cancel while podcasts are being checked or
     downloaded), All Episodes…, and Settings… (Podcast Settings). Its label
     isn't shown here: the window shows it under the volume."""

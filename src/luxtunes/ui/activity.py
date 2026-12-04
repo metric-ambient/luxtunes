@@ -7,15 +7,23 @@ places show them:
 
   - DeviceStrip, at the top left beside the Devices tab: a button for each
     device plugged in (when all of them fit), or, while a device is busy (a
-    sync, a CD import: DEVICE_TASKS), that task in their place.
+    sync, a CD import: DEVICE_TASKS), that task in their place, and a short
+    message about a device (note) the same way.
   - StatusLine, at the bottom right under the volume: the library stats, or
     in their place the newest other task, or a short message while it lasts.
 
 A click on a device task (one started with a link) asks for that device's
 screen (task_clicked).
+
+What showed at the bottom right (short messages, and how a task there ended)
+is kept, the newest HISTORY of them, for the ↑ button beside it
+(MessagesPopup): some go by too fast to read.
 """
 
 from __future__ import annotations
+
+import time
+from collections import deque
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter
@@ -30,7 +38,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-DEVICE_TASKS = ("sync", "import")
+# Shown at the top left: a sync, a CD import, adding an iPod's songs to the
+# library, and a short message about a device ("note").
+DEVICE_TASKS = ("sync", "import", "device_add", "note")
+HISTORY = 100
 
 
 class ActivityHub(QObject):
@@ -43,6 +54,17 @@ class ActivityHub(QObject):
         self.tasks: dict[str, dict] = {}    # key -> title, detail, bar, stop_tip, stoppable, done…
         self.message = ""
         self._end_timers: dict[str, QTimer] = {}
+        self.history: deque = deque(maxlen=HISTORY)    # (time.time(), text), oldest first
+
+    def remember(self, text: str):
+        """Keep a message that showed at the bottom right (once, if the same
+        one shows twice in a row)."""
+        text = (text or "").strip()
+        if not text:
+            return
+        if self.history and self.history[-1][1] == text and time.time() - self.history[-1][0] < 5:
+            return
+        self.history.append((time.time(), text))
 
     # ---- Tasks ---------------------------------------------------------------------
 
@@ -94,6 +116,8 @@ class ActivityHub(QObject):
         if task is None:
             return
         task.update(detail=message, bar=(0, 1, 1), stoppable=False, done=True)
+        if key not in DEVICE_TASKS:
+            self.remember(message)
         self.changed.emit()
         timer = QTimer(self)
         timer.setSingleShot(True)
@@ -111,6 +135,26 @@ class ActivityHub(QObject):
         if timer is not None:
             timer.stop()
             timer.deleteLater()
+
+    def note(self, text: str, ms: int = 0):
+        """A short message about a device ("“Example iPod” is connected."), at
+        the top left: for ms milliseconds, or until the next one (ms 0)."""
+        if not text:
+            self.clear_note()
+            return
+        self.start_task("note", text, "", "")
+        task = self.tasks["note"]
+        task.update(stoppable=False, done=True, note=True)
+        if ms:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self.end_task("note"))
+            self._end_timers["note"] = timer
+            timer.start(ms)
+        self.changed.emit()
+
+    def clear_note(self):
+        self.end_task("note")
 
     def device_tasks(self) -> list[str]:
         return [key for key in self.tasks if key in DEVICE_TASKS]
@@ -136,6 +180,7 @@ class ActivityHub(QObject):
     def show_message(self, text: str):
         """A short message at the bottom right ("" takes it away)."""
         self.message = text or ""
+        self.remember(self.message)
         self.changed.emit()
 
 
@@ -253,6 +298,9 @@ class TaskRow(QWidget):
         self.bar.setRange(low, high)
         if high:
             self.bar.setValue(value)
+        note = bool(task.get("note"))           # a message: just its text
+        self.bar.setVisible(not note)
+        self.detail.setVisible(not note or self.compact)
         self.stop.setVisible(not task["done"])
         self.stop.setEnabled(task["stoppable"])
         self.stop.setToolTip(task["stop_tip"])
@@ -457,3 +505,63 @@ class StatusLine(QStackedWidget):
             self.setCurrentWidget(self._task_page)
         else:
             self.setCurrentWidget(self.stats)
+
+
+class MessagesPopup(QWidget):
+    """The ↑ beside the stats: what showed there lately, newest first, in a
+    small box above it (an eighth of the screen wide, up to half its height).
+    A click anywhere else closes it."""
+
+    def __init__(self, hub: ActivityHub, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        from PySide6.QtWidgets import QFrame, QListWidget
+        self.hub = hub
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        frame = QFrame(self)
+        frame.setObjectName("messagesPopup")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(frame)
+        column = QVBoxLayout(frame)
+        column.setContentsMargins(8, 6, 8, 8)
+        column.setSpacing(4)
+        title = QLabel("Recent Messages")
+        title.setObjectName("messagesPopupTitle")
+        column.addWidget(title)
+        self.list = QListWidget()
+        self.list.setObjectName("messagesList")
+        self.list.setWordWrap(True)
+        self.list.setFrameShape(QFrame.Shape.NoFrame)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        column.addWidget(self.list)
+
+    def open_above(self, button: QWidget):
+        from datetime import datetime
+        from PySide6.QtCore import QPoint
+        self.list.clear()
+        entries = list(reversed(self.hub.history))
+        if not entries:
+            self.list.addItem("No messages yet.")
+        for when, text in entries:
+            at = datetime.fromtimestamp(when)
+            stamp = f"{at.hour % 12 or 12}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
+            self.list.addItem(f"{stamp}  {text}")
+        screen = button.screen().availableGeometry()
+        width = max(160, screen.width() // 8)
+        self.list.setFixedWidth(width - 16)
+        # As tall as the messages need, up to half the screen (then it scrolls).
+        tallest = screen.height() // 2 - 40
+        rows = 0
+        for i in range(self.list.count()):
+            rows += self.list.sizeHintForRow(i)
+            if rows > tallest:
+                break
+        self.list.setFixedHeight(min(tallest, max(24, rows + 4)))
+        self.adjustSize()
+        corner = button.mapToGlobal(QPoint(button.width(), 0))
+        x = max(screen.left(), min(corner.x() - self.width(), screen.right() - self.width()))
+        y = max(screen.top(), corner.y() - self.height() - 4)
+        self.move(x, y)
+        self.show()

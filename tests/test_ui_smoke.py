@@ -218,10 +218,26 @@ def test_menus_duplicates_recent_and_adding(window, tmp_path):
         assert window.view_mode == mode
     window.view_actions["list"].trigger()
 
+    from PySide6.QtCore import Qt
+    header = window.table.horizontalHeader()
+    window.table.sortByColumn(window.table.model().columnCount() - 1, Qt.SortOrder.DescendingOrder)
+    yours = (header.sortIndicatorSection(), header.sortIndicatorOrder())
     window._display_duplicates()
     assert window.dup_bar.isVisibleTo(window)
+    assert window.screen_bar.isVisibleTo(window)             # Display All, under the list
     window._display_all()
     assert not window.dup_bar.isVisibleTo(window) and window.model.rowCount() == 3
+    assert (header.sortIndicatorSection(), header.sortIndicatorOrder()) == yours
+    # Ctrl+L to a song Display Duplicates hides: back to all of them, on it.
+    window._display_duplicates()
+    hidden = next(t for t in window.model.all_tracks() if t["id"] not in window._dup_ids)
+    window.player._current, window._playing_source = hidden, window._current_source
+    try:
+        window._go_to_current_song()
+        assert window._dup_ids is None and not window.dup_bar.isVisibleTo(window)
+        assert window.model.row_of(hidden["id"]) >= 0
+    finally:
+        window.player._current, window._playing_source = None, None
 
     window.table.selectRow(0)
     window._update_file_menu()
@@ -354,38 +370,47 @@ def test_ipod_device_page(window, tmp_path):
     assert window.views.currentWidget() is page
     # Devices (top left) shows while something is plugged in. Beside it, a
     # button for each device when all of them fit (the one on show lit);
-    # otherwise Devices is lit and the screen's header has a button for each.
-    # The header says Devices, with its own buttons, and ⋯ (Sync, Rename…, Eject).
+    # otherwise Devices is lit and opens a menu of them. The device's own
+    # buttons and ⋯ (Sync, Rename…, Eject) are in the top bar, beside the tabs.
     assert not window.devices_button.isHidden() and window.devices_button.count == 1
-    assert window.screen_title.text() == "Devices"
     strip = window.device_strip
     window.resize(1400, 800)
     window.show()
     app.processEvents()
     assert strip.items_shown and strip.buttons[ipod.key].isChecked()
-    assert not window.devices_button.isChecked() and not window.device_chips.isVisibleTo(window)
+    assert not window.devices_button.isChecked()
     # Too many to fit (made-up ones beside it): none of their buttons.
     many = [(ipod.key, window._device_name(ipod), "ipod")] + [
         (f"cd:{n}", f"Sample Disc {n}", "disc") for n in range(8)]
     strip.set_devices(many, ipod.key)
     app.processEvents()
     assert not strip.items_shown and window.devices_button.isChecked()
-    chips = window.device_chips.findChildren(QToolButton, "deviceChip")
-    assert window.device_chips.isVisibleTo(window) and chips[0].isChecked()
-    # While it syncs, its button there says so.
+    menu = window._devices_menu()
+    entries = [a for a in menu.actions()]
+    assert [a.text() for a in entries] == [window._device_name(ipod)] and entries[0].isChecked()
+    # While it syncs, the menu says so.
     window.sidebar.set_syncing(ipod.key)
-    window._refresh_device_chips()
-    app.processEvents()
-    chips = window.device_chips.findChildren(QToolButton, "deviceChip")
-    assert any("Syncing" in c.text() for c in chips)
+    assert "Syncing" in window._devices_menu().actions()[0].text()
     window.sidebar.set_syncing(None)
     window.reload_library()                          # (the real devices again)
     app.processEvents()
     assert strip.items_shown
-    assert page.actions.parent() is window.bar_actions and window.screen_more.isVisibleTo(window)
-    window._fill_screen_more_menu()
-    labels = [a.text() for a in window.screen_more_menu.actions()]
+    # Its own buttons and ⋯ are at the bottom of its page, beside how full it is.
+    assert page.isAncestorOf(page.actions) and page.more_button.isVisibleTo(page)
+    assert not window.screen_bar.isVisibleTo(window)
+    page.more_menu.aboutToShow.emit()
+    labels = [a.text() for a in page.more_menu.actions()]
     assert "Sync" in labels and "Rename…" in labels and "Eject" in labels
+    # Music in Carousel, then the device's page, then back: its covers are back too.
+    window._pick_library_tab(("library", "music"))
+    window._set_view_mode("coverflow")
+    window._pick_library_tab(("device", ipod.key))
+    app.processEvents()
+    window._pick_library_tab(("library", "music"))
+    app.processEvents()
+    assert window.view_mode == "coverflow" and window.cover_flow.isVisibleTo(window)
+    window._set_view_mode("list")
+    window._pick_library_tab(("device", ipod.key))
     # Back on Music, Devices opens on the device last shown.
     window._pick_library_tab(("library", "music"))
     window.devices_button.click()
@@ -417,6 +442,29 @@ def test_ipod_device_page(window, tmp_path):
     window.sidebar.select_source(("library", "music"))
     app.processEvents()
     assert window.views.currentWidget() is not page
+
+
+def test_recent_messages_at_the_bottom_right(window):
+    hub = window.activity
+    hub.history.clear()
+    window.statusBar().showMessage("Checked 3 podcasts.", 1000)
+    window.statusBar().showMessage("Checked 3 podcasts.", 1000)       # (once)
+    hub.start_task("tags", "Saving changes", "Writing…", "Stop")
+    hub.finish_task("tags", "Saved changes into 2 files.")
+    hub.start_task("sync", "Syncing", "…", "Stop")
+    hub.finish_task("sync", "iPod sync is complete.")                 # (a device's: top left)
+    assert [text for _, text in hub.history] == ["Checked 3 podcasts.",
+                                                 "Saved changes into 2 files."]
+    window.messages_popup.open_above(window.messages_button)
+    items = [window.messages_popup.list.item(i).text()
+             for i in range(window.messages_popup.list.count())]
+    assert items[0].endswith("Saved changes into 2 files.")              # newest first
+    screen = window.messages_button.screen().availableGeometry().width()
+    assert window.messages_popup.width() <= max(160, screen // 8) + 2
+    window.messages_popup.hide()
+    for key in ("tags", "sync"):
+        hub.end_task(key)
+    window.statusBar().clearMessage()
 
 
 def test_a_device_task_shows_at_the_top_left(window):
@@ -455,6 +503,14 @@ def test_a_device_task_shows_at_the_top_left(window):
     hub.end_task("sync")
     app.processEvents()
     assert strip.items_shown and not strip._rows
+    # A short message about a device shows there too, for a while.
+    window._device_message("“Test iPod” is connected.", 5000)
+    app.processEvents()
+    assert list(strip._rows) == ["note"] and not strip._rows["note"].stop.isVisible()
+    assert window.status_line.currentWidget() is window.summary_label
+    hub.clear_note()
+    app.processEvents()
+    assert strip.items_shown
     window.reload_library()                              # (the real devices again)
 
 
@@ -824,12 +880,12 @@ def test_network_preferences_and_podcasts_window(window, monkeypatch):
     app.processEvents()
     bar = window.podcast_bar
     assert bar.isVisibleTo(window) and bar.label.text() == "1 podcast subscription"
-    assert bar.parent() is window.bar_actions                  # in the screen's header
+    assert window.screen_bar.isAncestorOf(bar) and window.screen_bar.isVisibleTo(window)
     window.statusBar().clearMessage()                          # ("Connecting to…" above)
     assert window.summary_label.text().startswith("1 podcast subscription")
     assert bar.refresh.isEnabled() and bar.subscribe.isEnabled()
     window.show_source(SOURCE_MUSIC)
-    assert not bar.isVisibleTo(window)
+    assert not bar.isVisibleTo(window) and not window.screen_bar.isVisibleTo(window)
 
 
 def test_sync_page_boxes_keep_their_size_and_tv_has_lists(window, tmp_path):
@@ -2708,6 +2764,8 @@ def test_the_playing_songs_file_is_written_when_it_stops(window, monkeypatch):
 
 
 def test_changing_the_search_changes_what_plays_next(window):
+    """With Preferences → Playback → Playback follows search on (it is off at
+    first: a search then leaves what plays next alone)."""
     from luxtunes.ui.widgets import SOURCE_MUSIC
     player = window.player
     window.sidebar.select_source(SOURCE_MUSIC)
@@ -2723,6 +2781,10 @@ def test_changing_the_search_changes_what_plays_next(window):
     player._current = filtered[0]
     window._playing_source, window._play_follows_search = window._current_source, True
     try:
+        window.search.setText("")
+        window.search.setText(song["name"])
+        assert not window._search_follow_timer.isActive()  # off: what plays next stays
+        window.settings.setValue("prefs/follow_search", True)
         window.search.clear()
         assert window._search_follow_timer.isActive()      # waits until you stop typing
         window._follow_search()
@@ -2739,7 +2801,39 @@ def test_changing_the_search_changes_what_plays_next(window):
         player._current = None
         player._context, player._order, player._pos = [], [], -1
         window._play_follows_search = False
+        window.settings.remove("prefs/follow_search")
         window.search.clear()
+
+
+def test_the_selection_follows_the_playing_song_until_you_select_another(window):
+    from luxtunes.ui.widgets import SOURCE_MUSIC
+    player = window.player
+    window.sidebar.select_source(SOURCE_MUSIC)
+    window.show_source(SOURCE_MUSIC)
+    songs = window.model.visible_tracks()
+    assert len(songs) >= 3
+    window._playing_source = window._current_source
+    try:
+        # Playing the first song, selected: the next song takes the selection along.
+        player._current = songs[0]
+        window.table.selectRow(0)
+        assert window._focus_on_playing
+        player._current = songs[1]
+        window._on_track_started(songs[1])
+        assert window.table.currentIndex().row() == window.model.row_of(songs[1]["id"])
+        # You select another song: a new song leaves the selection where it is.
+        window.table.selectRow(window.model.row_of(songs[0]["id"]))
+        assert not window._focus_on_playing
+        player._current = songs[2]
+        window._on_track_started(songs[2])
+        assert window.table.currentIndex().row() == window.model.row_of(songs[0]["id"])
+        # Ctrl+L (or play) goes back to following it.
+        window._go_to_current_song()
+        assert window._focus_on_playing
+    finally:
+        player._current = None
+        window._playing_source = None
+        window.model.set_now_playing(None)
 
 
 def test_pop_out_scales_quickly_while_resizing(window):
@@ -2806,6 +2900,10 @@ def test_songs_on_an_ipod_from_another_computer_can_be_added(window, tmp_path, m
             QApplication.processEvents()
             time.sleep(0.02)
         assert window._add_worker is None and window._ipod_import_key is None
+        # It said so at the top left (a device's), not in the stats' place.
+        assert "Added 1 song" in window.activity.tasks["device_add"]["detail"]
+        assert window.status_line.currentWidget() is window.summary_label
+        window.activity.end_task("device_add")
         row = window.conn.execute("SELECT id FROM tracks WHERE persistent_id = ?",
                                   ("0000000000001234",)).fetchone()
         track = library.load_track(window.conn, row[0])
@@ -3343,7 +3441,7 @@ def test_new_layout_tabs_media_bar_and_art_corner(window):
     window.statusBar().clearMessage()
     assert window.activity.message == ""
     assert window.status_line.currentWidget() is window.summary_label
-    assert window.screen_title.text() == "Music" and window.screen_header.isVisible()
+    assert not hasattr(window, "screen_header")                    # no header above the list
     # The devices are in Devices, Up Next and Radio Mix are buttons: the
     # sidebar shows only the playlists.
     shown = [window.sidebar.topLevelItem(i).text(0) for i in range(window.sidebar.topLevelItemCount())
@@ -3352,13 +3450,21 @@ def test_new_layout_tabs_media_bar_and_art_corner(window):
     window.up_next_button.click()
     app.processEvents()
     assert window._current_source == SOURCE_UP_NEXT and window.up_next_button.isChecked()
-    assert window.screen_title.text() == "Up Next" and window.screen_more.isVisibleTo(window)
+    if window.model.rowCount() == 0:                                # empty: how to fill it
+        assert window.empty_note.isVisibleTo(window) and "Add to Queue" in window.empty_note.text()
+        assert not window.up_next_bar.isVisibleTo(window)
+    else:
+        assert window.up_next_bar.isVisibleTo(window)              # Clear Up Next, under it
     window.radio_button.click()
     app.processEvents()
     assert window._current_source == SOURCE_RADIO and window.radio_button.isChecked()
+    assert window.screen_bar.isVisibleTo(window) and window.radio_bar.isVisibleTo(window)
+    if window.model.rowCount() == 0:
+        assert "Start Radio Mix" in window.empty_note.text()
     assert not window.up_next_button.isChecked()
     window._pick_library_tab(SOURCE_MUSIC)
     app.processEvents()
+    assert not window.empty_note.isVisibleTo(window)
     # The playing song beside the art: its artist and album go to them.
     track = window.model.track_at(0)
     window._show_now_playing(track)
@@ -3531,7 +3637,7 @@ def test_playlist_folders_shortcuts_and_equalizer_button(window):
     window.eq_settings.on = False
     window._equalizer_changed()
     assert window.equalizer_button.toolTip() == "Equalizer"
-    assert theme.current["chip_checked"]
+    assert theme.current["library_tab_checked"]
 
 
 def test_up_next_button_shows_how_many_are_queued(window):

@@ -72,7 +72,7 @@ class OpinionDelegate(QStyledItemDelegate):
 
 class RadioBar(QWidget):
     """The buttons of Radio Mix (and of View → Radio Likes & Dislikes), at the
-    right of the screen's header. Its label isn't shown here:
+    right of the bar under the list. Its label isn't shown here:
     the window shows it under the volume, with the song counts."""
     changed = Signal()            # the label's text changed
     save_clicked = Signal()

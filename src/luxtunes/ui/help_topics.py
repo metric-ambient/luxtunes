@@ -22,19 +22,25 @@ place. The originals stay where they were. (To leave songs where they are instea
 <ul>
 <li><b>Top left:</b> the playlists button (Ctrl+P shows or hides the playlists). Then
 <b>Devices</b>, while an iPod, phone, or CD is plugged in (or Wi-Fi sync is on), with a
-button for each device beside it when there is room. While a device syncs or a CD imports,
-that shows there instead, with ✕ to stop it; click it to go to the device.</li>
+button for each device beside it when there is room (otherwise Devices lists them). While a
+device syncs or a CD imports, that shows there instead, with ✕ to stop it; click it to go to
+the device.</li>
 <li><b>Top middle:</b> the library's sections as tabs: Music, Movies, TV Shows, Podcasts, and
 Audiobooks.</li>
 <li><b>Top right:</b> the views (List, Album, Grid, Carousel) and the search box.</li>
+<li><b>Under the list:</b> a screen's own buttons, when it has some: the podcasts', Radio
+Mix's, a CD's (<b>Import CD</b>, <b>Eject</b>), and Up Next's <b>Clear Up Next</b> at the
+right, and <b>Display All</b> in the middle while File → Display Duplicates or Display Missing
+shows only some songs (with a sort of its own: yours comes back after). An iPod's or phone's buttons (<b>Sync</b>,
+<b>Eject</b>, and ⋯ for Rename… and more) are at the bottom of its page, beside how full it
+is.</li>
 <li><b>Bottom:</b> the album art and the song playing (click its artist or album to go
 there); shuffle, the playback buttons, and repeat; then <b>Up Next</b>, <b>Radio Mix</b>, the
 sleep timer's moon, and the <b>Equalizer</b> (lit while it is on), beside the volume. Under
 them are the totals for what's on screen. While LuxTunes adds files, saves changes into
 files, or checks volumes, that shows there instead, with ✕ to stop it; short messages show
-there too.</li>
-<li><b>Above the list:</b> the screen's name and its own buttons, such as <b>Sync</b> for an
-iPod. <b>⋯</b> has the rest, such as Rename… for a device.</li>
+there too. The <b>↑</b> beside them lists the latest messages, in case one went by too fast;
+click anywhere else to close it.</li>
 <li><b>The album art:</b> click it for the Pop-Out Player. The arrow in its corner (or
 <b>View → Large Artwork</b>, Ctrl+G) shows it large, above the playlists; the arrow on the
 large art makes it small again. The art shows the song you last clicked or the song that just
@@ -50,13 +56,18 @@ in the list it's playing from. A folded folder that list is in opens.</li>
 <li><b>Shuffle</b> and <b>Repeat</b> are beside the playback buttons, with a dot under them
 while they're on. Repeat goes Off → All → One. LuxTunes remembers both.</li>
 <li>Shuffle spreads things out: an album or artist you just heard waits a while before it
-comes back, and songs you heard in the last couple of days come last. If you change the
-search while the list plays, what plays next follows it.</li>
+comes back, and songs you heard in the last couple of days come last.</li>
+<li>Searching while a list plays leaves what plays next alone, so you can search and edit while
+the music carries on. To have what plays next follow the search instead, tick <b>Playback
+follows search</b> in Preferences → Playback.</li>
 <li><b>Up Next:</b> right-click songs → <b>Add to Queue</b> (plays them next) or <b>Add to
 End of Queue</b>. You can also drag songs onto the <b>Up Next</b> button. When the queue is
 done, LuxTunes carries on where you were.</li>
 <li>The song that's playing is shown in the accent color, with a speaker beside its
 name.</li>
+<li>When the playing song is selected (you played it, pressed play, or used Ctrl+L), the
+selection moves along to each next song and the list scrolls with it. Select another song
+and the list stays where it is as the songs change; press play or Ctrl+L to follow again.</li>
 </ul>"""),
 
     ("Radio Mix", "Endless mixes of related songs", """
@@ -272,7 +283,8 @@ iTunes once.</li>
 <li>Play counts and ratings from the iPod come back to your library.</li>
 <li><b>An iPod from another computer?</b> LuxTunes offers to copy its songs into your
 library. Do this before syncing, since a sync removes songs that aren't in your library. To
-do it later: <b>⋯</b> at the top of the iPod's page → <b>Add Songs to Library…</b>.</li>
+do it later: <b>⋯</b> at the bottom right of the iPod's page → <b>Add Songs to
+Library…</b>.</li>
 <li>While it syncs, <b>Sync</b> becomes <b>Stop Sync</b>. Click <b>Eject</b> before unplugging
 the iPod.</li>
 <li><b>Format iPod…</b> (on its Summary) empties the iPod's songs, videos, and playlists, as
