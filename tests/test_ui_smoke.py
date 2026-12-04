@@ -405,8 +405,11 @@ def test_ipod_device_page(window, tmp_path):
 
 def test_sync_progress_in_the_display(window):
     lcd = window.lcd
-    lcd.show_track({"name": "Rovers", "artist": "Example Band", "total_time": 1000})
-    assert lcd._pages.currentIndex() == lcd.IDLE                # the song is in the media bar
+    assert lcd._pages.currentIndex() == lcd.IDLE                # no song: "LuxTunes"
+    lcd.show_track({"name": "Rovers", "artist": "Example Band", "album": "Harbor",
+                    "total_time": 1000})
+    assert lcd._pages.currentIndex() == lcd.TRACK               # nothing else on: the song
+    assert lcd.title.text() == "Rovers" and lcd.subtitle.text() == "Example Band — Harbor"
     lcd.start_task("sync", "Syncing “Test iPod”", "Preparing to sync…", "Stop syncing")
     assert lcd.showing_task == "sync" and lcd.stop_button.isVisibleTo(lcd)
     assert not lcd.toggle_button.isVisibleTo(lcd)               # (one task: nothing to step to)
@@ -420,7 +423,10 @@ def test_sync_progress_in_the_display(window):
     assert lcd._pages.currentIndex() == lcd.SYNC and lcd.showing_task == "sync"
     lcd.finish_task("sync", "iPod sync is complete.")
     lcd.end_task("sync")
-    assert lcd.showing_task is None and lcd._pages.currentIndex() == lcd.IDLE
+    assert lcd.showing_task is None and lcd._pages.currentIndex() == lcd.TRACK
+    assert lcd.title.text() == "Caramel" and not lcd.subtitle.isVisibleTo(lcd)
+    lcd.clear()                                                 # stopped: "LuxTunes" again
+    assert lcd._pages.currentIndex() == lcd.IDLE
 
 
 def test_display_steps_through_a_sync_and_an_import(window):
@@ -520,6 +526,55 @@ def test_format_and_restore_on_the_ipods_summary(window, tmp_path):
     dialog._copy_link(newest.url)
     assert QApplication.clipboard().text() == newest.url
     dialog.close()
+
+
+def test_ticking_a_video_the_ipod_cannot_play_says_so(window, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from luxtunes.core.ipod import device
+    from luxtunes.ui.device_page import WARN_ROLE
+    from test_ipod_core import make_ipod
+    from test_ipod_video import make_video
+
+    with window.conn:
+        for pid, name, width in (("F11F0000000000A1", "Big Film", 1920),
+                                 ("F11F0000000000A2", "Small Film", 640)):
+            window.conn.execute(
+                "INSERT INTO tracks (persistent_id, name, media_kind, location) "
+                "VALUES (?, ?, 'movie', ?)",
+                (pid, name, make_video(tmp_path / f"{name}.m4v", width, 480 if width == 640
+                                       else 1080)))
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda *a, **k: shown.append((a[1], a[2]))))
+    mount, mounts = make_ipod(tmp_path)
+    [ipod] = device.find_ipods(mounts)
+    window._ipods[ipod.key] = ipod
+    window.reload_library()
+    window.sidebar.select_source(("device", ipod.key))
+    QApplication.instance().processEvents()
+    page = window.device_page
+    page._show_tab(2)                                   # the Movies tab
+    items = {page.movie_list.item(i).text().split("\n")[0]: page.movie_list.item(i)
+             for i in range(page.movie_list.count())}
+    items["Small Film"].setCheckState(Qt.CheckState.Checked)
+    assert shown == []                                  # it plays: no message
+    items["Big Film"].setCheckState(Qt.CheckState.Checked)
+    assert len(shown) == 1 and shown[0][0] == "Video Too Large for This iPod"
+    assert "1920×1080" in shown[0][1] and "Create iPod Version" in shown[0][1]
+    items["Big Film"].setText(items["Big Film"].text())   # (e.g. its cover arrives)
+    assert len(shown) == 1                              # only a new tick says so
+    # The yellow ! is beside the ticked video the iPod cannot play, and only while ticked.
+    assert items["Big Film"].data(WARN_ROLE) and not items["Small Film"].data(WARN_ROLE)
+    assert "Create iPod Version" in items["Big Film"].toolTip()
+    items["Big Film"].setCheckState(Qt.CheckState.Unchecked)
+    assert not items["Big Film"].data(WARN_ROLE)
+    # Ticking every movie at once: one short message that points to the marks.
+    page._list_headers[page.movie_list]._tick_all()
+    assert len(shown) == 2 and shown[1][0] == "Some Videos Cannot Play on This iPod"
+    assert "One or more of the movies you selected" in shown[1][1]
+    assert items["Big Film"].data(WARN_ROLE)
 
 
 def test_movie_list_hides_when_syncing_all_movies(window, tmp_path):

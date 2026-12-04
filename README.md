@@ -51,7 +51,8 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   own background, text, and accent colors, or an accent taken from the playing song's album
   art (View → Appearance…).
 - Music, Movies, TV Shows, Podcasts, and Audiobooks are tabs along the top. The display in
-  the middle shows what LuxTunes is doing, and the views and search are on the right.
+  the middle shows the song playing, or what LuxTunes is doing while it is busy. The views
+  and search are on the right.
 - Along the bottom: the album art and the song playing, the playback controls, and Up Next,
   Radio Mix, the sleep timer, and the equalizer beside the volume.
 - Each screen's own buttons (Sync, Display All, Radio Mix's, the podcasts') sit above its

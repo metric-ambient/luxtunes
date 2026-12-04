@@ -23,8 +23,9 @@ place. The originals stay where they were. (To leave songs where they are instea
 <li><b>Top left:</b> the playlists button (Ctrl+P shows or hides the playlists), then the
 library's sections as tabs: Music, Movies, TV Shows, Podcasts, and Audiobooks.
 <b>Devices</b> appears beside them while an iPod, phone, or CD is plugged in.</li>
-<li><b>Top middle:</b> the display. It shows what LuxTunes is doing (a sync, an import), with
-✕ to stop it, and short messages.</li>
+<li><b>Top middle:</b> the display. It shows the song playing, with its artist and album.
+While LuxTunes is busy (a sync, an import), it shows that instead, with ✕ to stop it. Short
+messages show there too.</li>
 <li><b>Top right:</b> the views (List, Album, Grid, Carousel) and the search box.</li>
 <li><b>Bottom:</b> the album art and the song playing (click its artist or album to go
 there); shuffle, the playback buttons, and repeat; then <b>Up Next</b>, <b>Radio Mix</b>, the
@@ -238,6 +239,9 @@ the Trash and puts the new version in its place, with its plays, rating, and
 playlists.</li>
 <li><b>No need to convert for an iPod:</b> songs it can't play (FLAC, Ogg, Opus) are
 converted as they sync, and only the iPod's copy changes. Phones play FLAC as it is.</li>
+<li><b>Videos are not converted as they sync.</b> An iPod plays videos up to 640×480. If you
+tick a larger one on the iPod's Movies or TV Shows tab, LuxTunes says so and marks it with a
+yellow !. Make an iPod version of it, and tick that instead.</li>
 <li>Converting uses FFmpeg. It comes with the LuxTunes AppImage; otherwise install it
 (<code>sudo apt install ffmpeg</code>).</li>
 </ul>"""),

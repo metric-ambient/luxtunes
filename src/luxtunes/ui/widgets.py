@@ -251,8 +251,10 @@ class NowPlayingDisplay(QFrame):
 
     Short messages (a device connected, a CD imported, "Saved…") show here
     too, over the rest, for as long as the window keeps them (show_message).
-    Otherwise it shows "LuxTunes". The playing song is in the media bar, at
-    the bottom left; the position slider here is the one the media bar shows."""
+    With nothing else to show, it shows the song playing (or paused): its name,
+    and its artist and album below. With no song, it shows "LuxTunes".
+    It has no position: the slider and times made here are shown in the media
+    bar, under the playback buttons (seeking is done there)."""
 
     seek_requested = Signal(int)
     stop_requested = Signal(str)        # the key of the task on show
@@ -264,7 +266,7 @@ class NowPlayingDisplay(QFrame):
         self.setObjectName("lcd")
         self.setMinimumWidth(260)
         self.setFixedHeight(46)
-        self._playing_page = self.IDLE      # what "Now Playing" shows (idle or the song)
+        self._has_song = False              # a song is playing or paused
         self._tasks: dict[str, dict] = {}   # key -> title, detail, bar, stop_tip, stoppable, done
         self._shown: str | None = None      # the task on show, or None for none
         self._end_timers: dict[str, QTimer] = {}
@@ -277,8 +279,9 @@ class NowPlayingDisplay(QFrame):
         self._pages.addWidget(idle)
 
         info = QWidget()
-        self.title = self._label("lcdTitle")
-        self.subtitle = self._label("lcdSubtitle")
+        from luxtunes.ui.media_bar import ElidedLabel     # long names end in "…"
+        self.title = self._label("lcdTitle", ElidedLabel)
+        self.subtitle = self._label("lcdSubtitle", ElidedLabel)
         self.elapsed = QLabel("0:00")
         self.remaining = QLabel("-0:00")
         self.slider = JumpSlider(Qt.Orientation.Horizontal)
@@ -286,18 +289,15 @@ class NowPlayingDisplay(QFrame):
         self.slider.clicked_to.connect(self.seek_requested)
         self.slider.sliderReleased.connect(lambda: self.seek_requested.emit(self.slider.value()))
 
-        bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.addWidget(self.elapsed)
-        bar.addWidget(self.slider, 1)
-        bar.addWidget(self.remaining)
+        # (The slider and times are placed in the media bar by the window.)
 
         layout = QVBoxLayout(info)
         layout.setContentsMargins(8, 2, 8, 2)
         layout.setSpacing(0)
+        layout.addStretch(1)
         layout.addWidget(self.title)
         layout.addWidget(self.subtitle)
-        layout.addLayout(bar)
+        layout.addStretch(1)
         self._pages.addWidget(info)
 
         # Sync progress page.
@@ -342,8 +342,8 @@ class NowPlayingDisplay(QFrame):
         outer.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
     @staticmethod
-    def _label(name: str) -> QLabel:
-        label = QLabel()
+    def _label(name: str, kind=QLabel) -> QLabel:
+        label = kind()
         label.setObjectName(name)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # Long titles must not force the window wider.
@@ -353,15 +353,27 @@ class NowPlayingDisplay(QFrame):
     # ---- Now Playing ---------------------------------------------------------------
 
     def show_track(self, track: dict):
-        """A song starts: the position slider follows it. (Its name is shown
-        in the media bar, beside the art.)"""
-        self.title.setText(name_with_featured(track))
+        """A song starts (or its details change): shown here when nothing else
+        is, and the position slider follows it."""
+        name = name_with_featured(track)
+        self.title.setText(name)
         parts = [t for t in (track.get("artist"), track.get("album")) if t]
         self.subtitle.setText(" — ".join(parts))
+        self.subtitle.setVisible(bool(parts))
+        for label in (self.title, self.subtitle):
+            label.setToolTip("\n".join([name] + parts))   # the whole of a shortened name
+        self._has_song = True
         self.update_position(0, track.get("total_time") or 0)
+        self._show(self._shown)
 
     def clear(self):
+        """Playback stopped: back to "LuxTunes"."""
+        self._has_song = False
+        for label in (self.title, self.subtitle):
+            label.setText("")
+            label.setToolTip("")
         self.update_position(0, 0)
+        self._show(self._shown)
 
     # ---- Messages ----------------------------------------------------------------
 
@@ -475,7 +487,7 @@ class NowPlayingDisplay(QFrame):
         if self._message:
             self._pages.setCurrentIndex(self.MESSAGE)
         elif self._shown is None:
-            self._pages.setCurrentIndex(self.IDLE)
+            self._pages.setCurrentIndex(self.TRACK if self._has_song else self.IDLE)
         else:
             self._refresh(self._shown)
             self._pages.setCurrentIndex(self.SYNC)

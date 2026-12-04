@@ -43,6 +43,9 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -50,11 +53,13 @@ from PySide6.QtWidgets import (
 
 from luxtunes.core.ipod import device as ipod_device
 from luxtunes.core.ipod import plan as ipod_plan
+from luxtunes.core.ipod import video as ipod_video
 from luxtunes.core.ipod.settings import (
     TV_SCOPES,
     BIT_RATES, EPISODE_RULES, MOVIE_RULES, PODCAST_RULES, PODCAST_SCOPES, DeviceRecord,
     SyncSettings,
 )
+from luxtunes.core.paths import find_file
 from luxtunes.ui import formatting
 from luxtunes.ui.art_cache import ART_CACHE
 from luxtunes.ui.widgets import playlist_icon
@@ -136,6 +141,42 @@ def tile_list(height: int = 220) -> CheckList:
 
 
 ART_SIZE = 72
+WARN_ROLE = Qt.ItemDataRole.UserRole + 1     # True: a yellow ! (a video the iPod cannot play)
+WARN_COLOR = "#E0A030"                        # (the same as a missing song's mark)
+WARN_SIZE = 16
+
+
+class WarningMarks(QStyledItemDelegate):
+    """Draws the yellow ! on rows marked WARN_ROLE: at the right end of a row,
+    or on the top right corner of a tile's cover."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if not index.data(WARN_ROLE):
+            return
+        from luxtunes.ui import line_icons
+        mark = line_icons.icon("warning", WARN_COLOR, WARN_SIZE).pixmap(WARN_SIZE, WARN_SIZE)
+        rect = option.rect
+        view = option.widget
+        if isinstance(view, QListView) and view.viewMode() == QListView.ViewMode.IconMode:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            style = view.style() if view is not None else None
+            cover = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, opt, view) \
+                if style is not None else rect
+            x, y = cover.right() - WARN_SIZE + 2, cover.top() - 2
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(option.palette.color(QPalette.ColorRole.Base))
+            painter.drawEllipse(QRectF(x - 2, y - 1, WARN_SIZE + 4, WARN_SIZE + 4))
+            painter.restore()
+        else:
+            x, y = rect.right() - WARN_SIZE - 4, rect.center().y() - WARN_SIZE // 2
+        painter.drawPixmap(x, y, mark)
+IPOD_VIDEO_NOTE = ("Only .m4v, .mp4, and .mov videos go to the iPod (it cannot play .mkv or "
+                   ".avi). To make a copy it can play, right-click a video in Movies or TV Shows "
+                   "and choose Create iPod Version.")
 # Between two lists side by side: enough that one list's "Show selected" (at
 # its right) is not read as part of the next list's title.
 COLUMN_GAP = 28
@@ -1355,9 +1396,14 @@ class DevicePage(QWidget):
         policy.setRetainSizeWhenHidden(True)
         self.movie_area.setSizePolicy(policy)
         self.movie_list = tile_list()
-        self.movies_heading = self._header("Movies", self.movie_list)
+        self.movie_list.setItemDelegate(WarningMarks(self.movie_list))
+        self._movie_tracks: dict = {}
+        self._ticked_movies: set = set()
+        self.movies_heading = self._header("Movies", self.movie_list, lambda widget: (
+            self._ticked_all(widget, self._ticked_movies, self._movie_tracks, "movies"),
+            self._changed()))
         area.addWidget(self.movies_heading)
-        self.movie_list.itemChanged.connect(self._changed)
+        self.movie_list.itemChanged.connect(self._movie_ticked)
         area.addWidget(self.movie_list, 1)
         column.addWidget(self.movie_area, 1)
         self.sync_movies.toggled.connect(self._changed)
@@ -1401,23 +1447,28 @@ class DevicePage(QWidget):
         grid.setRowStretch(1, 1)
         # A click on a show lists its episodes, so only its box ticks it.
         self.tv_shows = checklist(click_anywhere=False)
+        self.tv_shows.setItemDelegate(WarningMarks(self.tv_shows))
         self.tv_shows.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tv_episodes = checklist()
+        self.tv_episodes.setItemDelegate(WarningMarks(self.tv_episodes))
         self._picked_tv: set[str] = set()
-        grid.addWidget(self._header("Shows", self.tv_shows), 0, 0)
+        self._ticked_shows: set = set()
+        self._video_problems: dict = {}
+        grid.addWidget(self._header("Shows", self.tv_shows, lambda widget: (
+            self._ticked_all(widget, self._ticked_shows, None, "shows"), self._changed())), 0, 0)
         grid.addWidget(self._header("Episodes", self.tv_episodes, lambda widget: (
-            self._picked_from(widget, self._picked_tv), self._changed())), 0, 1)
+            self._ticked_all(widget, self._picked_tv, self._tv_by_key(), "episodes"),
+            self._changed())), 0, 1)
         grid.addWidget(self.tv_shows, 1, 0)
         grid.addWidget(self.tv_episodes, 1, 1)
         column.addLayout(grid, 1)
-        self.tv_note = QLabel("Only .m4v, .mp4 and .mov videos go to the iPod (it can't play "
-                              ".mkv or .avi).")
+        self.tv_note = QLabel(IPOD_VIDEO_NOTE)
         self.tv_note.setObjectName("deviceNote")
         self.tv_note.setWordWrap(True)
         column.addWidget(self.tv_note)
         self._tv_list: list[dict] = []
         self.tv_shows.currentRowChanged.connect(lambda _: self._fill_tv_episodes())
-        self.tv_shows.itemChanged.connect(self._changed)
+        self.tv_shows.itemChanged.connect(self._show_ticked)
         self.tv_episodes.itemChanged.connect(self._tv_episode_ticked)
         for widget in (self.sync_tv, self.tv_auto):
             widget.toggled.connect(self._changed)
@@ -1443,14 +1494,178 @@ class DevicePage(QWidget):
                              e["persistent_id"] in self._picked_tv)
             item.setHidden(self._filtered_out(self.tv_episodes, item))
         self.tv_episodes.blockSignals(False)
+        self._refresh_marks()
 
     def _tv_episode_ticked(self, item):
         key = item.data(Qt.ItemDataRole.UserRole)
         if item.checkState() == Qt.CheckState.Checked:
-            self._picked_tv.add(key)
+            if key not in self._picked_tv:
+                self._picked_tv.add(key)
+                self._warn_unplayable([self._tv_by_key().get(key)])
         else:
             self._picked_tv.discard(key)
+            self._refresh_marks()
         self._changed()
+
+    # ---- Videos this iPod cannot play ---------------------------------------------------------
+
+    def _tv_by_key(self) -> dict:
+        return {e["persistent_id"]: e for e in self._tv_list}
+
+    def _movie_ticked(self, item):
+        """(Also called when a movie's cover arrives: only a new tick warns.)"""
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            if key not in self._ticked_movies:
+                self._ticked_movies.add(key)
+                self._warn_unplayable([self._movie_tracks.get(key)])
+        else:
+            self._ticked_movies.discard(key)
+            self._refresh_marks()
+        self._changed()
+
+    def _show_ticked(self, item):
+        show = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            if show not in self._ticked_shows:
+                self._ticked_shows.add(show)
+                self._warn_unplayable([e for e in self._tv_list if ipod_plan.show_of(e) == show])
+        else:
+            self._ticked_shows.discard(show)
+            self._refresh_marks()
+        self._changed()
+
+    def _ticked_all(self, widget: QListWidget, ticked: set, tracks: dict | None, noun: str):
+        """After a list's rows were ticked or unticked all at once: remember
+        which are ticked, and warn about the newly ticked videos (tracks: key ->
+        video; None for the shows list, whose keys are shows)."""
+        before = set(ticked)
+        self._picked_from(widget, ticked)
+        new = ticked - before
+        if tracks is None:
+            videos = [e for e in self._tv_list if ipod_plan.show_of(e) in new]
+        else:
+            videos = [tracks.get(key) for key in new]
+        self._warn_unplayable(videos, all_at_once=noun)
+
+    def _problem(self, video: dict | None):
+        """(info, "size" or "format") for a video this iPod cannot play, else
+        (info, None). Read once per video while the page shows this device."""
+        if not video or self.is_android:
+            return None, None
+        key = video.get("persistent_id")
+        if key not in self._video_problems:
+            path = find_file(video.get("location"))
+            info = ipod_video.video_info(path) if path else None
+            self._video_problems[key] = (info, ipod_video.ipod_problem(info))
+        return self._video_problems[key]
+
+    def _problem_tip(self, video: dict) -> str:
+        info, problem = self._problem(video)
+        what, place = (("episode", "TV Shows") if video.get("media_kind") == "tvshow"
+                       else ("movie", "Movies"))
+        why = (f"is {info.width}×{info.height}, too large for this iPod (it plays up to "
+               f"{ipod_video.MAX_WIDTH}×{ipod_video.MAX_HEIGHT})" if problem == "size"
+               else "is in a format this iPod cannot play")
+        return (f"This {what} {why}. To make a copy it can play, right-click it in {place} "
+                "and choose Create iPod Version.")
+
+    def _refresh_marks(self):
+        """The yellow ! beside each ticked video this iPod cannot play (and
+        beside a ticked show with such an episode)."""
+        def mark(widget, item, tip):
+            if bool(item.data(WARN_ROLE)) != bool(tip) or item.toolTip() != tip:
+                item.setData(WARN_ROLE, bool(tip))
+                item.setToolTip(tip)
+        by_show: dict = {}
+        for e in self._tv_list:
+            if self._problem(e)[1]:
+                by_show.setdefault(ipod_plan.show_of(e), []).append(e)
+        tv = self._tv_by_key()
+        for widget in (self.movie_list, self.tv_shows, self.tv_episodes):
+            widget.blockSignals(True)
+            for i in range(widget.count()):
+                item = widget.item(i)
+                key = item.data(Qt.ItemDataRole.UserRole)
+                ticked = item.checkState() == Qt.CheckState.Checked
+                tip = ""
+                if widget is self.movie_list:
+                    movie = self._movie_tracks.get(key)
+                    if ticked and self._problem(movie)[1]:
+                        tip = self._problem_tip(movie)
+                elif widget is self.tv_shows:
+                    bad = by_show.get(key, [])
+                    if ticked and bad:
+                        tip = ("This iPod cannot play these episodes: "
+                               + ", ".join(e.get("name") or "Untitled" for e in bad[:5])
+                               + (f", and {len(bad) - 5} more" if len(bad) > 5 else "")
+                               + ". To make copies it can play, right-click them in TV Shows "
+                               "and choose Create iPod Version.")
+                else:
+                    episode = tv.get(key)
+                    show_ticked = episode is not None and \
+                        ipod_plan.show_of(episode) in self._ticked_shows
+                    if (ticked or show_ticked) and self._problem(episode)[1]:
+                        tip = self._problem_tip(episode)
+                mark(widget, item, tip)
+            widget.blockSignals(False)
+            widget.viewport().update()
+
+    def _warn_unplayable(self, videos: list, all_at_once: str | None = None):
+        """A ticked video an iPod cannot play is still copied, so mark it with a
+        yellow !, and say how to make a copy that plays. all_at_once: the
+        list's noun ("movies", "episodes", "shows") when its tick-all box was
+        used, for a short message that points to the marks."""
+        if self.is_android:
+            return
+        self._refresh_marks()
+        bad = []
+        for video in videos:
+            info, problem = self._problem(video)
+            if problem:
+                bad.append((video, info, problem))
+        if not bad:
+            return
+        kinds = {video.get("media_kind") for video, _, _ in bad}
+        place = ("TV Shows" if kinds == {"tvshow"} else "Movies" if kinds == {"movie"}
+                 else "Movies or TV Shows")
+        if all_at_once:
+            title = "Some Videos Cannot Play on This iPod"
+            if all_at_once == "shows":
+                why = ("One or more of the shows you selected have episodes this iPod cannot "
+                       "play. They are too large, or in a format it does not support. Those "
+                       "shows are marked with a yellow !, and pointing at one lists the "
+                       "episodes.")
+            else:
+                why = (f"One or more of the {all_at_once} you selected cannot play on this "
+                       "iPod. They are too large, or in a format it does not support. They are "
+                       "marked with a yellow !.")
+            how = (f"To make copies it can play, select them in {place}, right-click, and "
+                   "choose Create iPod Version. Then tick the iPod versions here instead.")
+        elif len(bad) == 1:
+            video, info, problem = bad[0]
+            name = video.get("name") or "Untitled"
+            if problem == "size":
+                title = "Video Too Large for This iPod"
+                why = (f"“{name}” is {info.width}×{info.height}, which is too large for this "
+                       f"iPod to play. It plays videos up to "
+                       f"{ipod_video.MAX_WIDTH}×{ipod_video.MAX_HEIGHT}.")
+            else:
+                title = "Video Format Not Supported"
+                why = f"“{name}” is in a video format this iPod cannot play."
+            what = "episode" if video.get("media_kind") == "tvshow" else "movie"
+            how = (f"To make a copy it can play, go to {place}, right-click the {what}, and "
+                   "choose Create iPod Version. Then tick the iPod version here instead.")
+        else:
+            title = "Videos This iPod Cannot Play"
+            names = [f"• {video.get('name') or 'Untitled'}" for video, _, _ in bad[:8]]
+            if len(bad) > 8:
+                names.append(f"…and {len(bad) - 8} more")
+            why = ("This iPod cannot play these videos. They are too large, or in a format it "
+                   "does not support:\n\n" + "\n".join(names))
+            how = (f"To make copies it can play, select them in {place}, right-click, and "
+                   "choose Create iPod Version. Then tick the iPod versions here instead.")
+        QMessageBox.information(self, title, f"{why}\n\n{how}")
 
     def _podcasts_tab(self) -> QWidget:
         page = QWidget()
@@ -1739,6 +1954,10 @@ class DevicePage(QWidget):
             add_check(self.album_list, label, key, key in s.albums)
         self.movie_art.clear()
         self.book_art.clear()
+        self._video_problems = {}
+        self._movie_tracks = {m["persistent_id"]: m for m in choices.movies}
+        self._ticked_movies = {key for key in self._movie_tracks if key in s.movies}
+        self._ticked_shows = {show for show in choices.tv_shows if show in s.tv_shows}
         for movie in choices.movies:
             minutes = round((movie.get("total_time") or 0) / 60000)
             item = add_check(self.movie_list,
@@ -1774,11 +1993,12 @@ class DevicePage(QWidget):
             ("Your library has no TV shows yet. To make a video one, choose Get Info → Options → "
              "Media Kind → TV Show. " if not choices.tv_episodes else "")
             + ("" if self.is_android else
-               "Only .m4v, .mp4 and .mov videos go to the iPod (it can't play .mkv or .avi)."))
+               IPOD_VIDEO_NOTE))
         self.podcasts_empty.setVisible(not choices.episodes)
         self.books_empty.setVisible(not choices.books)
         self._fill_photo_sources()
         self._apply_filter()
+        self._refresh_marks()
 
     def _load_controls(self):
         s = self.settings
