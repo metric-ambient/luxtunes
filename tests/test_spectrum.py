@@ -32,3 +32,8 @@ def test_about_sixty_reports_a_second_and_silence_is_dark():
     quiet, reports = _last_levels(analyzer, np.zeros((44_100, 2), dtype=np.float32))
     assert 55 <= reports <= 61
     assert quiet.max() == 0
+
+
+def test_any_number_of_bands():
+    levels, _ = _last_levels(spectrum.Analyzer(48_000, 18), _tone(1_000))
+    assert levels.shape == (18,)

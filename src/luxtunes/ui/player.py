@@ -67,6 +67,7 @@ class Player(QObject):
     relocated = Signal(dict, str)      # found the file under different capitalization
     queue_changed = Signal()           # Up Next changed
     bookmark_changed = Signal(dict, int)  # "Remember playback position": where it stopped (ms)
+    levels = Signal(object)            # the visualizer's (left, right) band levels
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -108,6 +109,8 @@ class Player(QObject):
         self._looping_back = False      # Repeat One jumped from Stop Time back to Start Time
         self.equalizer = equalizer.Settings()
         self._eq = eq_output.EqualizerOutput(self._player, self)
+        self._eq.levels.connect(self.levels)
+        self._levels_wanted = False     # the display's visualizer is showing
 
         # Both decks report; only the one playing the current song counts.
         for deck, _ in self._decks:
@@ -295,6 +298,18 @@ class Player(QObject):
         # sound plays instead); it still keeps the timing.
         self._audio.setMuted(self._eq.active)
         self.apply_volume()
+        self._apply_levels()
+
+    def set_levels_wanted(self, wanted: bool) -> None:
+        """The display's visualizer is showing, or not: send it the levels
+        of the song playing (only songs, podcasts, and audiobooks)."""
+        self._levels_wanted = bool(wanted)
+        self._apply_levels()
+
+    def _apply_levels(self) -> None:
+        track = self._current
+        audio = track is not None and (track.get("media_kind") or "music") in AUDIO_KINDS
+        self._eq.set_levels(self._levels_wanted and audio)
 
     def set_volume(self, percent: int):
         self._base_volume = max(0, min(100, percent)) / 100

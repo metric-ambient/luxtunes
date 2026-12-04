@@ -1050,6 +1050,10 @@ class MainWindow(QMainWindow):
         self.prev_button.clicked.connect(self.player.previous)
         self.volume.valueChanged.connect(self._on_volume)
         self.lcd.seek_requested.connect(self.player.seek)
+        self.lcd.equalizer_requested.connect(self._show_equalizer)
+        self.lcd.task_clicked.connect(self._lcd_task_clicked)
+        self.lcd.visualizer_shown.connect(self.player.set_levels_wanted)
+        self.player.levels.connect(self.lcd.set_levels)
 
         self.shuffle_button.toggled.connect(self._set_shuffle)
         self.shuffle_action.toggled.connect(self._set_shuffle)
@@ -1720,6 +1724,7 @@ class MainWindow(QMainWindow):
             self._hide_video()
 
     def _on_playing_changed(self, playing: bool):
+        self.lcd.set_playing(playing)
         self._update_play_button()
         self.video_panel.set_playing(playing)
         if self._art_window is not None:
@@ -3079,6 +3084,14 @@ class MainWindow(QMainWindow):
 
     # ---- Equalizer ---------------------------------------------------------------------
 
+    def _lcd_task_clicked(self, key: str):
+        """A click on the display while a sync or a CD import is on show:
+        that device's screen."""
+        if key == "sync" and self._sync_worker is not None:
+            self._pick_library_tab(("device", self._sync_ipod.key))
+        elif key == "import" and self._import_key is not None:
+            self._pick_library_tab(("device", self._import_key))
+
     def _toggle_equalizer(self):
         """View > Show Equalizer (Ctrl+T); hides it when it's already showing."""
         if self._eq_window is not None and self._eq_window.isVisible():
@@ -4411,7 +4424,7 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._sync_failed)
         worker.finished.connect(self._sync_thread_done)
         self.lcd.start_task("sync", f"Syncing “{self._sync_name}”", "Preparing to sync…",
-                            "Stop syncing")
+                            "Stop syncing", link=f"Show “{self._sync_name}”")
         self.device_page.set_syncing(ipod.key)
         self.sidebar.set_syncing(ipod.key)
         self._refresh_device_chips()           # (Syncing… beside it, or not)
@@ -5220,7 +5233,8 @@ class MainWindow(QMainWindow):
         worker.all_done.connect(self._on_import_done)
         worker.finished.connect(worker.deleteLater)
         first = next(t.name for t in disc.tracks if t.checked)
-        self.lcd.start_task("import", f"Importing “{first}”", "Starting…", "Stop importing")
+        self.lcd.start_task("import", f"Importing “{first}”", "Starting…", "Stop importing",
+                            link="Show the CD")
         self.sidebar.set_busy(key, True)
         self._refresh_device_chips()           # (Syncing… beside it, or not)
         if self.cd_page.disc is not None and self.cd_page.disc.key == key:

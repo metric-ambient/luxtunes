@@ -429,6 +429,49 @@ def test_sync_progress_in_the_display(window):
     assert lcd._pages.currentIndex() == lcd.IDLE
 
 
+def test_display_shows_bars_while_a_song_plays(window):
+    import time
+    lcd = window.lcd
+    wanted, asked = [], []
+    lcd.visualizer_shown.connect(wanted.append)
+    lcd.equalizer_requested.connect(lambda: asked.append("equalizer"))
+    lcd.task_clicked.connect(asked.append)
+    lcd.show_track({"name": "Rovers", "artist": "Example Band", "total_time": 1000})
+    lcd.set_playing(True)
+    assert lcd._pages.currentIndex() == lcd.VISUALIZER and wanted == [True]
+    lcd.set_levels(([1.0] * 18, [0.5] * 18))
+    assert lcd.bars.levels()[0][0] == 1.0
+    time.sleep(0.05)
+    lcd.set_levels(([0.0] * 18, [0.0] * 18))
+    assert 0 < lcd.bars.levels()[0][0] < 1.0                # bars fall back slowly
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    middle = QPointF(lcd.width() / 2, lcd.height() / 2)
+    lcd.mouseReleaseEvent(QMouseEvent(QMouseEvent.Type.MouseButtonRelease, middle, middle,
+                                      Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+                                      Qt.KeyboardModifier.NoModifier))
+    assert asked == ["equalizer"]
+    lcd.set_playing(False)                                   # paused: the song's name
+    assert lcd._pages.currentIndex() == lcd.TRACK and wanted == [True, False]
+    assert lcd._click_target() == "equalizer"
+    lcd.set_playing(True)
+    # A sync takes over the display (no bars, so no levels), and a click on it
+    # goes to the device; a task without a link does nothing.
+    lcd.start_task("sync", "Syncing “Test iPod”", "Preparing…", "Stop syncing",
+                   link="Show “Test iPod”")
+    assert lcd._pages.currentIndex() == lcd.SYNC and wanted[-1] is False
+    assert lcd._click_target() == "sync" and lcd.toolTip() == "Show “Test iPod”"
+    lcd.start_task("tags", "Saving changes", "Writing…", "Stop")
+    assert lcd._click_target() is None
+    lcd.end_task("tags")
+    lcd.end_task("sync")
+    assert lcd._pages.currentIndex() == lcd.VISUALIZER and wanted[-1] is True
+    lcd.show_track({"name": "Clip", "media_kind": "movie", "total_time": 1000})
+    assert lcd._pages.currentIndex() == lcd.TRACK            # a video: its name, no bars
+    lcd.clear()
+    assert lcd._pages.currentIndex() == lcd.IDLE and lcd._click_target() is None
+
+
 def test_display_steps_through_a_sync_and_an_import(window):
     lcd = window.lcd
     lcd.show_track({"name": "Rovers", "total_time": 1000})

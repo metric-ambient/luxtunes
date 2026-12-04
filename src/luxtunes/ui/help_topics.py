@@ -23,9 +23,10 @@ place. The originals stay where they were. (To leave songs where they are instea
 <li><b>Top left:</b> the playlists button (Ctrl+P shows or hides the playlists), then the
 library's sections as tabs: Music, Movies, TV Shows, Podcasts, and Audiobooks.
 <b>Devices</b> appears beside them while an iPod, phone, or CD is plugged in.</li>
-<li><b>Top middle:</b> the display. It shows the song playing, with its artist and album.
-While LuxTunes is busy (a sync, an import), it shows that instead, with ✕ to stop it. Short
-messages show there too.</li>
+<li><b>Top middle:</b> the display. While a song plays, it shows a visualizer; while it is
+paused, its name, artist, and album. Click it to open the equalizer. While LuxTunes is busy
+(a sync, an import), it shows that instead, with ✕ to stop it; click a sync or an import to
+go to its device. Short messages show there too.</li>
 <li><b>Top right:</b> the views (List, Album, Grid, Carousel) and the search box.</li>
 <li><b>Bottom:</b> the album art and the song playing (click its artist or album to go
 there); shuffle, the playback buttons, and repeat; then <b>Up Next</b>, <b>Radio Mix</b>, the

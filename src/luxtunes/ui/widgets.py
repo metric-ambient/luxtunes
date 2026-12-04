@@ -240,6 +240,66 @@ class ScrollingLabel(QWidget):
 
 # ---- The LCD ---------------------------------------------------------------
 
+class LevelBars(QWidget):
+    """The display's visualizer: a bar for each frequency band, from the bass
+    up, for the left channel and then the right, each bar a stack of thin
+    lines in the display's text color. A bar falls back slowly rather than
+    dropping at once."""
+
+    FALL_PER_SECOND = 1.6          # the whole height in about 0.6 seconds
+    LINE, GAP = 2, 1               # each step of a bar: a line, then a gap
+    BAR_GAP, SIDE_GAP = 2, 14
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._shown: list[list[float]] = [[], []]
+        self._last = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
+
+    def set_levels(self, levels):
+        """levels: (left, right), each a list of 0..1 levels."""
+        now = time.monotonic()
+        fall = self.FALL_PER_SECOND * min(0.25, now - self._last) if self._last else 1.0
+        self._last = now
+        for side, new in enumerate(levels):
+            old = self._shown[side]
+            new = [float(v) for v in new]
+            if len(old) != len(new):
+                old = [0.0] * len(new)
+            self._shown[side] = [max(n, o - fall) for n, o in zip(new, old)]
+        self.update()
+
+    def clear(self):
+        self._shown = [[], []]
+        self._last = 0.0
+        self.update()
+
+    def levels(self) -> list[list[float]]:
+        return [list(side) for side in self._shown]
+
+    def paintEvent(self, event):
+        from luxtunes.ui import theme
+        sides = [side for side in self._shown if side]
+        if not sides:
+            return
+        painter = QPainter(self)
+        color = QColor(theme.current["lcd_text"])
+        area = self.rect().adjusted(10, 5, -10, -5)
+        steps = max(1, (area.height() + self.GAP) // (self.LINE + self.GAP))
+        side_width = (area.width() - self.SIDE_GAP * (len(sides) - 1)) / len(sides)
+        for number, side in enumerate(sides):
+            left = area.left() + number * (side_width + self.SIDE_GAP)
+            bar = (side_width - self.BAR_GAP * (len(side) - 1)) / len(side)
+            for i, level in enumerate(side):
+                x = int(round(left + i * (bar + self.BAR_GAP)))
+                width = max(1, int(round(left + i * (bar + self.BAR_GAP) + bar)) - x)
+                lit = int(round(level * steps))
+                for step in range(lit):
+                    y = area.bottom() + 1 - (step + 1) * (self.LINE + self.GAP) + self.GAP
+                    painter.fillRect(x, y, width, self.LINE, color)
+        painter.end()
+
+
 class NowPlayingDisplay(QFrame):
     """The display in the middle of the top bar: what LuxTunes is doing.
 
@@ -251,15 +311,24 @@ class NowPlayingDisplay(QFrame):
 
     Short messages (a device connected, a CD imported, "Saved…") show here
     too, over the rest, for as long as the window keeps them (show_message).
-    With nothing else to show, it shows the song playing (or paused): its name,
-    and its artist and album below. With no song, it shows "LuxTunes".
+    With nothing else to show: while a song, podcast, or audiobook plays, a
+    visualizer (LevelBars; visualizer_shown says when the window should send it
+    levels); while one is paused, or a video plays, its name, with its artist
+    and album below; with nothing playing, "LuxTunes".
     It has no position: the slider and times made here are shown in the media
-    bar, under the playback buttons (seeking is done there)."""
+    bar, under the playback buttons (seeking is done there).
+
+    A click on it while a song is shown (as bars or its name) asks for the
+    equalizer; on a task started with link=True (a sync, a CD import), for
+    that task's device."""
 
     seek_requested = Signal(int)
     stop_requested = Signal(str)        # the key of the task on show
+    equalizer_requested = Signal()
+    task_clicked = Signal(str)          # the key of the task on show (one with a link)
+    visualizer_shown = Signal(bool)
 
-    IDLE, TRACK, SYNC, MESSAGE = 0, 1, 2, 3
+    IDLE, TRACK, SYNC, MESSAGE, VISUALIZER = 0, 1, 2, 3, 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -267,6 +336,9 @@ class NowPlayingDisplay(QFrame):
         self.setMinimumWidth(260)
         self.setFixedHeight(46)
         self._has_song = False              # a song is playing or paused
+        self._playing = False
+        self._audio = True                  # the song is audio (not a video)
+        self._visualizing = False
         self._tasks: dict[str, dict] = {}   # key -> title, detail, bar, stop_tip, stoppable, done
         self._shown: str | None = None      # the task on show, or None for none
         self._end_timers: dict[str, QTimer] = {}
@@ -321,6 +393,9 @@ class NowPlayingDisplay(QFrame):
         self.message.setWordWrap(True)
         self._pages.addWidget(self.message)
 
+        self.bars = LevelBars()
+        self._pages.addWidget(self.bars)
+
         self.toggle_button = QToolButton()
         self.toggle_button.setObjectName("lcdButton")
         self.toggle_button.setText("⇆")
@@ -362,18 +437,31 @@ class NowPlayingDisplay(QFrame):
         self.subtitle.setVisible(bool(parts))
         for label in (self.title, self.subtitle):
             label.setToolTip("\n".join([name] + parts))   # the whole of a shortened name
+        self.bars.setToolTip("\n".join([name] + parts))
         self._has_song = True
+        self._audio = (track.get("media_kind") or "music") in library.AUDIO_KINDS
         self.update_position(0, track.get("total_time") or 0)
         self._show(self._shown)
 
     def clear(self):
         """Playback stopped: back to "LuxTunes"."""
         self._has_song = False
+        self._playing = False
         for label in (self.title, self.subtitle):
             label.setText("")
             label.setToolTip("")
+        self.bars.setToolTip("")
         self.update_position(0, 0)
         self._show(self._shown)
+
+    def set_playing(self, playing: bool):
+        """Playing: the visualizer; paused: the song's name."""
+        self._playing = bool(playing)
+        self._show(self._shown)
+
+    def set_levels(self, levels):
+        if self._visualizing:
+            self.bars.set_levels(levels)
 
     # ---- Messages ----------------------------------------------------------------
 
@@ -403,15 +491,18 @@ class NowPlayingDisplay(QFrame):
         """The key of the task on show, or None while none is."""
         return self._shown
 
-    def start_task(self, key: str, title: str, detail: str, stop_tip: str):
-        """A background task starts (or starts again): show it."""
+    def start_task(self, key: str, title: str, detail: str, stop_tip: str,
+                   link: str = ""):
+        """A background task starts (or starts again): show it. link: the
+        tip for a click on it (which goes to its device), or "" for none."""
         timer = self._end_timers.pop(key, None)
         if timer is not None:
             timer.stop()
             timer.deleteLater()
         self._tasks.pop(key, None)              # a restarted task goes to the end of the round
         self._tasks[key] = {"title": title, "detail": detail, "bar": (0, 0, 0),
-                            "stop_tip": stop_tip, "stoppable": True, "done": False}
+                            "stop_tip": stop_tip, "stoppable": True, "done": False,
+                            "link": link}
         self._show(key)
 
     def update_task(self, key: str, title: str | None, detail: str, fraction: float | None):
@@ -487,11 +578,49 @@ class NowPlayingDisplay(QFrame):
         if self._message:
             self._pages.setCurrentIndex(self.MESSAGE)
         elif self._shown is None:
-            self._pages.setCurrentIndex(self.TRACK if self._has_song else self.IDLE)
+            if not self._has_song:
+                self._pages.setCurrentIndex(self.IDLE)
+            elif self._playing and self._audio:
+                self._pages.setCurrentIndex(self.VISUALIZER)
+            else:
+                self._pages.setCurrentIndex(self.TRACK)
         else:
             self._refresh(self._shown)
             self._pages.setCurrentIndex(self.SYNC)
+        visualizing = self._pages.currentIndex() == self.VISUALIZER
+        if visualizing != self._visualizing:
+            self._visualizing = visualizing
+            if not visualizing:
+                self.bars.clear()
+            self.visualizer_shown.emit(visualizing)
         self._update_buttons()
+        self._update_link()
+
+    def _click_target(self) -> str | None:
+        """What a click does now: "equalizer", a task's key, or None."""
+        page = self._pages.currentIndex()
+        if page in (self.VISUALIZER, self.TRACK):
+            return "equalizer"
+        if page == self.SYNC and self._shown in self._tasks and self._tasks[self._shown]["link"]:
+            return self._shown
+        return None
+
+    def _update_link(self):
+        target = self._click_target()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if target
+                       else Qt.CursorShape.ArrowCursor)
+        self.setToolTip("Show the equalizer" if target == "equalizer"
+                        else self._tasks[target]["link"] if target else "")
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+                event.position().toPoint()):
+            target = self._click_target()
+            if target == "equalizer":
+                self.equalizer_requested.emit()
+            elif target:
+                self.task_clicked.emit(target)
+        super().mouseReleaseEvent(event)
 
     def _refresh(self, key: str):
         if key != self._shown:

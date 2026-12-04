@@ -1,5 +1,5 @@
-"""What the visualizer listens to: the loudness of a few frequency bands, from
-the audio as it plays.
+"""What the visualizer in the display listens to: the loudness of a few
+frequency bands, from the audio as it plays (ui/eq_output.py feeds it).
 
 Fed the decoded audio in pieces (float stereo); about 60 times a second of
 audio (at most once a piece) it looks at the last FFT_SIZE samples and
@@ -19,14 +19,14 @@ FLOOR_DB = -70.0                    # quieter than this counts as silence
 
 
 class Analyzer:
-    def __init__(self, rate: int):
+    def __init__(self, rate: int, bands: int = BANDS):
         self.rate = int(rate) or 48_000
         self._ring = np.zeros(FFT_SIZE, dtype=np.float32)
         self._window = np.hanning(FFT_SIZE).astype(np.float32)
         self._since = 0
         self._hop = max(1, self.rate // PER_SECOND)
         freqs = np.fft.rfftfreq(FFT_SIZE, 1 / self.rate)
-        edges = np.geomspace(LOW_HZ, min(HIGH_HZ, self.rate / 2 - 1), BANDS + 1)
+        edges = np.geomspace(LOW_HZ, min(HIGH_HZ, self.rate / 2 - 1), bands + 1)
         # Each band: the FFT bins inside it (at least one, so bass bands aren't empty).
         self._bins = []
         for low, high in zip(edges, edges[1:]):
