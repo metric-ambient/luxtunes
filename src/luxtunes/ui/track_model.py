@@ -139,6 +139,7 @@ _CHECK = Qt.ItemDataRole.CheckStateRole.value
 _ALIGN = Qt.ItemDataRole.TextAlignmentRole.value
 _FOREGROUND = Qt.ItemDataRole.ForegroundRole.value
 _DECORATION = Qt.ItemDataRole.DecorationRole.value
+_BACKGROUND = Qt.ItemDataRole.BackgroundRole.value
 _TOOLTIP = Qt.ItemDataRole.ToolTipRole.value
 _ANSWERED = {_DISPLAY, _EDIT, _TRACK, _CHECK, _ALIGN, _FOREGROUND, _DECORATION, _TOOLTIP}
 _DRAWN = ("enabled", "rating", "album_group", "radio_opinion")   # a checkbox / stars / album cell / ♥ ⊘
@@ -317,6 +318,11 @@ class TrackTableModel(QAbstractTableModel):
         if role == _FOREGROUND and track["id"] == self._now_playing_id \
                 and self._now_playing_id is not None:
             return theme.now_playing_color()        # the accent, as in the app
+        if role == _BACKGROUND and track["id"] == self._now_playing_id \
+                and self._now_playing_id is not None:
+            # A band behind it (lighter on a dark style, darker on a light one),
+            # so it stands out when it isn't selected.
+            return theme.now_playing_band()
         if role == _DECORATION and column.key == "name":
             from luxtunes.ui import line_icons
             if track["id"] == self._now_playing_id:

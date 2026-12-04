@@ -168,7 +168,21 @@ def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")  # safer if LuxTunes crashes mid-write
     _migrate(conn)
+    _one_time_updates(conn)
     return conn
+
+
+VIDEOS_REMEMBER = "videos_remember_place"   # library_info key: done once
+
+
+def _one_time_updates(conn: sqlite3.Connection) -> None:
+    """Changes made once to an existing library (no schema change needed)."""
+    if get_setting(conn, VIDEOS_REMEMBER) is None:
+        # Movies and TV shows now remember where you stopped, like podcasts.
+        conn.execute("UPDATE tracks SET bookmarkable = 1 "
+                     "WHERE media_kind IN ('movie', 'tvshow')")
+        set_setting(conn, VIDEOS_REMEMBER, "1")
+        conn.commit()
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

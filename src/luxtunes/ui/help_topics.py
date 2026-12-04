@@ -191,6 +191,8 @@ Preferences… → General</b>.</li>
 Shows</b> tab, or change Get Info → Options → Media Kind.</li>
 <li>Movies play inside the window. Press <b>F</b> for full screen and <b>Esc</b> to leave
 it.</li>
+<li>Movies and TV shows remember where you stopped. To turn this off for one, untick
+Get Info → Options → Remember playback position.</li>
 <li>Podcasts and audiobooks remember where you stopped. The <b>Progress</b> column shows how
 far in you are ("40%") or "Played".</li>
 <li>In Album view, each album shows its total length, and for podcasts, movies, TV shows, and

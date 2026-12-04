@@ -298,10 +298,13 @@ AUDIOBOOK_EXTENSIONS = (".m4b", ".aa", ".aax")
 
 
 def kind_defaults(kind: str) -> dict:
-    """Podcasts and audiobooks remember where you stopped and stay out of
-    shuffle (the defaults a new one gets; Get Info can change them)."""
+    """The defaults a new item of this kind gets (Get Info can change them):
+    podcasts and audiobooks remember where you stopped and stay out of shuffle;
+    movies and TV shows remember where you stopped."""
     if kind in ("podcast", "audiobook"):
         return {"bookmarkable": 1, "skip_when_shuffling": 1}
+    if kind in ("movie", "tvshow"):
+        return {"bookmarkable": 1}
     return {}
 
 
@@ -355,7 +358,7 @@ def update_track_fields(conn: sqlite3.Connection, track_id: int, fields: dict) -
     if row is None:
         return {}
     if "media_kind" in clean and clean["media_kind"] != row["media_kind"]:
-        # Becoming a podcast or audiobook: remember position, skip in shuffle
+        # Becoming a podcast, audiobook, movie, or TV show: its kind's defaults
         # (unless this edit sets those too).
         for key, value in kind_defaults(clean["media_kind"]).items():
             clean.setdefault(key, value)

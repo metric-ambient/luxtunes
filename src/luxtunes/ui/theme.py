@@ -161,7 +161,8 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
         "list_bg": mix(content, text, 0.03 if light else 0.06),
         "list_alt": mix(content, text, 0.065 if light else 0.1),
         "list_border": border,
-        "now_playing": mix(content, text, 0.1),
+        # The band behind the playing song: a clear step past both row stripes.
+        "now_playing": mix(content, text, 0.15 if light else 0.2),
         "now_playing_text": accent,
         "highlight": accent,
         "highlight_text": on_accent,
@@ -675,6 +676,12 @@ def _grid_from(colors: dict) -> dict:
             "grid_tab_checked": colors["button_checked"], "grid_tab_border": colors["border"],
             "grid_tab_hover": colors["button_top"], "grid_title": text,
             "grid_subtitle": colors["text_dim"], "grid_empty_art": mix(background, text, 0.2)}
+
+
+def now_playing_band():
+    """The band behind the playing song's row in the song lists."""
+    from PySide6.QtGui import QBrush
+    return QBrush(QColor(current["now_playing"]))
 
 
 def now_playing_color() -> QColor:

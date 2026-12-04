@@ -654,10 +654,11 @@ class InfoDialog(QDialog):
         return page
 
     def _kind_picked(self, _index: int):
-        """Podcasts and audiobooks remember their position and skip shuffle by default."""
+        """Tick the boxes the chosen kind has by default (see library.kind_defaults)."""
         defaults = library.kind_defaults(self.media_kind.currentData())
-        if defaults:
+        if defaults.get("bookmarkable"):
             self.bookmarkable.setChecked(True)
+        if defaults.get("skip_when_shuffling"):
             self.skip_shuffle.setChecked(True)
 
     # ---- Loading one song -----------------------------------------------------------

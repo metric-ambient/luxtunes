@@ -154,6 +154,36 @@ def test_changing_the_media_kind(tmp_path):
         library.update_track_fields(conn, song, {"media_kind": "ringtone"})
 
 
+def test_movies_and_tv_shows_remember_their_place(tmp_path):
+    conn, root = setup(tmp_path)
+    song = add_files.add_paths(conn, [mp3(tmp_path / "x.mp3", name="Clip", artist="Maker")]).added[0]
+    for kind in ("movie", "tvshow"):
+        library.update_track_fields(conn, song, {"media_kind": "music", "bookmarkable": 0,
+                                                 "skip_when_shuffling": 0})
+        library.update_track_fields(conn, song, {"media_kind": kind})
+        track = library.load_track(conn, song)
+        assert track["bookmarkable"] == 1 and track["skip_when_shuffling"] == 0
+
+
+def test_existing_videos_remember_their_place_once(tmp_path):
+    path = tmp_path / "library.db"
+    conn = db.connect(path)
+    for name, kind in (("Film", "movie"), ("Episode", "tvshow"), ("Tune", "music")):
+        conn.execute("INSERT INTO tracks (persistent_id, name, media_kind, bookmarkable) "
+                     "VALUES (?, ?, ?, 0)", (db.new_persistent_id(), name, kind))
+    conn.execute("DELETE FROM library_info WHERE key = ?", (db.VIDEOS_REMEMBER,))
+    conn.commit()
+    conn.close()
+    conn = db.connect(path)                     # an older library opened for the first time
+    marks = dict(conn.execute("SELECT name, bookmarkable FROM tracks"))
+    assert marks == {"Film": 1, "Episode": 1, "Tune": 0}
+    conn.execute("UPDATE tracks SET bookmarkable = 0 WHERE name = 'Film'")   # your choice
+    conn.commit()
+    conn.close()
+    conn = db.connect(path)
+    assert conn.execute("SELECT bookmarkable FROM tracks WHERE name = 'Film'").fetchone()[0] == 0
+
+
 def test_a_stopped_copy_leaves_no_half_file(tmp_path):
     import threading
 

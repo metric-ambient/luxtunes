@@ -1554,6 +1554,12 @@ def test_podcasts_and_audiobooks(window):
     dialog.media_kind.setCurrentIndex(kinds.index("podcast"))
     dialog._kind_picked(0)
     assert dialog.bookmarkable.isChecked() and dialog.skip_shuffle.isChecked()
+    # A movie remembers its position but still shuffles.
+    dialog.bookmarkable.setChecked(False)
+    dialog.skip_shuffle.setChecked(False)
+    dialog.media_kind.setCurrentIndex(kinds.index("movie"))
+    dialog._kind_picked(0)
+    assert dialog.bookmarkable.isChecked() and not dialog.skip_shuffle.isChecked()
     dialog.reject()
 
     library.update_track_fields(window.conn, tracks[0]["id"], {"media_kind": "podcast"})
