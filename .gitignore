@@ -1,3 +1,19 @@
+# ---- Only the project's own files and folders at the top level ----
+# Anything else beside them (working folders, notes, downloads) is never
+# picked up by git. A new top-level file or folder that belongs to the
+# project is added here on purpose (and to ALLOWED in packaging/check_push.py).
+/*
+!/src/
+!/tests/
+!/docs/
+!/packaging/
+!/.github/
+!/.githooks/
+!/README.md
+!/LICENSE
+!/pyproject.toml
+!/.gitignore
+
 # ---- Python ----
 __pycache__/
 *.py[cod]

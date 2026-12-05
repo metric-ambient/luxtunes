@@ -1,0 +1,5 @@
+#!/bin/sh
+# Before every push: packaging/check_push.py stops anything that does not
+# belong in the public repository. Turned on once per computer with:
+#     git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/packaging/check_push.py" pre-push "$@"
