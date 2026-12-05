@@ -149,12 +149,12 @@ def on_network(address: str | None, network: str | None) -> bool:
 
 
 def ask_firewall(port: int) -> None:
-    """Windows: listen on the port for a moment, so Windows asks right away
-    whether LuxTunes may accept connections (its firewall asks the first time
-    a program listens), while the person is turning Wi-Fi sync on, instead of
-    later, when a phone is first paired. Nothing comes in: it closes again
-    after a few seconds. Elsewhere, nothing happens."""
-    if sys.platform != "win32":
+    """Windows and Mac: listen on the port for a moment, so the system asks
+    right away whether LuxTunes may accept connections (its firewall asks the
+    first time a program listens), while the person is turning Wi-Fi sync on,
+    instead of later, when a phone is first paired. Nothing comes in: it closes
+    again after a few seconds. On Linux, nothing happens."""
+    if sys.platform not in ("win32", "darwin"):
         return
     address = local_address()
     if not address:

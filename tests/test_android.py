@@ -608,8 +608,8 @@ def test_a_failed_recopy_keeps_the_old_copy(tmp_path, monkeypatch):
 
 
 def test_finishing_a_sync_doesnt_ask_the_phone_about_every_cover(tmp_path, monkeypatch):
-    # Asking the phone whether each album's cover is there took a second or more
-    # per album over USB ("Adding album covers…", as it was called, for many minutes).
+    # Asking the phone whether each album's cover is there takes a second or more
+    # per album over USB, so it is not asked for every album.
     import pathlib
     conn = small_library(tmp_path)
     tags.write_tags(str(tmp_path / "0.mp3"), {}, artworks=[ART])

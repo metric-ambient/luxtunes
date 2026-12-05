@@ -1,5 +1,5 @@
 """The building blocks of the main window: the star-rating column, the
-"LCD" now-playing display, the sidebar, and the album art pane."""
+sidebar, and the album art pane."""
 
 from __future__ import annotations
 
@@ -503,8 +503,8 @@ class Sidebar(QTreeWidget):
         self._section_color = section_color
 
         section = self._section("LIBRARY")
-        # The Library's sections are tabs at the top of the window now. Their
-        # entries stay here, hidden, so choosing a tab selects them as before.
+        # The Library's sections are the tabs at the top of the window. Their
+        # entries stay here, hidden, so choosing a tab selects them.
         section.setHidden(True)
         # Songs dropped on a section move there (those already in it stay as they are).
         # Their icons are the tabs' (View Options shows the one chosen).
@@ -521,9 +521,9 @@ class Sidebar(QTreeWidget):
             self._item(section, "Audiobooks", SOURCE_AUDIOBOOKS, tab_icon("audiobooks"),
                        droppable=True)
 
-        # Up Next and Radio Mix are buttons at the bottom right now, and the
+        # Up Next and Radio Mix are buttons at the bottom right, and the
         # devices are in Devices at the top: their entries stay here, hidden,
-        # so choosing them selects these as before.
+        # so choosing them selects these.
         section = self._section("PLAYING")
         section.setHidden(True)
         self._up_next_item = self._item(

@@ -6,8 +6,7 @@ Every song file inside the media folder lives at
 
 using the same naming rules as the media folder an imported iTunes library
 already has, so imported files stay where they are and new edits land where
-they belong. The rules were checked against a real library of several
-thousand songs:
+they belong. The rules:
 
   * Artist folder: Album Artist, else Artist, else "Unknown Artist";
     "Compilations" for songs marked "Part of a compilation".

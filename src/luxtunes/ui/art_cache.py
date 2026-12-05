@@ -64,7 +64,7 @@ def _decode(data: bytes, size: int) -> QImage | None:
     image = QImage.fromData(data)
     if image.isNull():
         return None
-    if image.width() != size and image.height() != size:   # small art is scaled up, as before
+    if image.width() != size and image.height() != size:   # small art is scaled up
         image = image.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
     return image

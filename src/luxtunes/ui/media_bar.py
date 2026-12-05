@@ -1,8 +1,8 @@
-"""Parts of the window's new layout:
+"""Parts of the main window's layout:
 
   LibraryTab   a library section's tab at the top left (Music, Movies…),
-               which also takes songs dropped on it, as the sidebar's
-               Library entries did (Up Next's button at the bottom right is
+               which also takes songs dropped on it, like the sidebar's
+               Library entries (Up Next's button at the bottom right is
                one too);
   DevicesButton  Devices, beside the tabs (only while something is plugged
                in): the Devices screen, with how many on it;

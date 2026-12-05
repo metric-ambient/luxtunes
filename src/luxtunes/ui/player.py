@@ -33,8 +33,8 @@ from luxtunes.core.paths import find_file
 from luxtunes.core.shuffle import album_key, artist_key, freshness, spread_shuffle
 from luxtunes.ui import eq_output
 
-# A skip counts when you jump to the next song between 2 and 20 seconds into it
-# (as iTunes counts them): clicking quickly through songs isn't skipping them.
+# A skip counts when you jump to the next song between 2 and 20 seconds into it:
+# clicking quickly through songs isn't skipping them.
 SKIP_MIN_MS = 2_000
 SKIP_WINDOW_MS = 20_000
 # "Previous" restarts the current song if it has played longer than this.
@@ -138,7 +138,7 @@ class Player(QObject):
     @repeat.setter
     def repeat(self, mode: str):
         """Repeat One uses Qt's own looping: the song simply plays again
-        (no reloading the file, which is what broke the earlier versions)."""
+        (the file is not reloaded, which keeps the repeat seamless)."""
         self._repeat = mode
         self._set_loops(self._player)
         if mode == REPEAT_ONE:

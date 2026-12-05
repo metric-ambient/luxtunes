@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "luxtunes"
 dynamic = ["version"]
-description = "A native Linux music manager for your library, your CDs and your iPod Classic"
+description = "A music manager for Linux, Windows, and Mac: your library, your CDs, your iPod, and your phone"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 authors = [{ name = "metric-ambient" }]
@@ -15,8 +15,10 @@ dependencies = [
     "mutagen>=1.47",
     "numpy>=1.26",
     "comtypes>=1.4; sys_platform == 'win32'",     # Android phones on Windows (core/android/wpd.py)
-    "truststore>=0.9; sys_platform == 'win32'",   # Windows' own certificate check (core/net.py)
+    "truststore>=0.9; sys_platform == 'win32' or sys_platform == 'darwin'",   # the system's certificate check (core/net.py)
     "cryptography>=42",                           # Wi-Fi sync's certificate (core/android/wifi.py)
+    "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",         # the Trash (core/mac_devices.py)
+    "pyobjc-framework-MediaPlayer>=10; sys_platform == 'darwin'",   # media keys (ui/mac_media.py)
 ]
 
 [project.optional-dependencies]

@@ -11,6 +11,8 @@
 # sudo apt install build-essential nasm pkg-config curl git gnupg zlib1g-dev).
 # --windows makes ffmpeg.exe and ffprobe.exe for the Windows installer instead,
 # built on Linux with MinGW (also: sudo apt install mingw-w64 libz-mingw-w64-dev).
+# On a Mac it makes the Mac app's FFmpeg, for the Mac's own processor (needs
+# the Xcode command line tools, and: brew install nasm pkg-config gnupg).
 #
 # Every download is checked before it's used, and the build stops if one
 # doesn't match:
@@ -42,8 +44,9 @@ out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 deps="$work/deps"
-jobs="$(nproc 2>/dev/null || echo 2)"
+jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
 stop() { echo "STOPPED: $*" >&2; exit 1; }
+sha256_check() { if command -v sha256sum >/dev/null; then sha256sum -c --quiet -; else shasum -a 256 -c --quiet -; fi; }
 
 # Building for Windows: the same sources, compiled with MinGW, linked statically
 # so ffmpeg.exe needs no DLLs beside it.
@@ -60,15 +63,25 @@ if [ -n "$windows" ]; then
     strip_tool="$cross-strip"
 fi
 
+# Building on a Mac: for this Mac's processor, running on macOS 12 and later.
+# (LAME's own configure script is older than Apple silicon, so it is told
+# which system it is on.)
+mac=""; lame_build=()
+if [ -z "$windows" ] && [ "$(uname)" = "Darwin" ]; then
+    mac=1
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+    lame_build=(--build="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin")
+fi
+
 # ---- LAME (MP3 encoding) ----------------------------------------------------------------
 echo "== LAME $LAME_VERSION"
 curl -fsSL -o "$work/lame.tar.gz" \
     "https://downloads.sourceforge.net/project/lame/lame/$LAME_VERSION/lame-$LAME_VERSION.tar.gz"
-echo "$LAME_SHA256  $work/lame.tar.gz" | sha256sum -c --quiet - \
+echo "$LAME_SHA256  $work/lame.tar.gz" | sha256_check \
     || stop "LAME's download doesn't match its checksum: not using it."
 tar -xzf "$work/lame.tar.gz" -C "$work"
 (cd "$work/lame-$LAME_VERSION" &&
-    ./configure "${host[@]}" --prefix="$deps" --enable-static --disable-shared --disable-frontend \
+    ./configure ${host[@]+"${host[@]}"} ${lame_build[@]+"${lame_build[@]}"} --prefix="$deps" --enable-static --disable-shared --disable-frontend \
         --disable-decoder --disable-gtktest --with-pic >/dev/null &&
     make -j"$jobs" >/dev/null && make install >/dev/null)
 
@@ -78,7 +91,7 @@ git clone -q --branch stable --single-branch https://code.videolan.org/videolan/
 git -C "$work/x264" -c advice.detachedHead=false checkout -q "$X264_COMMIT"
 [ "$(git -C "$work/x264" rev-parse HEAD)" = "$X264_COMMIT" ] || stop "x264 isn't at the pinned commit."
 (cd "$work/x264" &&
-    ./configure "${x264_host[@]}" --prefix="$deps" --enable-static --enable-pic --disable-cli --disable-opencl \
+    ./configure ${x264_host[@]+"${x264_host[@]}"} --prefix="$deps" --enable-static --enable-pic --disable-cli --disable-opencl \
         --disable-lavf --disable-swscale --disable-ffms --disable-gpac --disable-lsmash \
         --bit-depth=8 --chroma-format=420 >/dev/null &&
     make -j"$jobs" >/dev/null && make install >/dev/null)
@@ -129,8 +142,8 @@ bsfs=(aac_adtstoasc h264_mp4toannexb extract_extradata vp9_superframe_split)
 
 join() { local IFS=,; echo "$*"; }
 
-# configure quietly skips a name it doesn't know (as "s16le" for the pcm_s16le
-# demuxer once did, which broke Import CD), so every name is checked first.
+# configure quietly skips a name it doesn't know (such as "s16le" for the
+# pcm_s16le demuxer, which Import CD needs), so every name is checked first.
 check_names() {                       # kind (decoders, demuxers...), then the names
     local kind="$1" known
     shift
@@ -148,7 +161,7 @@ check_names parsers "${parsers[@]}"
 check_names filters "${filters[@]}"
 check_names bsfs "${bsfs[@]}"
 (cd "$work/ffmpeg-$FFMPEG_VERSION" &&
-    PKG_CONFIG_PATH="$deps/lib/pkgconfig" ./configure "${ffmpeg_target[@]}" \
+    PKG_CONFIG_PATH="$deps/lib/pkgconfig" ./configure ${ffmpeg_target[@]+"${ffmpeg_target[@]}"} \
         --prefix="$work/ffmpeg-out" \
         --pkg-config-flags=--static \
         --extra-cflags="-I$deps/include" \
@@ -170,6 +183,9 @@ check_names bsfs "${bsfs[@]}"
 
 install -m 755 "$work/ffmpeg-out/bin/ffmpeg$exe" "$work/ffmpeg-out/bin/ffprobe$exe" "$out/"
 "$strip_tool" "$out/ffmpeg$exe" "$out/ffprobe$exe"
+if [ -n "$mac" ]; then                    # (stripping undoes the signature a Mac requires)
+    codesign --force --sign - "$out/ffmpeg" "$out/ffprobe"
+fi
 if [ -z "$windows" ]; then               # (a Windows build is tried on Windows, by windows/build.py)
     "$out/ffmpeg" -hide_banner -encoders 2>/dev/null | grep -q libmp3lame || stop "the new ffmpeg doesn't run."
 fi

@@ -10,9 +10,9 @@ albums), and an artist about 6 times. So:
   2. Freshness, as odds rather than a rule: a song is less likely to come up
      early the more of its album you played or skipped in ALBUM_DAYS (down to
      MIN_WEIGHT for an album heard right through, or a song heard itself),
-     without being left out. Counting a share, not "any song", matters: when
-     one play marked a whole album, most albums were marked after a few weeks
-     and every shuffle opened with the same few untouched albums and singles.
+     without being left out. Counting a share, not "any song", matters: if
+     one play marked a whole album, most albums would be marked after a few
+     weeks and every shuffle would open with the same few untouched albums.
      Songs you played or skipped yourself in RECENT_DAYS, or this session,
      come after everything else.
   3. Albums and artists are spaced out (_spread): an album doesn't come back

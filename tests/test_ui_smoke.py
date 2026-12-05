@@ -444,6 +444,45 @@ def test_ipod_device_page(window, tmp_path):
     assert window.views.currentWidget() is not page
 
 
+def test_a_progress_box_widens_on_both_sides(window):
+    from PySide6.QtWidgets import QApplication, QProgressDialog
+
+    from luxtunes.ui.main_window import _set_progress_text
+    progress = QProgressDialog("“A”…", "Stop", 0, 2, window)
+    progress.setMinimumDuration(0)
+    progress.show()
+    QApplication.processEvents()
+    before = progress.frameGeometry().center()
+    _set_progress_text(progress, "“" + "A much longer name for a made-up song " * 3 + "”…")
+    QApplication.processEvents()
+    after = progress.frameGeometry().center()
+    assert abs(after.x() - before.x()) <= 1                     # still centered where it was
+    progress.close()
+
+
+def test_lyrics_already_there_are_always_asked_about(window, monkeypatch):
+    songs = window.model.visible_tracks()[:2]
+    asked, online = [], []
+    monkeypatch.setattr(window, "_songs_with_lyrics", lambda tracks: {songs[0]["id"]})
+    monkeypatch.setattr(window, "_approve_internet", lambda *a, **k: online.append(a) or False)
+    # Cancel: nothing goes online, even with lookups allowed without asking.
+    monkeypatch.setattr(window, "_ask_replace_lyrics",
+                        lambda tracks, have: asked.append((len(tracks), set(have))) or "")
+    window._get_lyrics_online(songs)
+    assert asked == [(2, {songs[0]["id"]})] and online == []
+    # Skip Those Songs: only the song without lyrics is looked up.
+    monkeypatch.setattr(window, "_ask_replace_lyrics", lambda tracks, have: "skip")
+    window._get_lyrics_online(songs)
+    assert "“" + songs[1]["name"] + "”" in online[-1][1]
+    # No lyrics anywhere: no question.
+    asked.clear()
+    monkeypatch.setattr(window, "_songs_with_lyrics", lambda tracks: set())
+    monkeypatch.setattr(window, "_ask_replace_lyrics",
+                        lambda tracks, have: asked.append(1) or "")
+    window._get_lyrics_online(songs)
+    assert asked == []
+
+
 def test_recent_messages_at_the_bottom_right(window):
     hub = window.activity
     hub.history.clear()
@@ -3019,7 +3058,7 @@ def test_cancelling_podcasts(window, monkeypatch):
     window._podcast_downloads = [(1, "Example Show")]
     window._podcast_worker = worker
     window.podcast_bar.update_state(window.conn)
-    assert window.podcast_bar.refresh.text() == "Cancel"          # Refresh is Cancel now
+    assert window.podcast_bar.refresh.text() == "Cancel"          # Refresh becomes Cancel while downloading
     window._update_file_menu()
     assert window.refresh_podcasts_action.text() == "Cancel"
     started = []
@@ -3077,7 +3116,7 @@ def test_album_list_keeps_an_album_together_and_progress_shows(window):
     assert model.data(model.index(2, progress)) == "Played"
     # Short albums get a taller last row in Album List, so their art fits. When
     # the list is sorted again, or goes back to List, every other row stays the
-    # usual height (they used to pick up the tall heights).
+    # usual height (none picks up a tall height).
     table = window.table
     ROW_HEIGHT = table.normal_row_height()      # (Qt keeps rows at least as tall as the font needs)
     header = table.verticalHeader()

@@ -15,7 +15,7 @@ colors. What the desktop's bar did still works:
 
 Preferences can put the desktop's own title bar back (View → Appearance…),
 which takes effect the next time LuxTunes opens. Windows keeps its own
-title bar for now: snapping there needs extra work, done separately.
+title bar, so its window snapping works as usual.
 """
 
 from __future__ import annotations

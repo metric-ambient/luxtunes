@@ -1,7 +1,7 @@
 # LuxTunes
 
-**A classic desktop music manager for Linux and Windows: your own music, your own library,
-on your own computer.** Play and organize your collection, rip CDs, and sync it to an iPod or an
+**A classic desktop music manager for Linux, Windows, and Mac: your own music, your own
+library, on your own computer.** Play and organize your collection, rip CDs, and sync it to an iPod or an
 Android phone, all without accounts, subscriptions, or anything going online behind your
 back.
 
@@ -205,6 +205,32 @@ library, settings, and music are kept.
 notification. The first sync after plugging it in can wait a few minutes before it starts
 copying: the status line says "Waiting for the phone to answer" meanwhile.
 
+### Mac
+
+For **macOS 14 (Sonoma) or newer** on Apple silicon, and **macOS 15 (Sequoia) or newer** on
+Intel. FFmpeg and phone support come with it, so movies, conversions, CD importing, and
+Android phones work without installing anything else.
+
+1. Download the app for your Mac from the
+   **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**:
+   **LuxTunes-macOS-arm64.zip** for Apple silicon (M1 or newer), or
+   **LuxTunes-macOS-x86_64.zip** for Intel. (Apple menu → About This Mac shows which one you have.)
+2. Open the zip and drag **LuxTunes** into your **Applications** folder.
+3. Open LuxTunes. The app is not signed by Apple, so the first time macOS will not open it:
+   go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+4. macOS asks once for each thing LuxTunes uses: removable volumes (for iPods and CDs), and
+   your local network (for Wi-Fi sync, only if you turn it on).
+
+**Updating:** Help → Check for Updates…, as on Linux. It downloads the new app and puts it in
+place of the old one.
+
+**Removing it:** quit LuxTunes and drag it from Applications to the Trash. Your library,
+settings, and music are kept.
+
+**iPods** formatted for Mac or for Windows both work. **Phones:** only one app can use a
+phone at a time, so quit Image Capture, Photos, and Android File Transfer before plugging the
+phone in.
+
 ## Where your things are kept
 
 | What | Where |
@@ -217,6 +243,9 @@ copying: the status line says "Waiting for the phone to answer" meanwhile.
 On Windows, the library and its weekly backups are in `Music\LuxTunes` (as `library.db`
 and the `Backups` folder), beside your music in `Music\LuxTunes\LuxTunes Media`, and the
 settings are in the registry, under `HKEY_CURRENT_USER\Software\LuxTunes`.
+
+On a Mac, the library and its weekly backups are in `~/Music/LuxTunes`, beside your music in
+`~/Music/LuxTunes/LuxTunes Media`, and the settings are in `~/Library/Preferences`.
 
 **Restoring a backup:** choose **File → Library → Restore from Backup…** and pick a week.
 Before it restores, LuxTunes saves your library as it is right now into the Backups folder,
@@ -260,6 +289,7 @@ music.
 | iPod nano 6th/7th generation signature | a Python translation of [hashab](https://github.com/dstaley/hashab) by Dylan Staley |
 | CDs | cdparanoia and FFmpeg; names from [MusicBrainz](https://musicbrainz.org/) |
 | Lyrics | [LRCLIB](https://lrclib.net/), only when you ask |
+| Android phones on a Mac | [libmtp](https://github.com/libmtp/libmtp), through `core/android/mtp.py` |
 | Android app | [luxtunes-mobile](https://github.com/metric-ambient/luxtunes-mobile), a separate project |
 
 ```
@@ -267,11 +297,12 @@ src/luxtunes/
     core/          library database, tags, organizing, smart playlists, CDs, sound, updates
     core/ipod/     iPod sync; models.py says what each model can do
     core/ipod/itdb/  LuxTunes' own iPod engine (song list, artwork, photos, signatures, shuffles, nano SQLite)
-    core/android/  Android sync (over USB file transfer)
+    core/android/  Android sync (over USB file transfer and Wi-Fi)
     importer/      iTunes library import
     ui/            the Qt interface
     resources/     icon and license
-packaging/         install.sh / uninstall.sh, appimage/ (the ready-to-run app)
+packaging/         install.sh / uninstall.sh, appimage/ (the ready-to-run app),
+                   windows/ (the installer), macos/ (the Mac app)
 docs/              the LuxTunes folder format on Android devices (read by the Android app)
 tests/
     fixtures/      small test data only
@@ -291,7 +322,7 @@ ishiichan-dayo (GPL-3.0-or-later), which builds on
 [libgpod](https://sourceforge.net/projects/gtkpod/). LuxTunes' iPod engine
 (`core/ipod/itdb/`: the song list, album artwork, photos, the shuffle's song list, the hash58
 and hash72 signatures, and the newer nanos' SQLite library) is a Python port of ZenPod's
-code, and was checked against libgpod's own output while LuxTunes still used libgpod.
+code, and its output was checked against libgpod's.
 
 ## License
 

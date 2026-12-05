@@ -1180,8 +1180,7 @@ def _sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRe
 
     # A phone reached through Windows Portable Devices gets ONE removal request:
     # every file, then the folders they leave empty. A later request there can
-    # keep it busy for minutes (on one phone the second request of a sync took
-    # about 4 minutes, every time, whatever it named), and so can listing a
+    # keep it busy for minutes, whatever it names, and so can listing a
     # folder something was just removed from. A phone folder (Linux) takes
     # removals one at a time.
     batch = max(len(gone), 1) if isinstance(root, PhonePath) else 1

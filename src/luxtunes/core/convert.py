@@ -18,7 +18,7 @@ which is never changed. The copy gets the original's details (name, show,
 season, episode...) and appears in the library beside it.
 
 A converted copy always stays in the original's folder (it isn't filed by
-"Keep LuxTunes Media folder organized" when it's made, which used to put a
+"Keep LuxTunes Media folder organized" when it's made, which would put a
 TV episode's copy under Movies). With Preferences → Advanced → "Delete
 original after conversion" on, the original's file goes to the Trash and the
 copy takes its place in the library (replace_original).

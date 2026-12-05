@@ -56,14 +56,15 @@ def _tell(url: str) -> None:
 def tls_context() -> ssl.SSLContext:
     """How LuxTunes checks that a site is who it says it is (its certificate).
 
-    On Windows this uses Windows' own certificate checking (the truststore
-    package). Python's usual check there only reads the certificates Windows
-    happens to have stored already, and Windows fetches some of them only when
-    it checks a site itself, so a site could fail with "unable to get local
-    issuer certificate" though it is fine. Elsewhere, and if truststore is
-    missing, Python's usual check is used. Either way, certificates and host
-    names are always checked."""
-    if sys.platform == "win32":
+    On Windows and on a Mac this uses the system's own certificate checking
+    (the truststore package). Python's usual check on Windows only reads the
+    certificates Windows happens to have stored already, and Windows fetches
+    some of them only when it checks a site itself; the Mac app's Python has
+    no certificates of its own at all. Either could fail with "unable to get
+    local issuer certificate" though the site is fine. On Linux, and if
+    truststore is missing, Python's usual check is used. Either way,
+    certificates and host names are always checked."""
+    if sys.platform in ("win32", "darwin"):
         try:
             import truststore
             return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

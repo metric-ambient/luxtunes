@@ -7,6 +7,7 @@ Choosing Custom... opens the encoder's own window beside it.
 from __future__ import annotations
 
 import copy
+import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -178,6 +179,10 @@ class ImportSettingsDialog(QDialog):
         self.error_correction.setChecked(settings.error_correction)
         hint = QLabel("Use this option if you experience problems with the audio quality from "
                       "Audio CDs. This may reduce the speed of importing.")
+        if sys.platform == "darwin":
+            # (The Mac reads the CD itself and corrects what it can: cd_mac.py.)
+            self.error_correction.setEnabled(False)
+            hint.setText("On a Mac, the system reads the CD and corrects what it can.")
         hint.setWordWrap(True)
         hint.setContentsMargins(22, 0, 0, 0)
 

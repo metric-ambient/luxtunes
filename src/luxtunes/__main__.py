@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     from luxtunes.core.ipod.restore import WRITER_FLAG
     given = sys.argv[1:] if argv is None else list(argv)
     if given[:1] == [WRITER_FLAG]:
-        # The packaged Windows app started as an administrator to write an
+        # The packaged Windows or Mac app started as an administrator to write an
         # iPod's firmware (core/ipod/restore.py).
         from luxtunes.core.ipod.restore import run_writer
         return run_writer(given[1:])
@@ -55,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         from luxtunes.core.android.copier import run_helper
         return run_helper()
     _restore_library_path()
+    from luxtunes.core.paths import add_mac_tool_folders
+    add_mac_tool_folders()
     argv = _drop_opened_items(sys.argv[1:] if argv is None else list(argv))
     parser = argparse.ArgumentParser(prog="luxtunes")
     parser.add_argument(

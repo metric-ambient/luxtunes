@@ -126,11 +126,11 @@ def default_db_path() -> Path:
     """Where the library lives unless told otherwise.
 
     Follows the Linux convention (XDG): ~/.local/share/luxtunes/library.db.
-    On Windows it's Music\\LuxTunes\\library.db, where iTunes kept its library
-    (Music\\iTunes), so it's backed up with your music.
+    On Windows and on a Mac it's Music/LuxTunes/library.db, inside the Music
+    folder, so it's backed up with the music.
     """
-    from luxtunes.core.paths import WINDOWS
-    if WINDOWS and not os.environ.get("XDG_DATA_HOME"):
+    from luxtunes.core.paths import MAC, WINDOWS
+    if (WINDOWS or MAC) and not os.environ.get("XDG_DATA_HOME"):
         return Path.home() / "Music" / "LuxTunes" / "library.db"
     return data_home() / "luxtunes" / "library.db"
 
@@ -178,7 +178,7 @@ VIDEOS_REMEMBER = "videos_remember_place"   # library_info key: done once
 def _one_time_updates(conn: sqlite3.Connection) -> None:
     """Changes made once to an existing library (no schema change needed)."""
     if get_setting(conn, VIDEOS_REMEMBER) is None:
-        # Movies and TV shows now remember where you stopped, like podcasts.
+        # Movies and TV shows remember where playback stopped, like podcasts.
         conn.execute("UPDATE tracks SET bookmarkable = 1 "
                      "WHERE media_kind IN ('movie', 'tvshow')")
         set_setting(conn, VIDEOS_REMEMBER, "1")
@@ -287,7 +287,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
             )""")
     if version < 14:
         # Several artists: the Artists list ("Lümen; Grayfield") next to the Artist
-        # text ("Lümen & Grayfield"). Names in lists are now separated by ";" (a
+        # text ("Lümen & Grayfield"). Names in lists are separated by ";" (a
         # comma is part of some names), so Featured Artist's "a1, a2" becomes "a1; a2".
         if "artists" not in {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}:
             conn.execute("ALTER TABLE tracks ADD COLUMN artists TEXT")

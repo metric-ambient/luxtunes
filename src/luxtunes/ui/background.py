@@ -9,11 +9,10 @@ network share can never stop LuxTunes from quitting. If `owner` is gone by
 the time work() finishes, the result is dropped.
 
 The work's thread never touches Qt: it only puts its result in a plain Python
-queue, which a timer on the window's thread empties. (It used to emit a Qt
-signal from the thread. The device check does this every 2 seconds, and very
-rarely, after hours of playing, that crashed LuxTunes: crash.log showed a
-"Segmentation fault" in this file's emit. Plain threads and Qt objects are
-best kept apart.)
+queue, which a timer on the window's thread empties. Emitting a Qt signal
+from a plain thread is avoided: the device check runs every 2 seconds, and
+over hours of playing that can crash with a segmentation fault in the emit.
+Plain threads and Qt objects are best kept apart.
 """
 
 from __future__ import annotations

@@ -199,6 +199,10 @@ def run(db_path: str | None = None) -> int:
     rules = os.environ.get("QT_LOGGING_RULES", "")
     os.environ["QT_LOGGING_RULES"] = ";".join(filter(None, (rules, "qt.qpa.services=false")))
     _mouse_for_own_title_bar()
+    if sys.platform == "darwin":
+        # Qt's FFmpeg playback (as on Linux and Windows): it plays FLAC and Ogg,
+        # and hands each piece of sound to the equalizer (ui/eq_output.py).
+        os.environ.setdefault("QT_MEDIA_BACKEND", "ffmpeg")
     app = QApplication(sys.argv)
     app.setApplicationName("LuxTunes")
     app.setOrganizationName("LuxTunes")

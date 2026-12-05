@@ -14,6 +14,7 @@ import platform
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, qVersion
@@ -105,11 +106,16 @@ def _ffmpeg_version() -> str:
     appdir = os.environ.get("APPDIR")
     if appdir and path.startswith(appdir):
         version += " (comes with LuxTunes)"
+    elif getattr(sys, "frozen", False) and path.startswith(os.path.dirname(
+            os.path.dirname(os.path.realpath(sys.executable)))):
+        version += " (comes with LuxTunes)"
     return version
 
 
 def _system_name() -> str:
-    """e.g. "Linux Mint 22.1"."""
+    """e.g. "Linux Mint 22.1", "macOS 15.1"."""
+    if sys.platform == "darwin":
+        return f"macOS {platform.mac_ver()[0]} ({platform.machine()})"
     try:
         return platform.freedesktop_os_release().get("PRETTY_NAME") or platform.platform()
     except OSError:
@@ -131,8 +137,9 @@ def system_info(conn: sqlite3.Connection | None) -> list[tuple[str, str]]:
         ("Mutagen", _version_of("mutagen")),
         ("SQLite", sqlite3.sqlite_version),
         ("FFmpeg", _ffmpeg_version()),
-        ("cdparanoia", "installed" if shutil.which("cdparanoia") else
-         "not installed (sudo apt install cdparanoia)"),
+        *([("cdparanoia", "installed" if shutil.which("cdparanoia") else
+            "not installed (sudo apt install cdparanoia)")]
+          if sys.platform.startswith("linux") else []),
         ("System", _system_name()),
         ("Desktop", os.environ.get("XDG_CURRENT_DESKTOP", "unknown")
                     + f" ({QApplication.platformName()})"),

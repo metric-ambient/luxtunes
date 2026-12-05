@@ -134,8 +134,8 @@ def test_one_song_heard_barely_holds_back_its_album():
 
 def test_a_new_shuffle_doesnt_favour_a_few_albums():
     # Two weeks of shuffled listening touch one song on most albums. Songs from
-    # the untouched albums used to fill the start of every shuffle (a play
-    # marked its whole album); now they're only a little more likely there.
+    # the untouched albums are only a little more likely at the start of a
+    # shuffle, not filling it (a play does not mark its whole album).
     from luxtunes.core.shuffle import freshness
     rng = random.Random(7)
     songs = [{"id": i, "artist": f"a{i // 60}", "album": f"b{i // 12}"} for i in range(2400)]
@@ -167,7 +167,7 @@ def test_songs_just_heard_go_last_in_a_new_shuffle():
 
 
 def test_one_artist_with_several_albums_shuffles():
-    # A soundtrack playlist: one artist, three albums (used to divide by zero).
+    # A soundtrack playlist: one artist, three albums (no division by zero).
     songs = [("Lantern Valley", f"Soundtrack {i % 3}") for i in range(96)]
     for _ in range(20):
         order = spread_shuffle(list(range(96)), key=lambda i: songs[i][0].casefold(),

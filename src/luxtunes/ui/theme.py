@@ -58,9 +58,9 @@ class Look:
 
 
 def load_look(settings) -> Look:
-    """The chosen look, from LuxTunes' settings. Material to start with. Before
-    View → Appearance there was only View → Dark Mode: if that was set, it
-    becomes the Dark or Light style."""
+    """The chosen look, from LuxTunes' settings. Material to start with. An older
+    "dark_mode" setting, if that is all there is, becomes the Dark or Light
+    style."""
     style = settings.value("appearance/style", None)
     if style not in STYLES:
         old = settings.value("dark_mode", None)

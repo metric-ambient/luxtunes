@@ -1,7 +1,7 @@
 """Finding plugged-in iPods and reading what they say about themselves.
 
-Linux mounts an iPod like a USB stick (e.g. /media/you/IPOD). We spot it
-by its iPod_Control folder. Everything here only *reads* the iPod:
+The system mounts an iPod like a USB stick (e.g. /media/you/IPOD on Linux,
+/Volumes/IPOD on a Mac, E:\\ on Windows). We spot it by its iPod_Control folder. Everything here only *reads* the iPod:
 
   * iPod_Control/Device/SysInfo (and SysInfoExtended, if present): model
     number, serial number, FireWire GUID, software version.
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from luxtunes.core.ipod import models
-from luxtunes.core.paths import WINDOWS
+from luxtunes.core.paths import MAC, WINDOWS
 
 CONTROL = "iPod_Control"
 
@@ -98,6 +98,9 @@ def usb_details(device_node: str) -> tuple[str, str]:
             return "", ""
         from luxtunes.core import windows_devices
         return windows_devices.ipod_usb_details()
+    if MAC:
+        from luxtunes.core import mac_devices
+        return mac_devices.ipod_usb_details()
     name = os.path.basename(device_node or "")
     if not name:
         return "", ""
@@ -132,6 +135,9 @@ def mounted_filesystems(mounts_file: str = "/proc/mounts") -> list[tuple[str, st
             return windows_devices.drives()
         except OSError:
             return []
+    if MAC and mounts_file == "/proc/mounts":
+        from luxtunes.core import mac_devices
+        return mac_devices.mounts()
     try:
         with open(mounts_file, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
@@ -298,7 +304,10 @@ IPOD_FILESYSTEMS = {"vfat", "hfsplus", "exfat"}
 
 
 def apple_usb_connected(sys_usb: str = "/sys/bus/usb/devices") -> bool:
-    """Quick check (no programs run): is any Apple USB device plugged in?"""
+    """Quick check (no programs run): is any Apple USB device plugged in?
+    (A Mac mounts iPods by itself, so there is nothing to look for there.)"""
+    if MAC:
+        return False
     if WINDOWS:
         from luxtunes.core import windows_devices
         try:
@@ -321,7 +330,7 @@ def apple_usb_connected(sys_usb: str = "/sys/bus/usb/devices") -> bool:
 def unmounted_ipod_partitions(lsblk_output: str | None = None) -> list[str]:
     """Device paths (e.g. /dev/sdb2) of iPod music partitions that aren't mounted."""
     import json
-    if lsblk_output is None and WINDOWS:          # Windows opens drives itself
+    if lsblk_output is None and (WINDOWS or MAC):     # these open drives themselves
         return []
     if lsblk_output is None:
         if not shutil.which("lsblk"):
@@ -400,13 +409,15 @@ def format_gb(size: int) -> str:
 def is_busy_error(message: str | None) -> bool:
     """udisks/umount's way of saying a program still has files open on it."""
     text = (message or "").lower()
-    return "busy" in text
+    return "busy" in text or "dissented" in text or "in use" in text      # (diskutil's words)
 
 
 def users_of(mountpoint: str, proc: str = "/proc") -> list[tuple[int, str, str]]:
     """The programs (pid, name, a path they use) that keep a mounted drive busy:
     open files, memory-mapped files, or a folder they're in. Only your own
     programs are visible, which are the ones that matter here."""
+    if MAC and proc == "/proc":
+        return _mac_users_of(mountpoint)
     root = os.path.realpath(mountpoint).rstrip("/") + "/"
 
     def inside(path: str) -> bool:
@@ -453,12 +464,42 @@ def users_of(mountpoint: str, proc: str = "/proc") -> list[tuple[int, str, str]]
     return found
 
 
+def parse_lsof(output: str) -> list[tuple[int, str, str]]:
+    """(pid, name, a path it uses) from `lsof -F pcn` output: lines starting
+    with p (the program's id), c (its name) and n (a file it has open)."""
+    found: dict[int, tuple[int, str, str]] = {}
+    pid, name = 0, "?"
+    for line in output.splitlines():
+        kind, value = line[:1], line[1:]
+        if kind == "p":
+            pid, name = int(value) if value.isdigit() else 0, "?"
+        elif kind == "c":
+            name = value
+        elif kind == "n" and pid and pid not in found:
+            found[pid] = (pid, name, value)
+    return list(found.values())
+
+
+def _mac_users_of(mountpoint: str) -> list[tuple[int, str, str]]:
+    """The programs with files open on a Mac's drive (lsof, given the drive's folder,
+    lists every file open on that drive)."""
+    try:
+        done = subprocess.run(["/usr/sbin/lsof", "-F", "pcn", mountpoint], capture_output=True,
+                              text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return parse_lsof(done.stdout)
+
+
 def eject(ipod: IPod) -> str | None:
     """Unmount the iPod and power it off so it shows "OK to disconnect".
     Returns None, or what went wrong."""
     if WINDOWS:
         from luxtunes.core import windows_devices
         return windows_devices.eject(ipod.mountpoint)
+    if MAC:
+        from luxtunes.core import mac_devices
+        return mac_devices.eject(ipod.device, ipod.mountpoint)
     commands = []
     if ipod.device and shutil.which("udisksctl"):
         commands.append(["udisksctl", "unmount", "-b", ipod.device])

@@ -109,8 +109,8 @@ class CoverFlow(QWidget):
         return int(TOP + size + TEXT_BLOCK + self._bar_space())
 
     def old_cover_size(self, height: int) -> float:
-        """The cover size the carousel used to give a given height (72% of it,
-        less the scrollbar), which left a wide empty strip under the name."""
+        """The cover size the previous carousel layout gave a given height (72%
+        of it, less the scrollbar), for converting a saved divider position."""
         return max(60.0, (height - self._bar_space()) * 0.72)
 
     # ---- Movement ---------------------------------------------------------------

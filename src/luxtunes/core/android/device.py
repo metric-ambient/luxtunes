@@ -1,8 +1,9 @@
 """Finding Android phones plugged in over USB.
 
 On Windows the phones come from Windows Portable Devices instead (wpd.py),
-and their storages are PhonePaths (phonepath.py); the functions below that
-deal with the desktop's phone folders (gvfs) have Windows versions.
+and on a Mac from libmtp (mtp.py); there their storages are PhonePaths
+(phonepath.py), and the functions below that deal with the desktop's phone
+folders (gvfs) have versions for both.
 
 A phone set to "File transfer" in its USB notification appears in the file
 manager. The desktop (gvfs) also makes it available as an ordinary folder,
@@ -24,6 +25,7 @@ from pathlib import Path
 
 PREFIX = "mtp:host="
 WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
 
 
 _logged: set[str] = set()
@@ -131,6 +133,13 @@ def _usb_phones(folder: Path | None = None) -> list[Phone]:
         except Exception:                     # (no comtypes, WPD not there...)
             _log_once("could not look for phones")
             return []
+    if MAC and folder is None:
+        try:
+            from luxtunes.core.android import mtp
+            return mtp.find_phones()
+        except Exception:
+            _log_once("could not look for phones")
+            return []
     folder = folder or gvfs_folder()
     phones = []
     try:
@@ -165,6 +174,13 @@ def _usb_names(folder: Path | None = None) -> set[str]:
         try:
             from luxtunes.core.android import wpd
             return wpd.phone_ids()
+        except Exception:
+            _log_once("could not list the phones")
+            return set()
+    if MAC and folder is None:
+        try:
+            from luxtunes.core.android import mtp
+            return mtp.phone_ids()
         except Exception:
             _log_once("could not list the phones")
             return set()
@@ -204,8 +220,12 @@ def eject(phone: Phone) -> str | None:
         wifi.disconnect(phone)
         return None
     if phonepath.is_phone(phone.folder):
-        from luxtunes.core.android import wpd
-        wpd.eject(phone)
+        if MAC:
+            from luxtunes.core.android import mtp
+            mtp.eject(phone)
+        else:
+            from luxtunes.core.android import wpd
+            wpd.eject(phone)
         return None
     if not shutil.which("gio"):
         return "the gio program is missing"
@@ -245,8 +265,8 @@ def mtp_usb_connected(usb: str = "/sys/bus/usb/devices") -> bool:
 def unmounted_phones() -> list[str]:
     """mtp:// addresses of phones the desktop knows about but hasn't opened
     yet (as when it isn't set to open devices by itself)."""
-    if WINDOWS:
-        return []                     # Windows opens phones itself
+    if WINDOWS or MAC:
+        return []                     # (phones are opened by LuxTunes itself there)
     if not mtp_usb_connected() or not shutil.which("gio"):
         return []
     try:
@@ -264,6 +284,18 @@ def unmounted_phones() -> list[str]:
             if host and host not in mounted and uri not in found:
                 found.append(uri)
     return found
+
+
+def problems() -> list[str]:
+    """Phones that are plugged in but could not be opened, and why (a Mac only:
+    another app may be holding the phone)."""
+    if not MAC:
+        return []
+    try:
+        from luxtunes.core.android import mtp
+        return mtp.problems()
+    except Exception:
+        return []
 
 
 def mount(uri: str) -> str | None:

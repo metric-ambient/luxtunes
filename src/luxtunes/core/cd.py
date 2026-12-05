@@ -2,8 +2,9 @@
 and ripping tracks into the library (Import CD).
 
 - The drive is asked directly (Linux CD-ROM ioctls on /dev/sr0...; on
-  Windows, Windows' own CD driver: cd_windows.py) whether a disc is in and
-  for its table of contents (TOC); nothing to install.
+  Windows, Windows' own CD driver: cd_windows.py; on a Mac, the CD the system
+  mounts in /Volumes: cd_mac.py) whether a disc is in and for its table of
+  contents (TOC); nothing to install.
 - Names come from MusicBrainz (the free, open music database) using the
   disc's MusicBrainz Disc ID, computed from the TOC; the cover from the
   Cover Art Archive. Both need the internet; without it the tracks are
@@ -11,7 +12,7 @@ and ripping tracks into the library (Import CD).
 - Ripping uses cdparanoia (`sudo apt install cdparanoia`), whose audio is
   piped straight into FFmpeg to encode (see encoders.py), so each track is
   read and encoded in one pass. On Windows the audio is read by cd_windows.py
-  instead, through the same pipe into FFmpeg. The file is written into the LuxTunes Media
+  instead, and on a Mac by cd_mac.py, through the same pipe into FFmpeg. The file is written into the LuxTunes Media
   folder where "Keep organized" would put it, tagged, and added to the
   library.
 
@@ -36,6 +37,7 @@ try:
 except ImportError:              # Windows: cd_windows.py reads CDs there
     fcntl = None
 WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
 import struct
 import subprocess
 import sys
@@ -124,8 +126,8 @@ def cdparanoia_path() -> str | None:
 
 
 def ripper_ready() -> bool:
-    """Can CDs be read here? Windows reads them itself; Linux needs cdparanoia."""
-    return WINDOWS or bool(cdparanoia_path())
+    """Can CDs be read here? Windows and a Mac read them themselves; Linux needs cdparanoia."""
+    return WINDOWS or MAC or bool(cdparanoia_path())
 
 
 # ---- The disc ------------------------------------------------------------------------
@@ -210,6 +212,9 @@ def drives() -> list[str]:
     if WINDOWS:
         from luxtunes.core import cd_windows
         return cd_windows.drives()
+    if MAC:
+        from luxtunes.core import cd_mac
+        return sorted(cd_mac.discs())
     if fcntl is None or not sys.platform.startswith("linux"):
         return []
     return sorted(glob.glob("/dev/sr[0-9]*"))
@@ -224,6 +229,9 @@ def audio_disc_present(device: str) -> bool:
     if WINDOWS:
         from luxtunes.core import cd_windows
         return cd_windows.audio_disc_present(device)
+    if MAC:
+        from luxtunes.core import cd_mac
+        return cd_mac.folder_of(device) is not None
     try:
         fd = _open(device)
     except OSError:
@@ -248,6 +256,15 @@ def read_toc(device: str) -> Toc:
                 return toc_from_entries(drive.toc_entries())
         except OSError as error:
             raise CdError(f"Can't read the CD's track list: {error.strerror}") from error
+    if MAC:
+        from luxtunes.core import cd_mac
+        folder = cd_mac.folder_of(device)
+        if folder is None:
+            raise CdError("The CD is no longer in the drive.")
+        try:
+            return toc_from_entries(cd_mac.toc_entries(folder))
+        except OSError as error:
+            raise CdError(f"Can't read the CD's track list: {error.strerror or error}") from error
     try:
         fd = _open(device)
     except OSError as error:
@@ -293,6 +310,9 @@ def drive_status(device: str) -> int | None:
     if WINDOWS:
         from luxtunes.core import cd_windows
         return CDS_DISC_OK if cd_windows.disc_in(device) else 1      # (1: CDS_NO_DISC)
+    if MAC:
+        from luxtunes.core import cd_mac
+        return CDS_DISC_OK if cd_mac.folder_of(device) is not None else 1
     try:
         fd = _open(device)
     except OSError:
@@ -345,6 +365,13 @@ def eject(device: str) -> str | None:
             problems.append(error.strerror or str(error))
         return ("Another program may be using the CD. Close it, or press the button on "
                 "the drive. (" + "; ".join(problems) + ")")
+    if MAC:
+        from luxtunes.core import cd_mac
+        problem = cd_mac.eject(device)
+        if problem is None:
+            return None
+        return ("Another program may be using the CD (the Music app, for example). Quit it, "
+                f"or eject the CD in the Finder. ({problem})")
     if shutil.which("gio"):
         uri = f"cdda://{os.path.basename(device)}/"
         try:
@@ -658,7 +685,8 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
     from luxtunes.core.paths import find_program
     ffmpeg = find_program("ffmpeg")
     if not ffmpeg:
-        raise CdError("Importing needs FFmpeg: sudo apt install ffmpeg")
+        raise CdError("Importing needs FFmpeg: sudo apt install ffmpeg" if not MAC else
+                      "Importing needs FFmpeg, which comes with LuxTunes; it could not be found.")
     if not ripper_ready():
         raise CdError("Importing CDs needs cdparanoia: sudo apt install cdparanoia")
     total = track.sectors * SECTOR_BYTES
@@ -670,6 +698,13 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
             try:
                 rip = cd_windows.Rip(device, start - LEAD_IN, track.sectors,
                                      settings.error_correction)
+            except OSError as error:
+                raise CdError(f"Couldn't read track {track.number}: "
+                              f"{error.strerror or error}") from error
+        elif MAC:
+            from luxtunes.core import cd_mac
+            try:
+                rip = cd_mac.Rip(device, track.number)
             except OSError as error:
                 raise CdError(f"Couldn't read track {track.number}: "
                               f"{error.strerror or error}") from error

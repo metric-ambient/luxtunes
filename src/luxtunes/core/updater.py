@@ -1,10 +1,14 @@
 """Help → Check for Updates…: new versions of LuxTunes from GitHub releases.
 
 Each release (built by .github/workflows/release.yml when a version tag is
-pushed) carries two downloads:
+pushed) carries these downloads:
 
   * LuxTunes-x86_64.AppImage, the ready-to-run app. A running AppImage
     updates by downloading the new one next to itself and swapping it in.
+  * LuxTunes-Setup.exe, the Windows installer, which replaces LuxTunes.
+  * LuxTunes-macOS-arm64.zip and LuxTunes-macOS-x86_64.zip, the Mac app
+    (Apple silicon, Intel). A running Mac app downloads the one for its
+    processor and swaps the new LuxTunes.app in for itself.
   * a .whl package, for copies installed with packaging/install.sh, which
     update by pip-installing it into their own environment.
 
@@ -22,6 +26,8 @@ import hashlib
 import hmac
 import json
 import os
+import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -71,14 +77,30 @@ def installed_copy() -> bool:
         return False
 
 
+def running_mac_app() -> Path | None:
+    """The LuxTunes.app this copy runs from (a Mac), or None."""
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return None
+    app = Path(sys.executable).resolve().parents[2]          # LuxTunes.app/Contents/MacOS/…
+    return app if app.suffix == ".app" else None
+
+
+def mac_asset_name() -> str:
+    """The Mac download for this computer's processor."""
+    machine = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+    return f"LuxTunes-macOS-{machine}.zip"
+
+
 WINDOWS_SETUP_SUFFIX = "-Setup.exe"
 _downloaded_setup: Path | None = None        # Windows: the installer, once downloaded
 
 
 def kind() -> str:
-    """"appimage", "windows", "installed" or "source": how this copy updates."""
+    """"appimage", "windows", "mac", "installed" or "source": how this copy updates."""
     if sys.platform == "win32" and getattr(sys, "frozen", False):
         return "windows"
+    if running_mac_app():
+        return "mac"
     if running_appimage():
         return "appimage"
     if installed_copy():
@@ -94,6 +116,9 @@ def launcher() -> list[str]:
     appimage = running_appimage()
     if appimage:
         return [str(appimage)]
+    app = running_mac_app()
+    if app:
+        return ["/usr/bin/open", "-n", str(app)]
     script = Path(sys.prefix) / "bin" / "luxtunes"
     if script.exists():
         return [str(script)]
@@ -158,6 +183,8 @@ class Release:
     def asset(self, kind_: str | None = None) -> Asset | None:
         """The download this copy needs: the AppImage or the .whl package."""
         wanted = kind_ or kind()
+        if wanted == "mac":
+            return next((a for a in self.assets if a.name == mac_asset_name()), None)
         suffix = {"appimage": ".AppImage", "windows": WINDOWS_SETUP_SUFFIX}.get(wanted, ".whl")
         return next((a for a in self.assets if a.name.endswith(suffix)), None)
 
@@ -322,6 +349,74 @@ def replace_appimage(release: Release, current: Path, *, approved: bool, progres
     return current
 
 
+# ---- Mac app updates ---------------------------------------------------------------
+
+MAC_BUNDLE_ID = "io.github.metric-ambient.luxtunes"
+
+
+def unpacked_mac_app(folder: Path) -> Path:
+    """The LuxTunes.app unpacked into `folder`, checked to be LuxTunes."""
+    import plistlib
+    app = folder / "LuxTunes.app"
+    try:
+        with open(app / "Contents" / "Info.plist", "rb") as handle:
+            info = plistlib.load(handle)
+    except (OSError, ValueError) as error:
+        raise UpdateError("The download isn't a LuxTunes app.") from error
+    if info.get("CFBundleIdentifier") != MAC_BUNDLE_ID \
+            or not (app / "Contents" / "MacOS" / "LuxTunes").is_file():
+        raise UpdateError("The download isn't a LuxTunes app.")
+    return app
+
+
+def replace_mac_app(release: Release, current: Path, *, approved: bool, progress=None,
+                    installing=None) -> Path:
+    """Download the new LuxTunes.app and swap it in for `current`.
+
+    The running app keeps working until it closes; the old LuxTunes.app is
+    moved to the temporary folder rather than deleted at once, since the
+    running copy may still load files from it. If anything goes wrong, the
+    old app stays where it was."""
+    net.require(approved, "Downloading an update")
+    asset = _checked_name(release.asset("mac"), "LuxTunes-macOS-")
+    folder = current.parent
+    if not os.access(folder, os.W_OK):
+        raise UpdateError(f"LuxTunes can't write to {folder}, so it can't update itself there. "
+                          f"Download the new version from {RELEASES_PAGE} instead.")
+    work = Path(tempfile.mkdtemp(prefix=".LuxTunes-update-", dir=folder))
+    download = work / asset.name
+    try:
+        _fetch(asset, download, progress)
+        if installing is not None:
+            installing()
+        unpacked = work / "new"
+        try:
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", str(download), str(unpacked)],
+                           check=True, capture_output=True, timeout=600)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise UpdateError(f"The download couldn't be unpacked ({error}).") from error
+        new = unpacked_mac_app(unpacked)
+        old = Path(tempfile.mkdtemp(prefix="LuxTunes-old-")) / "LuxTunes.app"
+        try:
+            os.rename(current, old)
+        except OSError:                          # (another disk: keep it beside the new one)
+            old = work / "LuxTunes-old.app"
+            os.rename(current, old)
+        try:
+            os.rename(new, current)
+        except OSError as error:
+            os.rename(old, current)
+            raise UpdateError(f"The new version couldn't be put in place ({error}).") from error
+    finally:
+        shutil.rmtree(work / "new", ignore_errors=True)
+        download.unlink(missing_ok=True)
+        try:
+            work.rmdir()                         # (left if the old app had to stay in it)
+        except OSError:
+            pass
+    return current
+
+
 # ---- Either kind ---------------------------------------------------------------------
 
 def download_and_install(release: Release, *, approved: bool, progress=None,
@@ -330,6 +425,11 @@ def download_and_install(release: Release, *, approved: bool, progress=None,
     download is done and the install step starts."""
     if kind() == "windows":
         download_setup(release, approved=approved, progress=progress)
+        return
+    app = running_mac_app()
+    if app:
+        replace_mac_app(release, app, approved=approved, progress=progress,
+                        installing=installing)
         return
     appimage = running_appimage()
     if appimage:

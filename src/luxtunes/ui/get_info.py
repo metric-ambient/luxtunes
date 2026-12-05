@@ -881,7 +881,7 @@ class MultiInfoDialog(QDialog):
 
     def _yes_no(self, key) -> QWidget:
         """Yes or No. When the songs differ it starts blank, but blank isn't
-        one of the choices (as in iTunes)."""
+        one of the choices."""
         combo = QComboBox()
         combo.addItems(["Yes", "No"])
         common = self._common(key)

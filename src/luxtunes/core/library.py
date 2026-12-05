@@ -59,7 +59,7 @@ def load_tracks(
 
 def load_playlists(conn: sqlite3.Connection) -> list[dict]:
     """All playlists except the hidden master "Library" list, in sidebar order:
-    like iTunes, smart playlists first, then folders, then playlists, each A-Z."""
+    smart playlists first, then folders, then playlists, each A-Z."""
     rows = conn.execute(
         """SELECT * FROM playlists WHERE is_master = 0
            ORDER BY is_smart DESC, is_folder DESC, name COLLATE NOCASE"""

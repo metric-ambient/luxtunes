@@ -21,6 +21,7 @@ import random
 from collections import Counter
 import sqlite3
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -142,7 +143,7 @@ from luxtunes.ui.activity import ActivityHub, DeviceStrip, MessagesPopup, Status
 VIDEO_KINDS = ("movie", "tvshow")
 log = logging.getLogger(__name__)
 
-# Bump if COLUMNS changes, so saved column layouts from older versions are ignored.
+# Bump if COLUMNS changes, so column layouts saved for another order are ignored.
 HEADER_LAYOUT_VERSION = 3  # 2: all columns added; 3: Album List columns
 # Columns added since layout version 3. They go at the end of COLUMNS (so a
 # layout saved before still lines up) and start hidden in such a layout.
@@ -168,6 +169,21 @@ class _NetRelay(QObject):
     """Brings "connecting to <host>" from any thread to the status bar."""
     connecting = Signal(str)
 
+
+
+def _set_progress_text(progress, text: str):
+    """A progress box's text, the box staying where it is centered: a longer
+    text widens it on both sides (Qt alone widens it to the right only)."""
+    if not progress.isVisible():
+        progress.setLabelText(text)
+        return
+    center = progress.frameGeometry().center()     # (move() places the frame too)
+    width = progress.width()
+    progress.setLabelText(text)
+    if progress.width() != width:
+        frame = progress.frameGeometry()
+        frame.moveCenter(center)
+        progress.move(frame.topLeft())
 
 class MainWindow(QMainWindow):
     # ---- LuxTunes' own title bar (window_frame.py) -------------------------------------
@@ -212,7 +228,7 @@ class MainWindow(QMainWindow):
         self.sleep_timer.changed.connect(self._show_sleep_timer)
         if equalizer.has_saved(conn):
             self.eq_settings = equalizer.load(conn)
-        else:                           # kept in the app's settings by earlier test builds
+        else:                           # a preset kept in the app's settings (older format)
             self.eq_settings = equalizer.Settings.from_json(self.settings.value("equalizer"))
         self.player.set_equalizer(self.eq_settings)
         self._eq_window = None
@@ -300,7 +316,7 @@ class MainWindow(QMainWindow):
         self._format_ipod = None
         self._closing_after_sync = False        # closing was asked for during a sync
         self._discs: dict[str, cd.Disc] = {}    # audio CDs in the drives, by "cd:/dev/sr0"
-        self._cd_unreadable: set[str] = set()   # drives we couldn't open (told you once)
+        self._cd_unreadable: set[str] = set()   # drives that couldn't be opened (reported once)
         self._lookups: dict[str, object] = {}   # MusicBrainz lookups running, by disc key
         self._cd_pending: dict[str, str] = {}   # what to do once a new CD's names are in
         self._asking_import = False             # "Import this CD?" is showing
@@ -1057,7 +1073,7 @@ class MainWindow(QMainWindow):
         self.sidebar.source_selected.connect(self.show_source)
         self.sidebar.tracks_dropped.connect(self._on_tracks_dropped)
         self.search.textChanged.connect(self._on_search)
-        self.settings.remove("search_scope")      # older versions remembered it; every start is All
+        self.settings.remove("search_scope")      # not kept between runs: every start is All
         self._set_search_scope("all")
         # Double-clicking the stars rates the song (a quick second click); it doesn't play it.
         self.table.doubleClicked.connect(
@@ -1226,8 +1242,8 @@ class MainWindow(QMainWindow):
         if source and source[0] == "playlist":
             playlist = self._playlist_by_id(source[1])
             if playlist is not None and playlist["is_folder"]:
-                # A folder is never a screen of its own (one remembered from an
-                # earlier version, say): Music instead.
+                # A folder is never a screen of its own (one remembered in the
+                # settings, say): Music instead.
                 source = SOURCE_MUSIC
         # Showing the same screen again (after an edit, a sync, a new
         # playlist...) keeps its search and the open Grid tile; only moving
@@ -1535,7 +1551,10 @@ class MainWindow(QMainWindow):
         self._last_media_action = ("", 0.0)
         self._mpris = None
         try:
-            from luxtunes.ui.mpris import Mpris
+            if sys.platform == "darwin":
+                from luxtunes.ui.mac_media import MacNowPlaying as Mpris
+            else:
+                from luxtunes.ui.mpris import Mpris
             self._mpris = Mpris({
                 "play_pause": lambda: self._media_action("play_pause"),
                 "stop": lambda: self._media_action("stop"),
@@ -2042,10 +2061,11 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._tighten_carousel_once)
 
     def _tighten_carousel_once(self):
-        """Carousel used to leave a wide empty strip under the album's name.
-        The first time it shows now, it gets just as tall as its covers (the
-        same size as before), its name and its scrollbar need, and the song
-        list below gets the rest. Once only: after that the divider is yours."""
+        """A divider position saved for the previous carousel layout leaves a
+        wide empty strip under the album's name. The first time the carousel
+        shows, it gets just as tall as its covers (at the same size), its name
+        and its scrollbar need, and the song list below gets the rest. Once
+        only: after that the divider stays where it is put."""
         if self.settings.value("carousel_tight", False, type=bool):
             return
         sizes = self.songs_split.sizes()
@@ -2554,7 +2574,7 @@ class MainWindow(QMainWindow):
         def on_progress(done, total, text):
             progress.setMaximum(max(total, 1))
             progress.setValue(min(done, total))
-            progress.setLabelText(text + "…" if text != "Done" else text)
+            _set_progress_text(progress, text + "…" if text != "Done" else text)
 
         def on_done(result):
             progress.close()
@@ -2574,22 +2594,85 @@ class MainWindow(QMainWindow):
         worker.finished.connect(on_finished)
         worker.start()
 
+    def _songs_with_lyrics(self, tracks: list[dict]) -> set[int]:
+        """The songs that already have lyrics, in the library or in their files."""
+        from luxtunes.core.tags import TagError, read_details
+        have = set()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for track in tracks:
+                words = track.get("lyrics") or ""
+                if not words.strip():
+                    path = find_file(track.get("location"))
+                    try:
+                        words = (read_details(path).get("lyrics") or "") if path else ""
+                    except (TagError, OSError):
+                        words = ""
+                if words.strip():
+                    have.add(track["id"])
+        finally:
+            QApplication.restoreOverrideCursor()
+        return have
+
+    def _ask_replace_lyrics(self, tracks: list[dict], have: set[int]) -> str:
+        """Some of the songs already have lyrics: always asked, even when
+        looking up lyrics goes ahead without asking. "replace", "skip" (look
+        up only the songs without lyrics), or "" (Cancel)."""
+        count = len(have)
+        if len(tracks) == 1:
+            text = f"“{tracks[0].get('name') or 'This song'}” already has lyrics."
+        elif count == 1:
+            text = "One of the selected songs already has lyrics."
+        else:
+            text = f"{count:,} of the selected songs already have lyrics."
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Get Lyrics Online")
+        box.setText(text)
+        box.setInformativeText(
+            "Do you want to look up lyrics for "
+            + ("it" if count == 1 else "them")
+            + " too, and replace the lyrics "
+            + ("it has" if count == 1 else "they have")
+            + "? The new lyrics are saved in the library and in the song files. Songs "
+            "LRCLIB has no lyrics for keep the ones they have.")
+        replace = box.addButton("Replace Lyrics", QMessageBox.ButtonRole.AcceptRole)
+        skip = None
+        if count < len(tracks):
+            skip = box.addButton("Skip Those Songs", QMessageBox.ButtonRole.ActionRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(skip or cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return "replace" if clicked is replace else "skip" if skip is not None and clicked is skip \
+            else ""
+
     def _get_lyrics_online(self, tracks: list[dict]):
         """Right-click → Get Lyrics Online…: lyrics from LRCLIB (after you say yes)
         for songs that have none, plus timed lyrics for highlighting the line
-        being sung in the Pop-Out Player."""
+        being sung in the Pop-Out Player. Songs that already have lyrics are
+        always asked about first: replace them, or skip those songs."""
         tracks = [{k: v for k, v in t.items() if not k.startswith("_")} for t in tracks if t]
         if not tracks or self._song_lookup is not None:
             return
+        replacing: set[int] = set()
+        have = self._songs_with_lyrics(tracks)
+        if have:
+            choice = self._ask_replace_lyrics(tracks, have)
+            if not choice:
+                return
+            if choice == "skip":
+                tracks = [t for t in tracks if t["id"] not in have]
+            else:
+                replacing = have
         count = len(tracks)
         approved = self._approve_internet(
             "Get Lyrics Online",
             f"Look up lyrics for {'“' + tracks[0].get('name', '') + '”' if count == 1 else f'{count:,} songs'} "
             "on the internet?",
             "LuxTunes will send the song names, artists, albums, and lengths to LRCLIB, a free "
-            "online lyrics library, and download the lyrics it has. Songs that already have "
-            "lyrics keep them; where LRCLIB knows when each line is sung, the Pop-Out Player "
-            "highlights it as the song plays.",
+            "online lyrics library, and download the lyrics it has. Where LRCLIB knows when "
+            "each line is sung, the Pop-Out Player highlights it as the song plays.",
             "Look Up Lyrics", feature="lyrics")
         if not approved:
             return
@@ -2605,10 +2688,12 @@ class MainWindow(QMainWindow):
         def on_progress(done, total, name):
             progress.setMaximum(max(total, 1))
             progress.setValue(min(done, total))
-            progress.setLabelText(f"“{name}”…" if name != "Done" else name)
+            _set_progress_text(progress, f"“{name}”…" if name != "Done" else name)
 
         def on_done(result, existing):
             progress.close()
+            # Lyrics you chose to replace count as none (kept where none are found).
+            existing = {k: ("" if k in replacing else v) for k, v in existing.items()}
             self._save_found_lyrics(result, existing)
 
         def on_failed(message):
@@ -3923,6 +4008,11 @@ class MainWindow(QMainWindow):
         path = find_file(track.get("location"))
         if path is None:
             return
+        if sys.platform == "darwin":
+            from luxtunes.core import mac_devices
+            if not mac_devices.reveal(path):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+            return
         # Ask the file manager (Nemo on Mint) to open the folder with the file selected.
         uri = file_uri(path)
         try:
@@ -4211,6 +4301,7 @@ class MainWindow(QMainWindow):
         list changed. A phone's storage shows up only once it's unlocked, so a
         phone without one is looked at again each time."""
         self._auto_mount_phones(snapshot)
+        self._tell_phone_problems()
         waiting = any(not p.storages for p in self._phones.values())
         if snapshot is None:
             names = android_device.mounted_names()
@@ -4241,6 +4332,15 @@ class MainWindow(QMainWindow):
             self.device_page.forget_space(key)     # unplugged: measured again next time
         self._phones = phones
         return before != {k: sorted(p.storages) for k, p in phones.items()}
+
+    def _tell_phone_problems(self):
+        """A phone plugged in that could not be opened (on a Mac, another app may
+        hold it): said once, until it is unplugged."""
+        problems = set(android_device.problems())
+        told = getattr(self, "_phone_problems_told", set())
+        for problem in sorted(problems - told):
+            self._device_message(problem, 20000)
+        self._phone_problems_told = problems
 
     def _auto_mount_phones(self, snapshot=None):
         """Open a phone the desktop knows about but didn't open by itself, a few
@@ -5300,11 +5400,13 @@ class MainWindow(QMainWindow):
         missing = [name for name, found in (("cdparanoia", cd.ripper_ready()),
                                             ("ffmpeg", convert.ffmpeg_path())) if not found]
         if missing:
+            how = ("Install from a terminal with:\n    sudo apt install " + " ".join(missing)
+                   if sys.platform.startswith("linux") else
+                   "It comes with LuxTunes; reinstalling LuxTunes brings it back.")
             QMessageBox.warning(
                 self, "Import CD",
                 "Importing CDs needs " + " and ".join(missing) + ", which "
-                + ("isn't" if len(missing) == 1 else "aren't") + " installed.\n\n"
-                "Install from a terminal with:\n    sudo apt install " + " ".join(missing))
+                + ("isn't" if len(missing) == 1 else "aren't") + " installed.\n\n" + how)
             return
         numbers = [t.number for t in disc.tracks if t.checked]
         if not numbers:
@@ -5680,7 +5782,7 @@ class MainWindow(QMainWindow):
         made, problems, converted = 0, [], []
         for done, track in enumerate(tracks):
             progress.setValue(done)
-            progress.setLabelText(f"Converting “{track.get('name')}”…")
+            _set_progress_text(progress, f"Converting “{track.get('name')}”…")
             source = find_file(track.get("location"))
             if source is None:
                 problems.append(f"{track.get('name')}: file not found")
@@ -5767,7 +5869,7 @@ class MainWindow(QMainWindow):
                 label += f" ({done + 1} of {len(tracks)})"
             while process.poll() is None:            # the window stays responsive
                 share = min(99, position[0] * 100 // length) if length else 0
-                progress.setLabelText(f"{label}… {share}%" if length else f"{label}…")
+                _set_progress_text(progress, f"{label}… {share}%" if length else f"{label}…")
                 progress.setValue(100 * done + share)
                 QApplication.processEvents()
                 if progress.wasCanceled():
@@ -6616,7 +6718,7 @@ class MainWindow(QMainWindow):
         feed_id, new = podcasts.save_feed(self.conn, feed)
         if new_subscription:
             report["subscribed"] = (feed_id, feed.title)
-            new = podcasts.newest(self.conn, new, 1)     # just the newest, like iTunes
+            new = podcasts.newest(self.conn, new, 1)     # just the newest episode
         else:                                            # only what came out since you subscribed
             new = podcasts.to_download_automatically(self.conn, feed_id, new, checked_before)
         report["new"] += len(new)

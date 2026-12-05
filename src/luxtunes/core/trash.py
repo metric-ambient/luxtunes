@@ -1,5 +1,5 @@
-"""Moving files to the Trash (gio trash; on Windows, the Recycle Bin), saying
-why when it can't.
+"""Moving files to the Trash (gio trash; on Windows, the Recycle Bin; on a
+Mac, the Finder's Trash), saying why when it can't.
 
 The desktop's Trash works per drive: on another drive the file goes to a
 .Trash-<your user number> folder at the top of that drive, which needs to be
@@ -10,6 +10,9 @@ On Windows only a computer's own drives have a Recycle Bin: Windows would
 delete a file on a USB drive or network share for good instead, so there the
 file stays too.
 
+On a Mac the Finder's own way is used (mac_devices.move_to_trash), so a file
+on another drive goes to that drive's Trash, as it does in the Finder.
+
 No Qt in here.
 """
 
@@ -18,7 +21,7 @@ from __future__ import annotations
 import os
 import subprocess
 
-from luxtunes.core.paths import WINDOWS, find_file
+from luxtunes.core.paths import MAC, WINDOWS, find_file
 
 NO_TRASH = "no_trash"          # the drive has no Trash that can be used
 MISSING = "missing"            # the file isn't where the library says
@@ -53,6 +56,8 @@ def move_to_trash(location: str | None) -> tuple[str, str] | None:
         return MISSING, ""
     if WINDOWS:
         return _recycle(path)
+    if MAC:
+        return _mac_trash(path)
     try:
         done = subprocess.run(["gio", "trash", path], capture_output=True, text=True, timeout=30)
     except FileNotFoundError:
@@ -73,6 +78,18 @@ def move_to_trash(location: str | None) -> tuple[str, str] | None:
     if not os.path.exists(path):
         return MISSING, message
     return FAILED, message
+
+
+def _mac_trash(path: str) -> tuple[str, str] | None:
+    from luxtunes.core import mac_devices
+    problem = mac_devices.move_to_trash(path)
+    if problem is None:
+        return None
+    if not os.path.exists(path):
+        return MISSING, problem
+    if "trash" in problem.lower():
+        return NO_TRASH, problem
+    return FAILED, problem
 
 
 # ---- Windows: the Recycle Bin ----------------------------------------------------------------

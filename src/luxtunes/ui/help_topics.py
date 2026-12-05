@@ -98,7 +98,8 @@ window. Move the pointer over it for the controls, and drag a corner to resize i
 <li><b>Lyrics</b> in the Pop-Out Player shows the lyrics over the art. Timed lyrics highlight
 the line being sung.</li>
 <li>No lyrics? Right-click songs → <b>Get Lyrics Online…</b> to fetch them from LRCLIB, a
-free lyrics library.</li>
+free lyrics library. If some of the songs already have lyrics, LuxTunes always asks first:
+replace them, or skip those songs.</li>
 <li>To see a song's art without playing it, right-click the art → <b>View Full Size Album
 Art</b>.</li>
 </ul>"""),
@@ -255,8 +256,8 @@ converted as they sync, and only the iPod's copy changes. Phones play FLAC as it
 <li><b>Videos are not converted as they sync.</b> An iPod plays videos up to 640×480. If you
 tick a larger one on the iPod's Movies or TV Shows tab, LuxTunes says so and marks it with a
 yellow !. Make an iPod version of it, and tick that instead.</li>
-<li>Converting uses FFmpeg. It comes with the LuxTunes AppImage; otherwise install it
-(<code>sudo apt install ffmpeg</code>).</li>
+<li>Converting uses FFmpeg. It comes with the LuxTunes AppImage, the Windows installer, and
+the Mac app; otherwise install it (<code>sudo apt install ffmpeg</code>).</li>
 </ul>"""),
 
     ("Equalizer", "Shape the sound", """
@@ -303,6 +304,9 @@ sync.</li>
 <ul>
 <li>Unlock the phone, plug it in, and choose <b>File transfer</b> in its USB notification. It
 appears in <b>Devices</b>.</li>
+<li><b>On a Mac:</b> only one app can use the phone at a time. If LuxTunes says another app is
+using it, quit Image Capture, Photos, and Android File Transfer, then unplug the phone and
+plug it in again.</li>
 <li>Choose internal storage or an SD card and what to sync, then click <b>Sync</b>.
 Everything goes in one <i>LuxTunes</i> folder that any music player can use, and LuxTunes
 never touches anything outside it.</li>

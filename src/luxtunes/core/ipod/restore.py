@@ -160,9 +160,9 @@ def write_firmware(mountpoint: str, image: Path) -> str:
         # Made here, empty, for the writer to fill in. A file the administrator's
         # program makes itself belongs to the Administrators group on Windows,
         # and this folder is open only to its owner (tempfile makes it so), so
-        # LuxTunes could not read the writer's report or notes: every restore
-        # said it could not tell whether the firmware was written, even though
-        # it was. A file made here stays LuxTunes' own when the writer fills it.
+        # LuxTunes could not read the writer's report or notes, and could not
+        # tell whether the firmware was written. A file made here stays
+        # LuxTunes' own when the writer fills it.
         report.write_text("", encoding="utf-8")
         (Path(folder) / "notes.txt").write_text("", encoding="utf-8")
         args = ["--disk", disk, "--image", str(image), "--sha256", sha256,
@@ -228,8 +228,12 @@ def _run_as_administrator(args: list[str], folder: Path) -> str | None:
         if getattr(sys, "frozen", False):
             return _windows_runas(sys.executable, [WRITER_FLAG, *args])
         return _windows_runas(sys.executable, ["-I", str(_writer_file(folder)), *args])
-    python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
-    command = [python, "-I", str(_writer_file(folder)), *args]
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        # (A Mac's /usr/bin/python3 may only offer to install the developer tools.)
+        command = [sys.executable, WRITER_FLAG, *args]
+    else:
+        python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+        command = [python, "-I", str(_writer_file(folder)), *args]
     if sys.platform == "darwin":
         shell = " ".join(shlex.quote(part) for part in command)
         script = 'do shell script "{}" with administrator privileges'.format(
@@ -307,7 +311,7 @@ def _windows_runas(program: str, args: list[str]) -> str | None:
 
 
 def run_writer(argv: list[str]) -> int:
-    """The packaged Windows app started with WRITER_FLAG (see __main__.py)."""
+    """The packaged Windows or Mac app started with WRITER_FLAG (see __main__.py)."""
     sys.argv = ["luxtunes_firmware_writer", *argv]
     names = {"__name__": "luxtunes_firmware_writer"}
     exec(compile(WRITER, "luxtunes_firmware_writer", "exec"), names)
@@ -356,6 +360,7 @@ def write(args):
         return "The firmware image changed after LuxTunes checked it. Nothing was written."
     if not image.startswith(HEADER) or image[MAGIC_AT:MAGIC_AT + 4] != MAGIC:
         return "That is not an iPod firmware image. Nothing was written."
+    unmount(args.disk)
     with open(args.disk, "r+b", buffering=0) as f:
         sector = sector_size(args.disk, f)
         note("opened the disk; sector size %d" % sector)
@@ -396,6 +401,18 @@ def write(args):
             return ("The firmware was written, but reading it back gave something different. "
                     "Try again before you unplug the iPod.")
     return None
+
+
+def unmount(disk):
+    """A Mac does not let a disk be written while its drives are mounted: the
+    iPod's music partition is unmounted first (it comes back after the restore)."""
+    if sys.platform != "darwin" or not disk.startswith("/dev/r"):
+        return
+    import subprocess
+    whole = "/dev/" + disk[len("/dev/r"):]
+    done = subprocess.run(["/usr/sbin/diskutil", "unmountDisk", whole], capture_output=True,
+                          text=True)
+    note("unmounted %s: %s" % (whole, (done.stdout or done.stderr).strip()))
 
 
 NOTES = None

@@ -15,7 +15,7 @@ def album_artist_of(track: dict) -> str:
 
 def album_subtitle(track: dict, fallback: str = "Unknown Artist") -> str:
     """The artist shown under an album: a compilation shows its Album Artist,
-    or "Various Artists" without one (as iTunes does)."""
+    or "Various Artists" without one."""
     if track.get("compilation"):
         return track.get("album_artist") or "Various Artists"
     return album_artist_of(track) or fallback

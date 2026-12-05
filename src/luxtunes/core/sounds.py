@@ -2,7 +2,8 @@
 
 Plays the notification sound chosen in the desktop's sound settings (Linux
 Mint: System Settings → Sounds), or a standard one, with the first sound
-player that works (PipeWire's pw-play, PulseAudio's paplay, ...). Whether it
+player that works (PipeWire's pw-play, PulseAudio's paplay, ...; on a Mac,
+afplay with the system's Glass sound). Whether it
 plays at all is LuxTunes' own choice (Preferences → General), so the
 desktop's "notification sounds" switch, which is about desktop
 notifications, isn't consulted. Never waits for the sound to finish.
@@ -27,6 +28,7 @@ FALLBACK_SOUNDS = (
     "/usr/share/mint-artwork/sounds/notification.oga",
     "/usr/share/sounds/freedesktop/stereo/complete.oga",
     "/usr/share/sounds/freedesktop/stereo/message.oga",
+    "/System/Library/Sounds/Glass.aiff",                  # (a Mac's)
 )
 
 # (program, arguments before the file name)
@@ -35,6 +37,7 @@ PLAYERS = (
     ("paplay", []),
     ("canberra-gtk-play", ["-f"]),
     ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+    ("afplay", []),                                       # (a Mac's)
 )
 
 

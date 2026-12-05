@@ -89,8 +89,8 @@ def _line() -> QFrame:
 
 
 def ask_windows_firewall(conn) -> None:
-    """Wi-Fi sync just turned on: on Windows, its firewall asks now whether
-    LuxTunes may accept connections (core/android/wifi.py, ask_firewall)."""
+    """Wi-Fi sync just turned on: on Windows and on a Mac, the firewall asks now
+    whether LuxTunes may accept connections (core/android/wifi.py, ask_firewall)."""
     from luxtunes.core.android import pairing, wifi
     try:
         wifi.ask_firewall(pairing.port(conn))

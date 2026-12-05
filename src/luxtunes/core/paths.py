@@ -7,6 +7,12 @@ import sys
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
+MAC = sys.platform == "darwin"
+
+# Where Homebrew and MacPorts install programs. A Mac app opened from the
+# Finder gets a short PATH without these, so programs installed there (ffmpeg)
+# would not be found.
+MAC_TOOL_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
 
 
 def _local_app_data() -> Path:
@@ -15,28 +21,60 @@ def _local_app_data() -> Path:
 
 def data_home() -> Path:
     """~/.local/share, or $XDG_DATA_HOME: where LuxTunes keeps its own files.
-    On Windows, AppData\\Local (settings, logs and backups stay on this computer)."""
+    On Windows, AppData\\Local (settings, logs and backups stay on this computer);
+    on a Mac, ~/Library/Application Support."""
     if os.environ.get("XDG_DATA_HOME"):
         return Path(os.environ["XDG_DATA_HOME"])
-    return _local_app_data() if WINDOWS else Path.home() / ".local" / "share"
+    if WINDOWS:
+        return _local_app_data()
+    if MAC:
+        return Path.home() / "Library" / "Application Support"
+    return Path.home() / ".local" / "share"
 
 
 def cache_home() -> Path:
-    """~/.cache, or $XDG_CACHE_HOME: files LuxTunes can always make again."""
+    """~/.cache, or $XDG_CACHE_HOME: files LuxTunes can always make again
+    (on a Mac, ~/Library/Caches)."""
     if os.environ.get("XDG_CACHE_HOME"):
         return Path(os.environ["XDG_CACHE_HOME"])
-    return _local_app_data() / "cache" if WINDOWS else Path.home() / ".cache"
+    if WINDOWS:
+        return _local_app_data() / "cache"
+    if MAC:
+        return Path.home() / "Library" / "Caches"
+    return Path.home() / ".cache"
+
+
+def add_mac_tool_folders() -> None:
+    """On a Mac, put the folders Homebrew and MacPorts install programs in on
+    PATH (after what is already there), so the programs LuxTunes runs are
+    found when it is opened from the Finder."""
+    if not MAC:
+        return
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    for folder in MAC_TOOL_FOLDERS:
+        if folder not in folders and os.path.isdir(folder):
+            folders.append(folder)
+    os.environ["PATH"] = os.pathsep.join(f for f in folders if f)
 
 
 def find_program(name: str) -> str | None:
     """A program LuxTunes runs (ffmpeg, ffprobe): the one installed, else the
     one that comes with LuxTunes: inside the AppImage (usr/lib/ffmpeg, from
-    packaging/appimage/build_ffmpeg.sh) or, on Windows, in ffmpeg\\ beside
-    LuxTunes.exe."""
+    packaging/appimage/build_ffmpeg.sh), on Windows in ffmpeg\\ beside
+    LuxTunes.exe, and on a Mac in LuxTunes.app/Contents/Resources/ffmpeg."""
     import shutil
     found = shutil.which(name)
     if found:
         return found
+    if MAC:
+        if not getattr(sys, "frozen", False):
+            return None
+        contents = Path(sys.executable).resolve().parents[1]      # LuxTunes.app/Contents
+        for candidate in (contents / "Resources" / "ffmpeg" / name,
+                          contents / "MacOS" / "ffmpeg" / name):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        return None
     if not WINDOWS:
         appdir = os.environ.get("APPDIR")            # set while running as an AppImage
         if appdir:

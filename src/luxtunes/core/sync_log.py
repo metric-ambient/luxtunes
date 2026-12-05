@@ -73,7 +73,7 @@ class SyncLog:
             logger.setLevel(logging.DEBUG)       # the file gets everything...
         for terminal in logging.getLogger().handlers:
             if terminal.level == logging.NOTSET:
-                terminal.setLevel(logging.INFO)  # ...the terminal stays as quiet as before
+                terminal.setLevel(logging.INFO)  # ...the terminal stays as quiet as usual
         logger.addHandler(handler)
         self._handler = handler
         logging.getLogger("luxtunes.sync_log").info("sync of “%s” started (LuxTunes %s)",

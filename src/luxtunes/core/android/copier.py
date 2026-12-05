@@ -4,7 +4,7 @@ A phone is reached through the desktop's MTP layer (gvfs), which keeps a
 file being written and only sends it to the phone when it's closed. For a big
 file (an audiobook, a movie) that last step can take minutes, and if the
 phone stops answering it never ends: a copy done by LuxTunes itself would be
-stuck there, so Stop couldn't work and the only way out was pulling the cable.
+stuck there, with Stop unable to end it short of pulling the cable.
 
 So the copying is done by a small helper program (a second Python process),
 one file at a time, while LuxTunes watches:

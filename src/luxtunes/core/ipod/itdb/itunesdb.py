@@ -427,10 +427,10 @@ class ITunesDB:
         new entry wherever a song's sort name differs from the song before it.
         So an artist whose songs had a sort name on some and none on others
         ("Paper Lanterns" on some, nothing on the rest of "The Paper
-        Lanterns") was listed once for each run of songs with the same sort
-        name: twice when the two kinds were sorted apart, and three or more
-        times when they were sorted together by album (each entry then shows
-        all of the artist's albums). The library's own sort names are not
+        Lanterns") would be listed once for each run of songs with the same sort
+        name: twice when the two kinds sort apart, and three or more times
+        when they sort together by album (each entry then showing all of the
+        artist's albums). The library's own sort names are not
         changed: only what is written to the iPod."""
         for sort_kind, kind in self.SORT_PAIRS:
             counts: dict[str, dict[str, int]] = {}

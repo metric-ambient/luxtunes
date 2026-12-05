@@ -102,12 +102,16 @@ def ours_on(mountpoint: str) -> bool:
 
 def as_jpeg(path: str, folder: str) -> str | None:
     """A temporary JPEG copy of a photo that can't be read directly (HEIC,
-    WebP...), or None if no installed tool could make one."""
+    WebP...), or None if no installed tool could make one (heif-convert,
+    a Mac's sips, or FFmpeg)."""
     from luxtunes.core.paths import find_program
     target = os.path.join(folder, f"{len(os.listdir(folder))}.jpg")
     commands = []
     if Path(path).suffix.lower() in (".heic", ".heif") and shutil.which("heif-convert"):
         commands.append(["heif-convert", "-q", "92", path, target])
+    if os.path.exists("/usr/bin/sips"):                  # (a Mac's own picture converter)
+        commands.append(["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "92",
+                         path, "--out", target])
     ffmpeg = find_program("ffmpeg")
     if ffmpeg:
         commands.append([ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", path,

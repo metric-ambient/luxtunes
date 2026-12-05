@@ -71,11 +71,10 @@ class WpdError(OSError):
 # ---- One thread, and one connection, per device ---------------------------------------
 #
 # Everything LuxTunes asks a device goes through one thread of its own, which
-# holds LuxTunes' only connection to it. Before, every thread that asked
-# (the sync, the device check every 2 seconds, the page measuring the free
-# space) opened a connection of its own and never closed it, and a phone with
-# many connections open from one program answered "The requested resource is
-# in use" to all of them for minutes on end. Asked from that thread, a
+# holds LuxTunes' only connection to it. Several callers ask (the sync, the
+# device check every 2 seconds, the page measuring the free space), and a
+# phone with many connections open from one program answers "The requested
+# resource is in use" to all of them for minutes on end. Asked from that thread, a
 # function runs at once; asked from any other, it waits its turn there.
 
 class _Worker:

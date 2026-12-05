@@ -187,7 +187,7 @@ class TrackTableView(QTableView):
         # Before the list's order changes, the tall rows go back to the usual
         # height. This is connected before Qt's own (in super().setModel), so it
         # runs first: Qt notes each row's height then and moves it along with
-        # the row, and a tall height used to land on another song.
+        # the row, so a tall height would otherwise land on another song.
         if model is not None:
             model.layoutAboutToBeChanged.connect(self._flatten_tall_rows)
         super().setModel(model)
@@ -290,7 +290,7 @@ class TrackTableView(QTableView):
                     model.index(start, 1), QItemSelectionModel.SelectionFlag.NoUpdate)
 
     def startDrag(self, supported_actions):
-        """One song drags as its row, as before; two or more as a small file
+        """One song drags as its row; two or more as a small file
         icon with a count, instead of a picture of every row."""
         indexes = [i for i in self.selectionModel().selectedIndexes()
                    if self.model().flags(i) & Qt.ItemFlag.ItemIsDragEnabled]

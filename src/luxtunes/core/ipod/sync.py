@@ -25,6 +25,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -487,10 +488,14 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
     if ipod.unsupported:
         raise IPodDatabaseError(ipod.unsupported)
     if not os.access(ipod.mountpoint, os.W_OK):
+        if sys.platform == "darwin":
+            raise IPodDatabaseError(
+                "The iPod can only be read, not written to. Eject it, unplug it, and plug it "
+                "in again; if that does not help, check it with Disk Utility (First Aid).")
         raise IPodDatabaseError(
             "The iPod can only be read, not written to. iPods formatted for Mac can't be "
-            "written to on Linux; restoring it with the Windows format fixes that (it erases "
-            "the iPod).")
+            "written to on Linux or Windows; restoring it with the Windows format fixes "
+            "that (it erases the iPod).")
 
     def tell(text, done=0, total=0, can_stop=True):
         if progress is not None and progress(text, done, total) is False and can_stop:

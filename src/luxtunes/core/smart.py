@@ -16,8 +16,7 @@ each), then 20 spare bytes. "In the last 2 weeks" is from-value = a marker
 (0x2dae2dae2dae2dae), from-date = -2, from-units = 604800 seconds. A nested
 group (the "…" button) is a rule with field 0 whose data is another "SLst".
 The field and operator numbers match libgpod's (itdb.h), which uses the
-same ones for iPod smart playlists; they were checked against six real
-iTunes smart playlists byte for byte.
+same ones for iPod smart playlists.
 
 No Qt in here.
 """
