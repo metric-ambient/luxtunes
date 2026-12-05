@@ -207,8 +207,8 @@ copying: the status line says "Waiting for the phone to answer" meanwhile.
 
 ### Mac
 
-For **macOS 14 (Sonoma) or newer** on Apple silicon, and **macOS 15 (Sequoia) or newer** on
-Intel. FFmpeg and phone support come with it, so movies, conversions, CD importing, and
+For **macOS 15 (Sequoia) or newer**, on Apple silicon or Intel. FFmpeg and phone support
+come with it, so movies, conversions, CD importing, and
 Android phones work without installing anything else.
 
 1. Download the app for your Mac from the
