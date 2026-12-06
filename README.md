@@ -1,7 +1,7 @@
 # LuxTunes
 
-**A classic desktop music manager for Linux, Windows, and Mac: your own music, your own
-library, on your own computer.** Play and organize your collection, rip CDs, and sync it to an iPod or an
+**A classic desktop music manager for Linux: your own music, your own library, on your own
+computer.** Play and organize your collection, rip CDs, and sync it to an iPod or an
 Android phone, all without accounts, subscriptions, or anything going online behind your
 back.
 
@@ -128,6 +128,12 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   can connect, only on your own network, and the connection is encrypted (TLS 1.3, both
   sides checked). It never reaches the internet
   ([how it works](docs/wifi-sync-protocol.md)).
+- **TV streaming** (off until you turn it on in Preferences → Network): the LuxTunes TV app
+  on an Android TV or Google TV box plays your library from this computer, and sends back
+  plays, places, and ratings. Pair the TV once with a one-time code (Preferences → Network
+  → Pair a TV…). Only paired TVs can stream (phones never can), only on your own network,
+  and the connection is encrypted (TLS 1.3, both sides checked)
+  ([how it works](docs/tv-streaming-protocol.md)).
 - Sync everything, or just chosen playlists, artists, albums, and genres. **Stop Sync**
   works at any point; what's already copied stays, and the next sync carries on. Each sync
   keeps a log (Help → Show Sync Logs).
@@ -142,7 +148,8 @@ collected.
   For podcasts, this is in Podcast Settings.
 - The bottom right shows whenever LuxTunes connects, and only secure (https://)
   connections are made.
-- LuxTunes accepts no connections, with one exception you can turn on: **Wi-Fi sync**.
+- LuxTunes accepts no connections, with two exceptions you can turn on: **Wi-Fi sync** and
+  **TV streaming**.
 
 ## Get LuxTunes
 
@@ -183,53 +190,7 @@ Ubuntu 24.04, such as Fedora 40+, Debian 13, and Arch. Phone sync needs gvfs, th
 desktop's support for phones plugged in by USB. Most desktops have it; on KDE, install your distribution's `gvfs-mtp` or
 `gvfs-backends` package.
 
-### Windows
-
-For **Windows 10 or 11** (64-bit). FFmpeg comes with it, so movies, conversions, and CD
-importing work without installing anything else.
-
-1. Download **[LuxTunes-Setup.exe](https://github.com/metric-ambient/luxtunes/releases/latest/download/LuxTunes-Setup.exe)**,
-   the newest installer (it is also on the
-   **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**).
-2. Open it. The installer is not signed, so Windows may say it protected your PC: click
-   **More info**, then **Run anyway**.
-3. Follow the installer. LuxTunes is then in the Start menu.
-
-**Updating:** Help → Check for Updates…, as on Linux. It downloads the new installer, which
-replaces LuxTunes and opens it again.
-
-**Removing it:** Windows Settings → Apps → Installed apps → LuxTunes → Uninstall. Your
-library, settings, and music are kept.
-
-**Phones:** plug the phone in, unlock it, and choose **File transfer** in its USB
-notification. The first sync after plugging it in can wait a few minutes before it starts
-copying: the status line says "Waiting for the phone to answer" meanwhile.
-
-### Mac
-
-For **macOS 15 (Sequoia) or newer**, on Apple silicon or Intel. FFmpeg and phone support
-come with it, so movies, conversions, CD importing, and
-Android phones work without installing anything else.
-
-1. Download the app for your Mac from the
-   **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**:
-   **LuxTunes-macOS-arm64.zip** for Apple silicon (M1 or newer), or
-   **LuxTunes-macOS-x86_64.zip** for Intel. (Apple menu → About This Mac shows which one you have.)
-2. Open the zip and drag **LuxTunes** into your **Applications** folder.
-3. Open LuxTunes. The app is not signed by Apple, so the first time macOS will not open it:
-   go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
-4. macOS asks once for each thing LuxTunes uses: removable volumes (for iPods and CDs), and
-   your local network (for Wi-Fi sync, only if you turn it on).
-
-**Updating:** Help → Check for Updates…, as on Linux. It downloads the new app and puts it in
-place of the old one.
-
-**Removing it:** quit LuxTunes and drag it from Applications to the Trash. Your library,
-settings, and music are kept.
-
-**iPods** formatted for Mac or for Windows both work. **Phones:** only one app can use a
-phone at a time, so quit Image Capture, Photos, and Android File Transfer before plugging the
-phone in.
+LuxTunes also runs on Windows and on a Mac: see [Windows and Mac](#windows-and-mac).
 
 ## Where your things are kept
 
@@ -239,13 +200,6 @@ phone in.
 | Weekly backups of it | `~/.local/share/luxtunes/Backups/` |
 | Window and preference settings | `~/.config/LuxTunes/LuxTunes.conf` |
 | Your music files (by default) | `~/Music/LuxTunes/LuxTunes Media` |
-
-On Windows, the library and its weekly backups are in `Music\LuxTunes` (as `library.db`
-and the `Backups` folder), beside your music in `Music\LuxTunes\LuxTunes Media`, and the
-settings are in the registry, under `HKEY_CURRENT_USER\Software\LuxTunes`.
-
-On a Mac, the library and its weekly backups are in `~/Music/LuxTunes`, beside your music in
-`~/Music/LuxTunes/LuxTunes Media`, and the settings are in `~/Library/Preferences`.
 
 **Restoring a backup:** choose **File → Library → Restore from Backup…** and pick a week.
 Before it restores, LuxTunes saves your library as it is right now into the Backups folder,
@@ -303,10 +257,91 @@ src/luxtunes/
     resources/     icon and license
 packaging/         install.sh / uninstall.sh, appimage/ (the ready-to-run app),
                    windows/ (the installer), macos/ (the Mac app)
-docs/              the LuxTunes folder format on Android devices (read by the Android app)
+docs/              the LuxTunes folder format on Android devices, and the Wi-Fi sync and
+                   TV streaming protocols (used by the Android app)
 tests/
     fixtures/      small test data only
 ```
+
+## Windows and Mac
+
+LuxTunes is made for Linux, but it also runs on Windows and on a Mac.
+
+### Windows
+
+For **Windows 10 or 11** (64-bit). FFmpeg comes with it, so movies, conversions, and CD
+importing work without installing anything else.
+
+1. Download **[LuxTunes-Setup.exe](https://github.com/metric-ambient/luxtunes/releases/latest/download/LuxTunes-Setup.exe)**,
+   the newest installer (it is also on the
+   **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**).
+2. Open it. The installer is not signed, so Windows may say it protected your PC: click
+   **More info**, then **Run anyway**.
+3. Follow the installer. LuxTunes is then in the Start menu.
+
+**Updating:** Help → Check for Updates…, as on Linux. It downloads the new installer, which
+replaces LuxTunes and opens it again.
+
+**Removing it:** Windows Settings → Apps → Installed apps → LuxTunes → Uninstall. Your
+library, settings, and music are kept.
+
+**Phones:** plug the phone in, unlock it, and choose **File transfer** in its USB
+notification. The first sync after plugging it in can wait a few minutes before it starts
+copying: the status line says "Waiting for the phone to answer" meanwhile.
+
+### Mac
+
+For **macOS 15 (Sequoia) or newer**, on Apple silicon or Intel. FFmpeg and phone support
+come with it, so movies, conversions, CD importing, and Android phones work without
+installing anything else.
+
+> **Not tested on a real Mac yet.** The Mac version is built and checked automatically,
+> but nobody has tried it on a Mac so far. If something does not work, please say what
+> happened in [Issues](https://github.com/metric-ambient/luxtunes/issues), with the details
+> from Help → About LuxTunes → System Info.
+
+1. Download the app for your Mac from the
+   **[Releases page](https://github.com/metric-ambient/luxtunes/releases/latest)**:
+   **LuxTunes-macOS-arm64.zip** for Apple silicon (M1 or newer), or
+   **LuxTunes-macOS-x86_64.zip** for Intel. (Apple menu → About This Mac shows which one you have.)
+2. Open the zip and drag **LuxTunes** into your **Applications** folder.
+3. Open LuxTunes. The app is not signed by Apple, so the first time macOS will not open it:
+   go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+4. macOS asks once for each thing LuxTunes uses: removable volumes (for iPods and CDs), and
+   your local network (for Wi-Fi sync, only if you turn it on).
+
+**Updating:** Help → Check for Updates…, as on Linux. It downloads the new app and puts it in
+place of the old one.
+
+**Removing it:** quit LuxTunes and drag it from Applications to the Trash. Your library,
+settings, and music are kept.
+
+**iPods** formatted for Mac or for Windows both work. **Phones:** only one app can use a
+phone at a time, so quit Image Capture, Photos, and Android File Transfer before plugging the
+phone in.
+
+### Where things are kept on Windows and Mac
+
+On Windows, the library and its weekly backups are in `Music\LuxTunes` (as `library.db`
+and the `Backups` folder), beside your music in `Music\LuxTunes\LuxTunes Media`, and the
+settings are in the registry, under `HKEY_CURRENT_USER\Software\LuxTunes`.
+
+On a Mac, the library and its weekly backups are in `~/Music/LuxTunes`, beside your music in
+`~/Music/LuxTunes/LuxTunes Media`, and the settings are in `~/Library/Preferences`.
+
+### What is different on Windows and Mac
+
+| | Linux | Windows | Mac |
+|---|---|---|---|
+| Importing CDs | needs `cdparanoia` | built in | built in (macOS reads the CD; the error correction setting does not apply) |
+| Android phones by cable | through the desktop's phone support (gvfs) | built in | built in (quit Image Capture, Photos, and Android File Transfer first) |
+| iPods formatted for Mac | read only | not readable | read and synced |
+| iPods formatted for Windows | read and synced | read and synced | read and synced |
+| LuxTunes' own title bar, with the menus in it | yes (can be turned off) | no | no (the menus are in the Mac's menu bar) |
+| Installing and updating | AppImage; updates itself | installer; updates itself | app in Applications; updates itself |
+
+Everything else, including Wi-Fi sync, podcasts, the equalizer, and Restore from Firmware, is
+the same on all three.
 
 ## Credits
 

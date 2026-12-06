@@ -3691,3 +3691,55 @@ def test_up_next_button_shows_how_many_are_queued(window):
     window.up_next_button.repaint()                       # draws the badge without trouble
     window.player.remove_from_up_next(list(range(len(window.player.up_next))))
     assert window.up_next_button.count == 0
+
+
+def test_pairing_a_tv_and_streaming(window, monkeypatch, tmp_path):
+    """Preferences → Network → Pair a TV…: a code to type on the TV; a TV that
+    pairs is listed (with Forget), and LuxTunes then streams to it."""
+    pytest.importorskip("cryptography")
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from luxtunes.core import network_prefs, tv_streaming
+    from luxtunes.core.android import wifi
+    from luxtunes.ui.preferences import PreferencesDialog
+    from luxtunes.ui.tv_ui import PairTvDialog
+
+    app = QApplication.instance()
+    conn = window.conn
+    computer = wifi.identity(tmp_path / "computer")
+    monkeypatch.setattr(wifi, "identity", lambda folder=None: computer)
+    monkeypatch.setattr(wifi, "is_local", lambda address: True)
+    monkeypatch.setattr(wifi, "local_address", lambda: "127.0.0.1")
+    monkeypatch.setattr(wifi, "local_network", lambda address: "127.0.0.0/8")
+    monkeypatch.setattr(wifi, "ask_firewall", lambda port: None)
+    import socket
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(tv_streaming, "port", lambda conn: port)
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dialog = PreferencesDialog(conn, window, window.settings)
+    tv_box = dialog.network_boxes["tv_streaming"]
+    assert not dialog.pair_tv.isEnabled()                  # only with TV streaming ticked
+    tv_box.setChecked(True)
+    assert dialog.pair_tv.isEnabled()
+    pairing = PairTvDialog(conn, window.tv_streaming, window)
+    try:
+        code = pairing.code.text()
+        assert len(code) == 11 and code[5] == "-" and "127.0.0.1" in pairing.where.text()
+        tv = wifi.identity(tmp_path / "tv")
+        pairing.session.on_paired({"id": "ab" * 16, "name": "Living Room TV", "cert": tv[2],
+                                   "fingerprint": wifi.fingerprint(tv[2])})
+        app.processEvents()
+        assert "Paired with “Living Room TV”" in pairing.status.text()
+    finally:
+        pairing.reject()
+    assert list(tv_streaming.tvs(conn)) == ["ab" * 16]
+    network_prefs.set_allowed(conn, "tv_streaming", True)
+    window.tv_streaming.update_listening()
+    assert window.tv_streaming.server is not None          # streaming to the paired TV
+    dialog.paired_tvs.refresh()
+    window.tv_streaming.forget("ab" * 16)
+    assert window.tv_streaming.server is None and not tv_streaming.tvs(conn)
+    dialog.reject()

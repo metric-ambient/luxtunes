@@ -101,6 +101,12 @@ def paired(conn: sqlite3.Connection) -> dict:
     return found
 
 
+def fingerprints(conn: sqlite3.Connection) -> set[str]:
+    """The certificate fingerprints of every phone LuxTunes knows for Wi-Fi sync."""
+    return {entry["fingerprint"] for entry in _load(conn).values()
+            if isinstance(entry.get("fingerprint"), str)}
+
+
 def phones(conn: sqlite3.Connection) -> list[tuple[str, str, bool]]:
     """(device key, name, paired yet) of every phone with the box ticked."""
     return sorted(((key, entry.get("name") or key, bool(entry.get("cert")))

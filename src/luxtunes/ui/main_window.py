@@ -366,6 +366,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._device_tick)
         self._update_device_actions()
         QTimer.singleShot(800, self._offer_desktop_integration)
+        # TV streaming: serves paired TVs while it is allowed (core/tv_streaming.py).
+        from luxtunes.ui.tv_ui import TvStreaming
+        self.tv_streaming = TvStreaming(self.conn, self.activity, self)
+        self.tv_streaming.tracks_changed.connect(self.model.update_track)
         # Every connection to the internet shows in the status bar (core/net.py).
         from luxtunes.core import net
         self._net_relay = _NetRelay(self)
@@ -2787,6 +2791,7 @@ class MainWindow(QMainWindow):
         dialog = PreferencesDialog(self.conn, self, self.settings)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._apply_appearance()
+            self.tv_streaming.update_listening()
             self.organize_action.setEnabled(organize.is_enabled(self.conn))
             new_folder = str(organize.media_folder(self.conn))
             if os.path.normpath(new_folder) != os.path.normpath(dialog.old_folder):
@@ -7178,6 +7183,7 @@ class MainWindow(QMainWindow):
         self._closing = True
         self._device_timer.stop()            # no more looking for iPods and CDs
         self.network_page.shut_down()             # no more searching for phones
+        self.tv_streaming.shut_down()             # TVs: no more streaming
         from luxtunes.core.android import wifi
         wifi.disconnect_all()                # phones over Wi-Fi: goodbye
         self._ipod_check_queue.clear()

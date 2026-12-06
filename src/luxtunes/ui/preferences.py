@@ -88,12 +88,17 @@ def _line() -> QFrame:
     return line
 
 
-def ask_windows_firewall(conn) -> None:
-    """Wi-Fi sync just turned on: on Windows and on a Mac, the firewall asks now
-    whether LuxTunes may accept connections (core/android/wifi.py, ask_firewall)."""
+def ask_windows_firewall(conn, feature: str = "wifi_sync") -> None:
+    """Wi-Fi sync or TV streaming just turned on: on Windows and on a Mac, the
+    firewall asks now whether LuxTunes may accept connections
+    (core/android/wifi.py, ask_firewall)."""
+    from luxtunes.core import tv_streaming
     from luxtunes.core.android import pairing, wifi
     try:
-        wifi.ask_firewall(pairing.port(conn))
+        if feature == "tv_streaming":
+            wifi.ask_firewall(tv_streaming.port(conn))
+        else:
+            wifi.ask_firewall(pairing.port(conn))
     except OSError:
         pass
 
@@ -106,7 +111,7 @@ def confirm_going_online(parent, feature: str) -> bool:
     """Before something may go online (or on the local network) without asking:
     say plainly what it means and what it sends. True after a yes."""
     if feature in network_prefs.LOCAL:
-        title = "Allow Wi-Fi Sync"
+        title = "Allow TV Streaming" if feature == "tv_streaming" else "Allow Wi-Fi Sync"
         first = (f"You are choosing to allow “{network_prefs.FEATURES[feature]}” on your "
                  "local network.")
     else:
@@ -393,8 +398,8 @@ class PreferencesDialog(QDialog):
                        "time. Tick what may go ahead without asking. The bottom bar shows "
                        "whenever LuxTunes connects, and each connection is only as long as that "
                        "one request: nothing stays connected or runs in the background. "
-                       "LuxTunes accepts no connections, except a phone you pair over Wi-Fi, "
-                       "if you allow that below.")
+                       "LuxTunes accepts no connections, except a phone you pair for Wi-Fi "
+                       "sync and a TV you pair for streaming, if you allow those below.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         layout.addSpacing(6)
@@ -419,6 +424,23 @@ class PreferencesDialog(QDialog):
         podcast_row.addWidget(podcast_settings)
         podcast_row.addStretch(1)
         layout.addLayout(podcast_row)
+        # TVs: paired with a one-time code (only while TV streaming is allowed).
+        from luxtunes.ui.tv_ui import PairedTvs
+        streaming = getattr(self.parent(), "tv_streaming", None)
+        tv_row = QHBoxLayout()
+        tv_row.addWidget(QLabel("Paired TVs:"))
+        self.pair_tv = QPushButton("Pair a TV…")
+        self.pair_tv.clicked.connect(self._pair_tv)
+        tv_row.addStretch(1)
+        tv_row.addWidget(self.pair_tv)
+        layout.addSpacing(6)
+        layout.addLayout(tv_row)
+        self.paired_tvs = PairedTvs(self.conn, streaming)
+        layout.addWidget(self.paired_tvs)
+        tv_box = self.network_boxes.get("tv_streaming")
+        if tv_box is not None:
+            self.pair_tv.setEnabled(tv_box.isChecked())
+            tv_box.toggled.connect(lambda _=False: self.pair_tv.setEnabled(tv_box.isChecked()))
         note = QLabel("Song info and lyrics still only look up the songs you choose (right-click "
                       "→ Get Track Info Online… or Get Lyrics Online…); ticking them just skips the "
                       "question. Updates are never installed without asking.")
@@ -435,6 +457,17 @@ class PreferencesDialog(QDialog):
             box.blockSignals(True)
             box.setChecked(False)
             box.blockSignals(False)
+
+    def _pair_tv(self):
+        """Pair a TV…: TV streaming (already confirmed by its box) is turned on
+        now, so the TV can connect once it is paired."""
+        from luxtunes.ui.tv_ui import PairTvDialog
+        if not network_prefs.allowed(self.conn, "tv_streaming"):
+            network_prefs.set_allowed(self.conn, "tv_streaming", True)
+            ask_windows_firewall(self.conn, "tv_streaming")
+        streaming = getattr(self.parent(), "tv_streaming", None)
+        PairTvDialog(self.conn, streaming, self.parent() or self).exec()
+        self.paired_tvs.refresh()
 
     def _show_podcast_network(self):
         refresh = network_prefs.allowed(self.conn, "podcasts")
@@ -462,10 +495,13 @@ class PreferencesDialog(QDialog):
         add_files.set_move_when_adding(self.conn, self.move_files.isChecked())
         convert.set_delete_original(self.conn, self.delete_original.isChecked())
         wifi_before = network_prefs.allowed(self.conn, "wifi_sync")
+        tv_before = network_prefs.allowed(self.conn, "tv_streaming")
         for feature, box in self.network_boxes.items():
             network_prefs.set_allowed(self.conn, feature, box.isChecked() and box.isEnabled())
         if not wifi_before and network_prefs.allowed(self.conn, "wifi_sync"):
             ask_windows_firewall(self.conn)
+        if not tv_before and network_prefs.allowed(self.conn, "tv_streaming"):
+            ask_windows_firewall(self.conn, "tv_streaming")
         cd.set_insert_action(self.conn, self.insert_action.currentData())
         cd.set_ask_lookup(self.conn, self.ask_lookup.isChecked())
         encoders.save(self.conn, self._import_settings)

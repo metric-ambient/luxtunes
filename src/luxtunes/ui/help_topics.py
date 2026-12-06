@@ -321,6 +321,11 @@ encrypted and stays on your home network. <b>Devices → Network Device</b> list
 phones, and if your computer has a firewall, it shows how to let them in.</li>
 <li>While it syncs, <b>Sync</b> becomes <b>Stop Sync</b>. What's already copied stays, and the
 next sync carries on.</li>
+<li><b>On a TV:</b> the LuxTunes TV app on an Android TV or Google TV box plays your library
+from this computer over your home network. Tick <i>Stream to TVs on your network</i> in
+Preferences → Network, then click <b>Pair a TV…</b> there and type the address and code it
+shows into the TV app. Only paired TVs can stream; phones cannot. Plays, places, and ratings
+from the TV come back to your library. To stop a TV, click <b>Forget</b> beside it.</li>
 <li>Keep the phone unlocked with its screen on during a big sync: some phones slow down when
 the screen turns off.</li>
 <li>If a sync keeps failing on an SD card, the card may be worn out. Try the phone's internal
@@ -379,8 +384,8 @@ Online…, podcasts, and updates. The bottom right says whenever it connects.</l
 <li><b>Preferences → Network</b> lets each of those go ahead without asking (all off at
 first). Turning one on tells you what it sends, and to whom. For podcasts, this is in
 <b>Podcast Settings</b>.</li>
-<li>LuxTunes accepts no connections, except from your paired phones, and only with Wi-Fi sync
-turned on.</li>
+<li>LuxTunes accepts no connections, except from your paired phones (with Wi-Fi sync turned
+on) and your paired TVs (with TV streaming turned on).</li>
 <li><b>Help → Check for Updates…</b> looks for a new version and offers to install it.
 Downloads are checked against GitHub's checksums first.</li>
 </ul>"""),

@@ -15,6 +15,9 @@ says when it connects, and the request is logged).
   wifi_sync         let phones paired by USB sync over the local network (LuxTunes
                     listens while it is open)
                     (it never reaches the internet: core/android/wifi.py)
+  tv_streaming      let TVs paired with a one-time code play the library over the
+                    local network (LuxTunes listens while it is open; only TVs,
+                    never phones: core/tv_streaming.py)
 
 Kept in the library's own settings, so they stay with your library.
 """
@@ -33,8 +36,9 @@ FEATURES = {
     "podcasts": "Refresh podcasts without asking",
     "podcasts_startup": "Refresh podcasts when LuxTunes starts",
     "wifi_sync": "Sync phones over Wi-Fi",
+    "tv_streaming": "Stream to TVs on your network",
 }
-LOCAL = {"wifi_sync"}           # on your own network only, never the internet
+LOCAL = {"wifi_sync", "tv_streaming"}       # on your own network only, never the internet
 
 # What each one sends, and to whom (shown when you turn it on).
 SENDS = {
@@ -57,6 +61,12 @@ SENDS = {
                  "its phones were paired, and answers nothing but a paired phone. The "
                  "connection is encrypted, stays on your own network, and never reaches the "
                  "internet.",
+    "tv_streaming": "A TV paired with a one-time code (Pair a TV…) can then play your library "
+                    "from the LuxTunes TV app, and send back what it played. While this is on "
+                    "and LuxTunes is open, LuxTunes listens on your local network, only on the "
+                    "network where its TVs were paired, and answers nothing but a paired TV. "
+                    "Phones cannot stream. The connection is encrypted, stays on your own "
+                    "network, and never reaches the internet.",
 }
 
 
