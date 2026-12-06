@@ -83,6 +83,9 @@ MAX_EVENTS_BODY = 1024 * 1024
 MAX_EVENTS = 500
 ART_SIZES = (64, 2048)
 CHUNK = 256 * 1024
+# A TV's player closes a download whenever it seeks, skips, or has read enough
+# ahead; writing to it then fails with one of these, which is not a fault.
+HUNG_UP = (ConnectionError, ssl.SSLEOFError, ssl.SSLZeroReturnError, TimeoutError)
 _TV_ID = re.compile(r"^[0-9a-f]{32}$")
 
 MEDIA_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".m4b": "audio/mp4",
@@ -247,6 +250,9 @@ class _TlsServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         try:
             secure.settimeout(IDLE)
             self.RequestHandlerClass(secure, client_address, self)
+        except HUNG_UP as error:
+            log.debug("TV streaming: %s closed the connection (%s)", client_address[0],
+                      type(error).__name__)
         except Exception:
             log.exception("TV streaming: a connection from %s failed", client_address[0])
         finally:

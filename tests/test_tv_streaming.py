@@ -9,6 +9,7 @@ import base64
 import hashlib
 import http.client
 import json
+import logging
 import os
 import socket
 import ssl
@@ -297,6 +298,25 @@ def test_media_with_ranges(streaming):
     assert ask(port, "GET", "/tv/v1/media/AAAA000000000002", tv)[0] == 404   # file missing
     assert ask(port, "GET", "/tv/v1/media/..%2F..%2Fetc%2Fpasswd", tv)[0] == 404
     assert streaming["playing"][:1] == ["AAAA000000000001"]
+
+
+def test_a_tv_that_stops_reading_midway_is_not_an_error(streaming, tmp_path, caplog):
+    """The TV's player closes a download when it seeks, skips, or has read
+    enough ahead: the computer notes it quietly, without an error."""
+    (tmp_path / "song.mp3").write_bytes(os.urandom(8 * 1024 * 1024))
+    caplog.set_level(logging.DEBUG, logger="luxtunes.core.tv_streaming")
+    raw = socket.create_connection(("127.0.0.1", streaming["port"]), timeout=10)
+    secure = tv_context(streaming["tv"]).wrap_socket(raw)
+    secure.sendall(b"GET /tv/v1/media/AAAA000000000001 HTTP/1.1\r\nHost: tv\r\n\r\n")
+    assert secure.recv(1024).startswith(b"HTTP/1.1 200")
+    secure.close()                                 # (without reading the rest)
+    for _ in range(100):
+        if any("closed the connection" in r.getMessage() for r in caplog.records):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the server did not notice the TV hanging up")
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 def test_art(streaming):
