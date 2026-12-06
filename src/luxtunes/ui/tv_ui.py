@@ -76,6 +76,8 @@ class TvStreaming(QObject):
 
     tracks_changed = Signal(int, dict)
     streaming_to = Signal(list)             # names of the TVs playing from here now
+    playlists_changed = Signal()            # a TV made, changed, or deleted playlists
+    _wake = Signal()                        # (from the server's threads: take the inbox now)
 
     def __init__(self, conn, activity, parent=None):
         super().__init__(parent)
@@ -95,6 +97,7 @@ class TvStreaming(QObject):
         self._drain = QTimer(self)
         self._drain.timeout.connect(self._take_inbox)
         self._drain.start(500)
+        self._wake.connect(self._take_inbox)          # (queued onto the window's thread)
         self.update_listening()
 
     def paired(self) -> dict:
@@ -129,6 +132,7 @@ class TvStreaming(QObject):
     # -- from the server's threads --
     def _events_arrived(self, tv_id: str, events: list):
         self._inbox.put(("events", tv_id, events))
+        self._wake.emit()
 
     def _tv_playing(self, tv_id: str, item: str):
         self._inbox.put(("playing", tv_id, item))
@@ -148,6 +152,8 @@ class TvStreaming(QObject):
                     continue
                 for track_id, fields in changed.items():
                     self.tracks_changed.emit(track_id, fields)
+                if any(e["type"] in tv_streaming.PLAYLIST_EVENTS for e in data):
+                    self.playlists_changed.emit()
             else:
                 self._last_seen[tv_id] = time.monotonic()
         self._show_activity()

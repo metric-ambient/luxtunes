@@ -660,6 +660,18 @@ class InfoDialog(QDialog):
             self.bookmarkable.setChecked(True)
         if defaults.get("skip_when_shuffling"):
             self.skip_shuffle.setChecked(True)
+        self._show_bookmark_box()
+
+    def _show_bookmark_box(self):
+        """Remember playback position is for podcasts, audiobooks, movies, and TV
+        shows only: for music it is unticked and greyed."""
+        allowed = self.media_kind.currentData() in library.REMEMBERING_KINDS
+        if not allowed:
+            self.bookmarkable.setChecked(False)
+        self.bookmarkable.setEnabled(allowed)
+        self.bookmarkable.setToolTip(
+            "" if allowed else "Songs always play from the start. Only podcasts, "
+            "audiobooks, movies, and TV shows can remember the playback position.")
 
     # ---- Loading one song -----------------------------------------------------------
 
@@ -699,6 +711,7 @@ class InfoDialog(QDialog):
         self.stop_on.setChecked(track.get("stop_time") is not None)
         self.stop_time.setText(formatting.format_time_ms(track.get("stop_time") or track.get("total_time") or 0))
         self.bookmarkable.setChecked(bool(track.get("bookmarkable")))
+        self._show_bookmark_box()
         self.skip_shuffle.setChecked(bool(track.get("skip_when_shuffling")))
         self.gapless.setChecked(bool(track.get("part_of_gapless_album")))
         self.description.setPlainText(_text(track.get("description")))

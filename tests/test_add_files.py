@@ -154,6 +154,34 @@ def test_changing_the_media_kind(tmp_path):
         library.update_track_fields(conn, song, {"media_kind": "ringtone"})
 
 
+def test_songs_never_remember_their_place(tmp_path):
+    conn, root = setup(tmp_path)
+    song = add_files.add_paths(conn, [mp3(tmp_path / "x.mp3", name="Tune", artist="Band")]).added[0]
+    library.update_track_fields(conn, song, {"bookmarkable": 1})
+    assert library.load_track(conn, song)["bookmarkable"] == 0           # refused for a song
+    library.update_track_fields(conn, song, {"media_kind": "audiobook"})
+    conn.execute("UPDATE tracks SET bookmark_time = 5000 WHERE id = ?", (song,))
+    library.update_track_fields(conn, song, {"media_kind": "music"})     # and back to music
+    track = library.load_track(conn, song)
+    assert track["bookmarkable"] == 0 and track["bookmark_time"] is None
+
+
+def test_songs_marked_before_forget_their_place_once(tmp_path):
+    path = tmp_path / "library.db"
+    conn = db.connect(path)
+    for name, kind in (("Tune", "music"), ("Talk", "podcast"), ("Film", "movie")):
+        conn.execute("INSERT INTO tracks (persistent_id, name, media_kind, bookmarkable, "
+                     "bookmark_time) VALUES (?, ?, ?, 1, 4000)",
+                     (db.new_persistent_id(), name, kind))
+    conn.execute("DELETE FROM library_info WHERE key = ?", (db.SONGS_FORGET,))
+    conn.commit()
+    conn.close()
+    conn = db.connect(path)                     # an older library opened for the first time
+    marks = {name: (flag, place) for name, flag, place in
+             conn.execute("SELECT name, bookmarkable, bookmark_time FROM tracks")}
+    assert marks == {"Tune": (0, None), "Talk": (1, 4000), "Film": (1, 4000)}
+
+
 def test_movies_and_tv_shows_remember_their_place(tmp_path):
     conn, root = setup(tmp_path)
     song = add_files.add_paths(conn, [mp3(tmp_path / "x.mp3", name="Clip", artist="Maker")]).added[0]

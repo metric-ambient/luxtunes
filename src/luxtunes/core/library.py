@@ -295,6 +295,8 @@ EDITABLE_FIELDS = (EDITABLE_TEXT_FIELDS | EDITABLE_NUMBER_FIELDS | EDITABLE_FLAG
 MEDIA_KINDS = ("music", "movie", "tvshow", "podcast", "audiobook")
 AUDIO_KINDS = ("music", "podcast", "audiobook")
 AUDIOBOOK_EXTENSIONS = (".m4b", ".aa", ".aax")
+# The kinds that can remember where playback stopped. Songs never do.
+REMEMBERING_KINDS = ("podcast", "audiobook", "movie", "tvshow")
 
 
 def kind_defaults(kind: str) -> dict:
@@ -362,6 +364,10 @@ def update_track_fields(conn: sqlite3.Connection, track_id: int, fields: dict) -
         # (unless this edit sets those too).
         for key, value in kind_defaults(clean["media_kind"]).items():
             clean.setdefault(key, value)
+    if clean.get("media_kind", row["media_kind"]) not in REMEMBERING_KINDS and (
+            clean.get("bookmarkable") or row["bookmarkable"] or row["bookmark_time"]):
+        clean["bookmarkable"] = 0               # a song never remembers its place
+        clean["bookmark_time"] = None
     # Renaming e.g. the Artist makes its old Sort Artist wrong ("The 1980" would
     # still sort as "1987"), so a sort field is cleared when its field changes,
     # unless you set the sort field in the same edit.

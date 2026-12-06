@@ -1317,9 +1317,15 @@ class MainWindow(QMainWindow):
             self.search.setPlaceholderText("Search Radio Mix")
             self.grid.set_section("music")
             current = radio.current(self.conn)
+            mix = radio.current_mix(self.conn)
             self.radio_bar.show_radio(current.title if current else None, len(tracks),
-                                      bool(current and current.discover),
-                                      saved=radio.current_mix(self.conn) is not None)
+                                      bool(current and current.discover), saved=mix is not None)
+            if mix is not None:
+                # A saved mix on show is highlighted under RADIO MIXES, as a
+                # playlist is (choosing it again does nothing more).
+                self.sidebar.blockSignals(True)
+                self.sidebar.select_source(("radio_mix", mix["id"]))
+                self.sidebar.blockSignals(False)
         elif source == SOURCE_RADIO_LIKES:
             tracks = radio.feedback_tracks(self.conn)
             sort_column = ARTIST_COLUMN
@@ -5998,6 +6004,10 @@ class MainWindow(QMainWindow):
         songs as they were (it keeps growing as it plays), shown under PLAYING →
         Radio Mix. A mix whose song is gone only says so."""
         mix = radio.load_mix(self.conn, mix_id)
+        playing = radio.current_mix(self.conn)
+        if mix is not None and playing is not None and playing["id"] == mix_id:
+            self._show_new_radio()                   # it is the current radio: just shown
+            return
         if mix is None or mix["seed"] is None:
             if mix is not None:
                 self.statusBar().showMessage("Its song is no longer in the library.", 6000)

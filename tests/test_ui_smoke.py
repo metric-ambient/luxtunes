@@ -2966,6 +2966,7 @@ def test_radio_screens(window, monkeypatch):
     from PySide6.QtWidgets import QApplication
     from luxtunes.core import radio
     from luxtunes.ui.track_model import RADIO_FROM_COLUMN, RADIO_OPINION_COLUMN
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMenu
     from luxtunes.ui.widgets import SOURCE_MUSIC, SOURCE_RADIO, SOURCE_RADIO_LIKES
     app = QApplication.instance()
@@ -3021,6 +3022,11 @@ def test_radio_screens(window, monkeypatch):
     assert radio.current(window.conn).title == "Night Drive Radio"
     assert radio.current(window.conn).track_ids == songs
     assert window.radio_bar.save.text() == "Saved"
+    chosen = window.sidebar.currentItem()                    # highlighted, as a playlist is
+    assert chosen.data(0, Qt.ItemDataRole.UserRole) == ("radio_mix", mix["id"])
+    window.show_source(SOURCE_MUSIC)
+    window.show_source(("radio_mix", mix["id"]))             # again: the same mix, not reset
+    assert radio.current(window.conn).track_ids == songs
     window._show_radio_likes()
     app.processEvents()
     liked_or_not = 1 if removed["id"] == first["id"] else 2
