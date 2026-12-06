@@ -6,9 +6,10 @@ a progress bar, and ✕ to stop it) and the window's short messages. Two
 places show them:
 
   - DeviceStrip, at the top left beside the Devices tab: a button for each
-    device plugged in (when all of them fit), or, while a device is busy (a
-    sync, a CD import: DEVICE_TASKS), that task in their place, and a short
-    message about a device (note) the same way.
+    device plugged in (when all of them fit), then one for each TV streaming
+    from this computer (set_tvs), or, while a device is busy (a sync, a CD
+    import: DEVICE_TASKS), that task in their place, and a short message
+    about a device (note) the same way.
   - StatusLine, at the bottom right under the volume: the library stats, or
     in their place the newest other task, or a short message while it lasts.
 
@@ -322,7 +323,9 @@ class TaskRow(QWidget):
 class DeviceStrip(QWidget):
     """Top left, beside the Devices tab: a button for each device plugged in,
     but only when all of them fit (else none: Devices opens the Devices
-    screen, which has them all); while a device is busy, its task instead."""
+    screen, which has them all); while a device is busy, its task instead.
+    After the devices, a TV streaming from this computer shows the same way,
+    with its name (set_tvs); it is only a sign, and a click does nothing."""
 
     device_clicked = Signal(str)            # the device's key
     device_menu = Signal(str, object)       # the device's key, where (global)
@@ -338,6 +341,8 @@ class DeviceStrip(QWidget):
         self._current: str | None = None
         self.items_shown = False
         self.buttons: dict[str, QToolButton] = {}
+        self._tvs: list[str] = []                          # names of the TVs streaming
+        self.tv_buttons: list[QToolButton] = []
         self._rows: dict[str, TaskRow] = {}
         self._row_layout = None
 
@@ -405,17 +410,56 @@ class DeviceStrip(QWidget):
         from luxtunes.ui import line_icons, theme
         colors = theme.current
         shapes = {key: shape for key, _name, shape in self._devices}
-        for key, button in self.buttons.items():
-            button.setIcon(line_icons.tab_icon(shapes[key], colors["text_dim"],
+        shown = [(button, shapes[key]) for key, button in self.buttons.items()]
+        shown += [(button, "tv_filled") for button in self.tv_buttons]
+        for button, shape in shown:
+            button.setIcon(line_icons.tab_icon(shape, colors["text_dim"],
                                                colors["tab_on_text"], 20))
             name = button.property("full_name")
             text = button.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight,
                                                    self.ITEM_WIDTH - 8)
             button.setText(text.replace("&", "&&"))
 
+    # ---- TVs streaming ---------------------------------------------------------------
+
+    def set_tvs(self, names: list[str]):
+        """names: the TVs playing from this computer now (none: no TV buttons)."""
+        names = list(names)
+        if names == self._tvs:
+            return
+        self._tvs = names
+        for button in self.tv_buttons:
+            button.hide()
+            button.setParent(None)
+            button.deleteLater()
+        self.tv_buttons = []
+        for name in names:
+            button = QToolButton()
+            button.setObjectName("libraryTab")
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIconSize(QSize(20, 20))
+            button.setFixedSize(self.ITEM_WIDTH, 50)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            tip = f"Streaming to “{name}” over your home network"
+            button.setToolTip(tip)
+            button.setAccessibleName(tip)
+            button.setProperty("full_name", name)
+            self._items_row.insertWidget(self._items_row.count() - 1, button)
+            self.tv_buttons.append(button)
+        self.refresh_icons()
+        self._refresh()
+
+    def _width_of(self, n: int) -> int:
+        return n * self.ITEM_WIDTH + (n - 1) * self.GAP
+
     def items_fit(self) -> bool:
+        """The device buttons fit, beside the TV buttons."""
         n = len(self._devices)
-        return n > 0 and n * self.ITEM_WIDTH + (n - 1) * self.GAP <= self.width()
+        return n > 0 and self._width_of(n + len(self._tvs)) <= self.width()
+
+    def tvs_fit(self) -> bool:
+        n = len(self._tvs)
+        return n > 0 and self._width_of(n) <= self.width()
 
     # ---- Showing -------------------------------------------------------------------
 
@@ -433,7 +477,12 @@ class DeviceStrip(QWidget):
             self._show_tasks([])
             self._pages.setCurrentWidget(self._items)
             shown = self.items_fit()
-            self._items.setVisible(shown)
+            tvs = self.tvs_fit()
+            for button in self.buttons.values():
+                button.setVisible(shown)
+            for button in self.tv_buttons:
+                button.setVisible(tvs)
+            self._items.setVisible(shown or tvs)
         if shown != self.items_shown:
             self.items_shown = shown
             self.items_shown_changed.emit(shown)

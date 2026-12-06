@@ -372,6 +372,7 @@ class MainWindow(QMainWindow):
         from luxtunes.ui.tv_ui import TvStreaming
         self.tv_streaming = TvStreaming(self.conn, self.activity, self)
         self.tv_streaming.tracks_changed.connect(self.model.update_track)
+        self.tv_streaming.streaming_to.connect(self.device_strip.set_tvs)    # beside Devices
         # Every connection to the internet shows in the status bar (core/net.py).
         from luxtunes.core import net
         self._net_relay = _NetRelay(self)

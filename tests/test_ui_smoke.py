@@ -3724,10 +3724,17 @@ def test_pairing_a_tv_and_streaming(window, monkeypatch, tmp_path):
     assert not dialog.pair_tv.isEnabled()                  # only with TV streaming ticked
     tv_box.setChecked(True)
     assert dialog.pair_tv.isEnabled()
+    from luxtunes.ui import network_device_page
+    monkeypatch.setattr(network_device_page, "firewall_on", lambda: True)
     pairing = PairTvDialog(conn, window.tv_streaming, window)
     try:
         code = pairing.code.text()
         assert len(code) == 11 and code[5] == "-" and "127.0.0.1" in pairing.where.text()
+        assert not pairing.firewall.isHidden()             # the command, whole, with Copy
+        assert pairing.firewall_command.text() == (
+            f"sudo ufw allow from 127.0.0.0/8 to any port {port}:{port + 1} proto tcp")
+        pairing.copy_command.click()
+        assert app.clipboard().text() == pairing.firewall_command.text()
         tv = wifi.identity(tmp_path / "tv")
         pairing.session.on_paired({"id": "ab" * 16, "name": "Living Room TV", "cert": tv[2],
                                    "fingerprint": wifi.fingerprint(tv[2])})
@@ -3739,9 +3746,19 @@ def test_pairing_a_tv_and_streaming(window, monkeypatch, tmp_path):
     network_prefs.set_allowed(conn, "tv_streaming", True)
     window.tv_streaming.update_listening()
     assert window.tv_streaming.server is not None          # streaming to the paired TV
+    strip = window.device_strip
+    assert not strip.tv_buttons
+    window.tv_streaming._tv_playing("ab" * 16, "AAAA000000000001")   # the TV asks for a song
+    window.tv_streaming._take_inbox()
+    [shown] = strip.tv_buttons                              # beside Devices, with its name
+    assert shown.property("full_name") == "Living Room TV"
+    assert shown.toolTip() == "Streaming to “Living Room TV” over your home network"
+    assert shown.isVisibleTo(strip) == strip.tvs_fit()
+    assert "tv" not in window.activity.tasks                # (not at the bottom right)
     dialog.paired_tvs.refresh()
     window.tv_streaming.forget("ab" * 16)
     assert window.tv_streaming.server is None and not tv_streaming.tvs(conn)
+    assert not strip.tv_buttons
     dialog.reject()
 
 

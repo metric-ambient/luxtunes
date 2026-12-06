@@ -5,8 +5,8 @@
                 on the network where a TV was paired; it looks again every few
                 seconds (a laptop moves between networks). Plays, skips,
                 places, and ratings from a TV are applied here, on the
-                window's thread, and a TV playing something shows at the
-                bottom right.
+                window's thread, and a TV playing something shows at the top
+                left, beside Devices (streaming_to).
   PairTvDialog  Pair a TV…: this computer's address and a one-time code to
                 type on the TV, until a TV pairs or the code expires.
   PairedTvs     the paired TVs, each with Forget (on Preferences → Network).
@@ -25,9 +25,13 @@ from PySide6.QtGui import QFont, QImage
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PySide6.QtWidgets import (
     QDialog,
+    QApplication,
     QDialogButtonBox,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
+    QLayout,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -71,6 +75,7 @@ class TvStreaming(QObject):
     window a song's plays, place, or rating changed."""
 
     tracks_changed = Signal(int, dict)
+    streaming_to = Signal(list)             # names of the TVs playing from here now
 
     def __init__(self, conn, activity, parent=None):
         super().__init__(parent)
@@ -83,6 +88,7 @@ class TvStreaming(QObject):
         self._library = ""
         self._inbox: queue.Queue = queue.Queue()        # from the server's threads
         self._last_seen: dict[str, float] = {}           # tv id -> when it last played
+        self._streaming: list[str] = []                  # what streaming_to last said
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.update_listening)
         self._timer.start(LOOK_EVERY)
@@ -147,20 +153,16 @@ class TvStreaming(QObject):
         self._show_activity()
 
     def _show_activity(self):
+        """streaming_to: the TVs that asked for a song or video within QUIET
+        seconds (shown at the top left, beside Devices)."""
         now = time.monotonic()
         active = [tv_id for tv_id, when in self._last_seen.items()
                   if now - when < QUIET and tv_id in self._paired]
-        if not active or self.server is None:
-            if "tv" in self.activity.tasks:
-                self.activity.end_task("tv")
-            return
-        names = [self._paired[t].get("name") or "TV" for t in active]
-        title = f"Streaming to “{names[0]}”" + (f" and {len(names) - 1} more"
-                                                if len(names) > 1 else "")
-        if "tv" not in self.activity.tasks or self.activity.tasks["tv"]["title"] != title:
-            self.activity.start_task("tv", title, "Over your home network", "")
-            self.activity.tasks["tv"]["stoppable"] = False
-            self.activity.changed.emit()
+        names = [] if self.server is None else \
+            [self._paired[t].get("name") or "TV" for t in active]
+        if names != self._streaming:
+            self._streaming = names
+            self.streaming_to.emit(names)
 
     def forget(self, tv_id: str):
         tv_streaming.forget_tv(self.conn, tv_id)
@@ -192,6 +194,7 @@ class PairTvDialog(QDialog):
         self.session = None
         self.setWindowTitle("Pair a TV")
         layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.intro = QLabel()
         self.intro.setWordWrap(True)
         layout.addWidget(self.intro)
@@ -210,10 +213,27 @@ class PairTvDialog(QDialog):
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.firewall = QLabel()
-        self.firewall.setWordWrap(True)
-        self.firewall.setObjectName("hintNote")
-        self.firewall.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.firewall = QWidget()
+        firewall_layout = QVBoxLayout(self.firewall)
+        firewall_layout.setContentsMargins(0, 6, 0, 0)
+        self.firewall_note = QLabel(
+            "This computer's firewall is turned on. If the TV cannot reach this computer, let "
+            "TVs on your home network in by running this command once in a terminal:")
+        self.firewall_note.setWordWrap(True)
+        firewall_layout.addWidget(self.firewall_note)
+        command_row = QHBoxLayout()
+        self.firewall_command = QLineEdit()
+        self.firewall_command.setReadOnly(True)
+        mono = QFont(self.firewall_command.font())
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        mono.setFamily("monospace")
+        self.firewall_command.setFont(mono)
+        command_row.addWidget(self.firewall_command, 1)
+        self.copy_command = QPushButton("Copy")
+        self.copy_command.setToolTip("Copy the command, to paste it into a terminal.")
+        self.copy_command.clicked.connect(self._copy_firewall_command)
+        command_row.addWidget(self.copy_command)
+        firewall_layout.addLayout(command_row)
         layout.addWidget(self.firewall)
         buttons = QDialogButtonBox()
         self.new_code = buttons.addButton("New Code", QDialogButtonBox.ButtonRole.ActionRole)
@@ -224,8 +244,13 @@ class PairTvDialog(QDialog):
         self.paired_signal.connect(self._paired)
         self._tick = QTimer(self)
         self._tick.timeout.connect(self._show_time)
-        self.resize(460, 0)
+        self.resize(520, 0)
         self._start()
+
+    def _copy_firewall_command(self):
+        QApplication.clipboard().setText(self.firewall_command.text())
+        self.copy_command.setText("Copied")
+        QTimer.singleShot(2000, lambda: self.copy_command.setText("Copy"))
 
     def _start(self):
         self._stop_server()
@@ -265,11 +290,11 @@ class PairTvDialog(QDialog):
         self.new_code.setEnabled(True)
         from luxtunes.ui.network_device_page import firewall_on
         if firewall_on():
-            self.firewall.setText(
-                "This computer's firewall is turned on. If the TV cannot reach this computer, "
-                "let TVs on your home network in by running this once in a terminal:\n"
+            self.firewall_command.setText(
                 f"sudo ufw allow from {self._network} to any port {port}:{port + 1} proto tcp")
+            self.firewall_command.setCursorPosition(0)
             self.firewall.show()
+            self.adjustSize()
         self._show_time()
         self._tick.start(1000)
 

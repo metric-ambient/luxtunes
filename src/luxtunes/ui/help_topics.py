@@ -325,7 +325,8 @@ next sync carries on.</li>
 from this computer over your home network. Tick <i>Stream to TVs on your network</i> in
 Preferences → Network, then click <b>Pair a TV…</b> there and type the address and code it
 shows into the TV app. Only paired TVs can stream; phones cannot. Plays, places, and ratings
-from the TV come back to your library. To stop a TV, click <b>Forget</b> beside it.</li>
+from the TV come back to your library. While a TV is playing, its name shows at the top left,
+beside Devices. To stop a TV, click <b>Forget</b> beside it.</li>
 <li>Keep the phone unlocked with its screen on during a big sync: some phones slow down when
 the screen turns off.</li>
 <li>If a sync keeps failing on an SD card, the card may be worn out. Try the phone's internal
