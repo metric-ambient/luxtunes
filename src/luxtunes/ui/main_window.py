@@ -143,6 +143,8 @@ from luxtunes.ui.activity import ActivityHub, DeviceStrip, MessagesPopup, Status
 VIDEO_KINDS = ("movie", "tvshow")
 log = logging.getLogger(__name__)
 
+NEW_EPISODES_KEY = "podcasts/new_episodes"   # the number on the Podcasts tab
+
 # Bump if COLUMNS changes, so column layouts saved for another order are ignored.
 HEADER_LAYOUT_VERSION = 3  # 2: all columns added; 3: Album List columns
 # Columns added since layout version 3. They go at the end of COLUMNS (so a
@@ -447,6 +449,10 @@ class MainWindow(QMainWindow):
             tab.clicked.connect(lambda checked=False, s=source: self._pick_library_tab(s))
             tabs.addWidget(tab)
             self.library_tabs[source] = tab
+        # Podcast episodes downloaded since the Podcasts tab was last opened: a
+        # number on its tab, kept until it is opened (also across restarts).
+        self.library_tabs[SOURCE_PODCASTS].set_count(
+            self.settings.value(NEW_EPISODES_KEY, 0, type=int))
         bar.addWidget(top_middle, 1, Qt.AlignmentFlag.AlignHCenter)
 
         right_row = QHBoxLayout(top_right)
@@ -1266,6 +1272,7 @@ class MainWindow(QMainWindow):
         self.podcast_bar.setVisible(source == SOURCE_PODCASTS)
         if source == SOURCE_PODCASTS:
             self.podcast_bar.update_state(self.conn)
+            self._set_new_episodes(0)                # seen: the number on the tab goes
         if source[0] == "device":
             self._show_device(source[1])
             self._update_play_button()
@@ -6779,9 +6786,22 @@ class MainWindow(QMainWindow):
         try:
             podcasts.add_downloaded(self.conn, episode_id, path, cover)
             self._podcast_report["added"] += 1
+            if self._current_source != SOURCE_PODCASTS:
+                self._set_new_episodes(self.library_tabs[SOURCE_PODCASTS].count + 1)
         except Exception as error:          # the file stays; it can be added by hand
             log.warning("couldn't add the episode %s: %s", path, error)
             self._podcast_report["problems"].append(f"{os.path.basename(path)}: {error}")
+
+    def _set_new_episodes(self, count: int):
+        """The number on the Podcasts tab: episodes downloaded since it was last opened."""
+        tab = self.library_tabs[SOURCE_PODCASTS]
+        if tab.count == count:
+            return
+        tab.set_count(count)
+        tab.setAccessibleName(f"Podcasts, {count} new" if count else "Podcasts")
+        tab.setToolTip(f"Podcasts: {count} new episode{'s' if count != 1 else ''}" if count
+                       else "Podcasts")
+        self.settings.setValue(NEW_EPISODES_KEY, count)
 
     def _downloads_done(self):
         worker, self._podcast_worker = self._podcast_worker, None

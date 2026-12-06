@@ -3743,3 +3743,24 @@ def test_pairing_a_tv_and_streaming(window, monkeypatch, tmp_path):
     window.tv_streaming.forget("ab" * 16)
     assert window.tv_streaming.server is None and not tv_streaming.tvs(conn)
     dialog.reject()
+
+
+def test_new_podcast_episodes_show_on_the_podcasts_tab(window, monkeypatch):
+    """Episodes downloaded while another screen is on show put a number on the
+    Podcasts tab; opening the tab takes it away."""
+    from luxtunes.core import podcasts
+    from luxtunes.ui.main_window import NEW_EPISODES_KEY, SOURCE_MUSIC, SOURCE_PODCASTS
+
+    monkeypatch.setattr(podcasts, "add_downloaded", lambda *a, **k: None)
+    tab = window.library_tabs[SOURCE_PODCASTS]
+    window._podcast_report = {"added": 0, "problems": []}
+    window.show_source(SOURCE_MUSIC)
+    window._on_episode_downloaded(1, "/podcasts/one.mp3", None, "")
+    window._on_episode_downloaded(2, "/podcasts/two.mp3", None, "")
+    window._on_episode_downloaded(3, "", None, "could not download")     # (not counted)
+    assert tab.count == 2 and window.settings.value(NEW_EPISODES_KEY, 0, type=int) == 2
+    assert "2 new" in tab.toolTip()
+    window.show_source(SOURCE_PODCASTS)
+    assert tab.count == 0 and window.settings.value(NEW_EPISODES_KEY, 0, type=int) == 0
+    window._on_episode_downloaded(4, "/podcasts/three.mp3", None, "")   # seen as it comes
+    assert tab.count == 0

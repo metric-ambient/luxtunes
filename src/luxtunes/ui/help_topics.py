@@ -360,8 +360,10 @@ All</b> goes back.</li>
 
     ("Podcasts", "Subscribe to podcasts and get new episodes", """
 <ul>
-<li>At the top of the Podcasts section: <b>Subscribe…</b>, <b>Refresh</b>, <b>All
+<li>In the bar under the Podcasts list: <b>Subscribe…</b>, <b>Refresh</b>, <b>All
 Episodes…</b>, and <b>Settings…</b>. The same four are in <b>File → Podcasts</b>.</li>
+<li>A number on the <b>Podcasts</b> tab says how many new episodes were downloaded since you
+last opened it. It goes away when you open the tab.</li>
 <li><b>Subscribe…</b>: paste the podcast's feed address (the "RSS" link on its website). No
 account is needed. Its newest episode is downloaded.</li>
 <li><b>Refresh</b> checks every podcast for new episodes and downloads them. While it works,
