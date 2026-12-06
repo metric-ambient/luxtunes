@@ -3787,6 +3787,8 @@ def test_pairing_a_tv_and_streaming(window, monkeypatch, tmp_path):
     [shown] = strip.tv_buttons                              # beside Devices, with its name
     assert shown.property("full_name") == "Living Room TV"
     assert shown.toolTip() == "Streaming to “Living Room TV” over your home network"
+    # (A note about a device, such as "is now paired", has the space while it lasts.)
+    window.activity.clear_note()
     assert shown.isVisibleTo(strip) == strip.tvs_fit()
     assert "tv" not in window.activity.tasks                # (not at the bottom right)
     from luxtunes.core import library

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "luxtunes"
 dynamic = ["version"]
-description = "A music manager for Linux, Windows, and Mac: your library, your CDs, your iPod, and your phone"
+description = "A native Linux music manager for your library, your CDs, your iPod, and your phone"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 authors = [{ name = "metric-ambient" }]
