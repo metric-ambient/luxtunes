@@ -124,7 +124,7 @@ certificate and accepts only a paired TV's. The TV accepts only `fp_computer`.
 
 | Request | Answer |
 |---|---|
-| `GET /tv/v1/hello` | `{"protocol": 1, "computer": "Example PC", "library": "Our Music", "app": "LuxTunes 1.0"}` |
+| `GET /tv/v1/hello` | `{"protocol": 1, "computer": "Example PC", "library": "Our Music", "app": "LuxTunes 1.0", "features": ["playlists", "playlist_edits"]}` |
 | `GET /tv/v1/library?since=<version>` | see below |
 | `GET /tv/v1/art/<item id>?size=512` | the item's artwork, JPEG or PNG, at most `size` pixels on its longer side (64 to 2048); 404 when it has none |
 | `GET /tv/v1/media/<item id>` | the file as it is, with `Accept-Ranges: bytes`, a single `Range` (206), and its `Content-Type`; 416 for a range outside the file |
@@ -143,6 +143,8 @@ anything in the answer would.
   `episode_number`, the sort names, and the rest. There are no file paths.
 - **Playlists:** `{"id", "name", "smart": true/false, "folder": "<folder id or null>",
   "items": ["<item id>", ...]}`, items in order. Smart playlists come as their current items.
+  The library's own sections (Music, Movies, TV Shows, and the like, from an imported
+  library) are not playlists and are left out.
 - **Folders:** `{"id", "name", "parent": "<folder id or null>"}`.
 
 **Events,** sent as they happen, and kept on the TV and sent later when the computer cannot
@@ -162,6 +164,47 @@ be reached (up to 500 per request):
   items that remember their place (`bookmarkable`).
 - `accepted` counts the events that were usable, repeats included; the TV may forget those.
   An unusable event is left out of the count and ignored.
+
+**Features.** `hello` lists what this computer accepts beyond the events above. A TV sends
+an event type only when its feature is listed; an older LuxTunes lists none.
+
+- `playlists`: `playlist_create` and `playlist_add`.
+- `playlist_edits` (with `playlists`): `playlist_rename`, `playlist_delete`, and
+  `playlist_remove`.
+
+**Playlist events,** in the same requests as the others:
+```json
+{"event": "...", "type": "playlist_create", "at": "...", "playlist": "9F8E7D6C5B4A3921",
+ "name": "Friday Night", "items": ["<item id>", "..."]}
+{"event": "...", "type": "playlist_add", "at": "...", "playlist": "9F8E7D6C5B4A3921",
+ "items": ["<item id>", "..."]}
+{"event": "...", "type": "playlist_rename", "at": "...", "playlist": "9F8E7D6C5B4A3921",
+ "name": "Harbor Lights Mix"}
+{"event": "...", "type": "playlist_delete", "at": "...", "playlist": "9F8E7D6C5B4A3921"}
+{"event": "...", "type": "playlist_remove", "at": "...", "playlist": "9F8E7D6C5B4A3921",
+ "position": 4, "item": "<item id>"}
+```
+- `playlist` is a playlist's `id` from the library (16 hex digits, any case). For
+  `playlist_create` the TV makes a new one; if it is already taken, the computer uses another,
+  and the TV gets it with the next library.
+- `name`: 1 to 100 characters once spaces at either end are trimmed (control characters are
+  left out). Two playlists may share a name.
+- `playlist_create` makes a plain playlist at the top level with `items` in order (`items`
+  may be left out for an empty one). `playlist_add` appends `items` to the end of a plain
+  playlist; a song already in it may be added again. Item ids the library does not have are
+  skipped.
+- `playlist_rename` and `playlist_delete` work on plain and smart playlists. Deleting a
+  playlist keeps its songs in the library.
+- `playlist_remove` takes one song out of a plain playlist: the entry at `position` (from 0)
+  if it holds `item`, otherwise the first entry with `item`.
+- Folders are never changed, and smart playlists never get songs added or removed.
+- Events are applied in the order they come, across requests, so a `playlist_add` or
+  `playlist_delete` may follow the `playlist_create` of the same playlist in one request.
+  They are applied within a moment of the answer; the library's `version` then changes.
+- `accepted` counts a playlist event when its form is right. Whether its playlist can be
+  changed (it exists, it is not a folder, it is not smart for `playlist_add` and
+  `playlist_remove`, the song is in it) is decided when it is applied, and an event that cannot
+  be used then is ignored.
 
 **Errors:** 403 `{"error": "not paired"}`; 404 `{"error": "unknown"}` for an unknown item or
 request, `{"error": "missing"}` when the item's file cannot be found, `{"error": "no

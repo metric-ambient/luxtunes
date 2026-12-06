@@ -405,3 +405,179 @@ def test_places_only_for_items_that_remember_them(tmp_path):
 
 def test_tv_streaming_is_a_local_network_feature():
     assert "tv_streaming" in network_prefs.FEATURES and "tv_streaming" in network_prefs.LOCAL
+
+
+# ---- Playlists from the TV ------------------------------------------------------------------
+
+def playlist_event(kind: str, n: int, **fields) -> dict:
+    checked = tv_streaming.check_event({"type": kind, "at": "2026-12-06T20:15:00Z",
+                                        "event": b64(bytes([n] * 16)), **fields})
+    assert checked is not None, (kind, fields)
+    return checked
+
+
+def playlist_ids(conn, pid: str) -> list[str]:
+    return [r[0] for r in conn.execute(
+        "SELECT t.persistent_id FROM playlist_items i JOIN playlists p ON p.id = i.playlist_id "
+        "JOIN tracks t ON t.id = i.track_id WHERE p.persistent_id = ? ORDER BY i.position",
+        (pid,))]
+
+
+@pytest.fixture
+def songs(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    for n in range(1, 4):
+        conn.execute("INSERT INTO tracks (persistent_id, name, media_kind) VALUES (?, ?, "
+                     "'music')", (f"AAAA00000000000{n}", f"Song {n}"))
+    conn.execute("INSERT INTO playlists (persistent_id, name, is_smart) VALUES "
+                 "('5A5A5A5A5A5A5A5A', 'Top Rated', 1)")
+    conn.execute("INSERT INTO playlists (persistent_id, name, is_folder) VALUES "
+                 "('F0F0F0F0F0F0F0F0', 'Evenings', 1)")
+    conn.commit()
+    yield conn
+    conn.close()
+
+
+def test_library_sections_are_not_sent_or_changed(songs):
+    conn = songs
+    for pid, name, kind in (("D000000000000002", "Movies", 2), ("D000000000000003", "TV Shows", 3),
+                            ("D000000000000004", "Music", 4),
+                            ("D0000000000000C8", "My Top Rated", 200)):
+        conn.execute("INSERT INTO playlists (persistent_id, name, distinguished_kind) "
+                     "VALUES (?, ?, ?)", (pid, name, kind))
+    conn.commit()
+    sent = {p["name"] for p in tv_streaming.library_snapshot(conn)["playlists"]}
+    assert "My Top Rated" in sent and not sent & {"Movies", "TV Shows", "Music", "Library"}
+    for kind, n in (("playlist_rename", 1), ("playlist_delete", 2), ("playlist_add", 3),
+                    ("playlist_remove", 4)):
+        fields = {"name": "Renamed"} if kind == "playlist_rename" else \
+            {"items": ["AAAA000000000001"]} if kind == "playlist_add" else \
+            {"position": 0, "item": "AAAA000000000001"} if kind == "playlist_remove" else {}
+        assert not tv_streaming.apply_playlist_event(conn, playlist_event(
+            kind, n, playlist="D000000000000003", **fields))
+    row = conn.execute("SELECT name FROM playlists WHERE persistent_id = 'D000000000000003'"
+                       ).fetchone()
+    assert row is not None and row[0] == "TV Shows"
+    assert conn.execute("SELECT COUNT(*) FROM playlist_items").fetchone()[0] == 0
+
+
+def test_hello_lists_the_playlist_features(streaming):
+    status, _, data, _ = ask(streaming["port"], "GET", "/tv/v1/hello", streaming["tv"])
+    assert json.loads(data)["features"] == ["playlists", "playlist_edits"]
+
+
+def test_a_tv_makes_a_playlist_and_adds_to_it(songs):
+    conn = songs
+    create = playlist_event("playlist_create", 1, playlist="9f8e7d6c5b4a3921",
+                            name="  Friday Night ", items=["AAAA000000000002", "NOSUCHITEM",
+                                                           "AAAA000000000001"])
+    tv_streaming.apply_events(conn, [create])
+    row = conn.execute("SELECT name, is_smart, parent_persistent_id FROM playlists "
+                       "WHERE persistent_id = '9F8E7D6C5B4A3921'").fetchone()
+    assert tuple(row) == ("Friday Night", 0, None)
+    assert playlist_ids(conn, "9F8E7D6C5B4A3921") == ["AAAA000000000002", "AAAA000000000001"]
+    tv_streaming.apply_events(conn, [create])                       # a repeat: nothing more
+    assert conn.execute("SELECT COUNT(*) FROM playlists WHERE name = 'Friday Night'"
+                        ).fetchone()[0] == 1
+    add = playlist_event("playlist_add", 2, playlist="9F8E7D6C5B4A3921",
+                         items=["AAAA000000000003", "AAAA000000000002"])
+    tv_streaming.apply_events(conn, [add, add])
+    assert playlist_ids(conn, "9F8E7D6C5B4A3921") == [
+        "AAAA000000000002", "AAAA000000000001", "AAAA000000000003", "AAAA000000000002"]
+
+
+def test_a_taken_id_gets_a_new_one_and_later_events_follow_it(songs):
+    conn = songs
+    conn.execute("INSERT INTO playlists (persistent_id, name) VALUES ('1111111111111111', "
+                 "'Mine')")
+    conn.commit()
+    tv_streaming.apply_events(conn, [
+        playlist_event("playlist_create", 1, playlist="1111111111111111", name="From the TV"),
+        playlist_event("playlist_add", 2, playlist="1111111111111111",
+                       items=["AAAA000000000001"])])
+    assert playlist_ids(conn, "1111111111111111") == []             # (yours, untouched)
+    made = conn.execute("SELECT persistent_id FROM playlists WHERE name = 'From the TV'"
+                        ).fetchone()[0]
+    assert made != "1111111111111111" and playlist_ids(conn, made) == ["AAAA000000000001"]
+
+
+def test_smart_playlists_folders_and_unknown_ids_are_not_changed(songs):
+    conn = songs
+    for pid in ("5A5A5A5A5A5A5A5A", "F0F0F0F0F0F0F0F0", "0000000000000BAD"):
+        assert not tv_streaming.apply_playlist_event(conn, playlist_event(
+            "playlist_add", 1, playlist=pid, items=["AAAA000000000001"]))
+        assert not tv_streaming.apply_playlist_event(conn, playlist_event(
+            "playlist_remove", 2, playlist=pid, position=0, item="AAAA000000000001"))
+    assert not tv_streaming.apply_playlist_event(
+        conn, playlist_event("playlist_rename", 3, playlist="F0F0F0F0F0F0F0F0", name="X"))
+    assert not tv_streaming.apply_playlist_event(
+        conn, playlist_event("playlist_delete", 4, playlist="F0F0F0F0F0F0F0F0"))
+    assert conn.execute("SELECT COUNT(*) FROM playlist_items").fetchone()[0] == 0
+    assert conn.execute("SELECT name FROM playlists WHERE persistent_id = 'F0F0F0F0F0F0F0F0'"
+                        ).fetchone()[0] == "Evenings"
+
+
+def test_rename_and_delete(songs):
+    conn = songs
+    tv_streaming.apply_events(conn, [
+        playlist_event("playlist_create", 1, playlist="2222222222222222", name="Road Trip",
+                       items=["AAAA000000000001"]),
+        playlist_event("playlist_rename", 2, playlist="2222222222222222",
+                       name="Harbor Lights Mix"),
+        playlist_event("playlist_rename", 3, playlist="5A5A5A5A5A5A5A5A", name="Best Of")])
+    names = dict(conn.execute("SELECT persistent_id, name FROM playlists"))
+    assert names["2222222222222222"] == "Harbor Lights Mix" and names["5A5A5A5A5A5A5A5A"] == \
+        "Best Of"
+    tv_streaming.apply_events(conn, [
+        playlist_event("playlist_delete", 4, playlist="2222222222222222"),
+        playlist_event("playlist_delete", 5, playlist="5A5A5A5A5A5A5A5A")])
+    left = {r[0] for r in conn.execute("SELECT persistent_id FROM playlists")}
+    assert left == {"F0F0F0F0F0F0F0F0"}
+    assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 3   # songs stay
+
+
+def test_create_then_delete_in_one_request(songs):
+    conn = songs
+    tv_streaming.apply_events(conn, [
+        playlist_event("playlist_create", 1, playlist="3333333333333333", name="Oops"),
+        playlist_event("playlist_delete", 2, playlist="3333333333333333")])
+    assert conn.execute("SELECT 1 FROM playlists WHERE persistent_id = '3333333333333333'"
+                        ).fetchone() is None
+
+
+def test_removing_a_song_at_its_place_or_where_it_moved(songs):
+    conn = songs
+    pid = "4444444444444444"
+    tv_streaming.apply_events(conn, [playlist_event(
+        "playlist_create", 1, playlist=pid, name="Mix",
+        items=["AAAA000000000001", "AAAA000000000002", "AAAA000000000001", "AAAA000000000003"])])
+    remove = playlist_event("playlist_remove", 2, playlist=pid, position=2,
+                            item="AAAA000000000001")
+    tv_streaming.apply_events(conn, [remove, remove])               # (the repeat: once)
+    assert playlist_ids(conn, pid) == ["AAAA000000000001", "AAAA000000000002",
+                                       "AAAA000000000003"]
+    tv_streaming.apply_events(conn, [playlist_event(                # the place moved
+        "playlist_remove", 3, playlist=pid, position=9, item="AAAA000000000003")])
+    assert playlist_ids(conn, pid) == ["AAAA000000000001", "AAAA000000000002"]
+    assert not tv_streaming.apply_playlist_event(conn, playlist_event(
+        "playlist_remove", 4, playlist=pid, position=0, item="AAAA000000000003"))   # not in it
+
+
+def test_unusable_playlist_events_are_not_counted(streaming):
+    port, tv = streaming["port"], streaming["tv"]
+    good = {"type": "playlist_create", "at": "2026-12-06T20:15:00Z",
+            "event": b64(bytes([20] * 16)), "playlist": "9F8E7D6C5B4A3921", "name": "Friday"}
+    bad = [dict(good, event=b64(bytes([21] * 16)), name=""),
+           dict(good, event=b64(bytes([22] * 16)), name="x" * 101),
+           dict(good, event=b64(bytes([23] * 16)), playlist="not hex"),
+           {"type": "playlist_add", "at": "2026-12-06T20:15:00Z",
+            "event": b64(bytes([24] * 16)), "playlist": "9F8E7D6C5B4A3921"},       # no items
+           {"type": "playlist_remove", "at": "2026-12-06T20:15:00Z",
+            "event": b64(bytes([25] * 16)), "playlist": "9F8E7D6C5B4A3921", "position": -1,
+            "item": "AAAA000000000001"}]
+    status, _, data, _ = ask(port, "POST", "/tv/v1/events", tv, body={"events": [good, *bad]})
+    assert status == 200 and json.loads(data) == {"accepted": 1}
+    tv_streaming.apply_events(streaming["conn"], streaming["events"])
+    status, headers, data, _ = ask(port, "GET", "/tv/v1/library", tv)
+    names = [p["name"] for p in json.loads(data)["playlists"]]
+    assert "Friday" in names                                        # (the version changed)

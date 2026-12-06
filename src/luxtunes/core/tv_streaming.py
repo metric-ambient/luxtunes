@@ -87,6 +87,7 @@ CHUNK = 256 * 1024
 # ahead; writing to it then fails with one of these, which is not a fault.
 HUNG_UP = (ConnectionError, ssl.SSLEOFError, ssl.SSLZeroReturnError, TimeoutError)
 _TV_ID = re.compile(r"^[0-9a-f]{32}$")
+_PLAYLIST_ID = re.compile(r"^[0-9A-Fa-f]{16}$")
 
 MEDIA_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".m4b": "audio/mp4",
                ".m4p": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac",
@@ -484,7 +485,10 @@ def _read_only(db_path: str) -> sqlite3.Connection:
 
 def library_snapshot(conn: sqlite3.Connection) -> dict:
     """The library as the TV is sent it (without the version): items (no file
-    paths), playlists with their items in order, and playlist folders."""
+    paths), playlists with their items in order, and playlist folders. The
+    hidden Library list and the library sections of an imported library
+    (distinguished_kind below 200: Music, Movies, TV Shows...) are left out;
+    imported default smart playlists (200 and up) are ordinary playlists."""
     from luxtunes.core.android.sync import TRACK_COLUMNS
     existing = {row[1] for row in conn.execute("PRAGMA table_info(tracks)")}
     columns = [c for c in TRACK_COLUMNS if c in existing]
@@ -497,6 +501,7 @@ def library_snapshot(conn: sqlite3.Connection) -> dict:
         items.append(item)
     rows = conn.execute("SELECT id, persistent_id, name, is_smart, is_folder, "
                         "parent_persistent_id FROM playlists WHERE is_master = 0 "
+                        "AND (distinguished_kind IS NULL OR distinguished_kind >= 200) "
                         "ORDER BY name COLLATE NOCASE").fetchall()
     folder_ids = {r["persistent_id"] for r in rows if r["is_folder"]}
     folders = [{"id": r["persistent_id"], "name": r["name"],
@@ -553,6 +558,11 @@ def default_art(path: str, size: int) -> tuple[bytes, str] | None:
 
 
 EVENT_TYPES = ("play", "skip", "position", "rating")
+PLAYLIST_EVENTS = ("playlist_create", "playlist_add", "playlist_rename", "playlist_delete",
+                   "playlist_remove")
+FEATURES = ("playlists", "playlist_edits")    # listed by hello: what the TV may send
+MAX_PLAYLIST_NAME = 100
+MAX_PLAYLIST_ITEMS = 20_000
 
 
 def parse_time(text) -> str | None:
@@ -570,14 +580,62 @@ def parse_time(text) -> str | None:
     return min(when, now).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _item_id(value) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 64
+
+
+def playlist_name(value) -> str | None:
+    """A playlist name from the TV: no control characters, 1 to 100
+    characters once trimmed; None if unusable."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(c for c in value if c.isprintable()).strip()
+    return text if 0 < len(text) <= MAX_PLAYLIST_NAME else None
+
+
+def _check_playlist_event(event: dict, kind: str) -> dict | None:
+    """The parts of a playlist event that can be checked without the library:
+    the playlist id (16 hex digits), a name, items, or a place."""
+    playlist = event.get("playlist")
+    if not isinstance(playlist, str) or not _PLAYLIST_ID.match(playlist):
+        return None
+    checked = {"playlist": playlist.upper()}
+    if kind in ("playlist_create", "playlist_rename"):
+        name = playlist_name(event.get("name"))
+        if name is None:
+            return None
+        checked["name"] = name
+    if kind in ("playlist_create", "playlist_add"):
+        items = event.get("items", [] if kind == "playlist_create" else None)
+        if not isinstance(items, list) or len(items) > MAX_PLAYLIST_ITEMS \
+                or not all(_item_id(i) for i in items):
+            return None
+        checked["items"] = list(items)
+    if kind == "playlist_remove":
+        position, item = event.get("position"), event.get("item")
+        if not isinstance(position, int) or isinstance(position, bool) or position < 0 \
+                or not _item_id(item):
+            return None
+        checked.update(position=position, item=item)
+    return checked
+
+
 def check_event(event) -> dict | None:
-    """One event from the TV, checked; None if it cannot be used."""
+    """One event from the TV, checked; None if it cannot be used. A playlist
+    event is checked here for its form only; whether its playlist can be
+    changed is decided when it is applied (apply_events)."""
     if not isinstance(event, dict):
         return None
     kind, item, key = event.get("type"), event.get("id"), event.get("event")
     when = parse_time(event.get("at"))
-    if kind not in EVENT_TYPES or not isinstance(item, str) or not 0 < len(item) <= 64 \
-            or _unb64(key, 16) is None or when is None:
+    if _unb64(key, 16) is None or when is None:
+        return None
+    if kind in PLAYLIST_EVENTS:
+        checked = _check_playlist_event(event, kind)
+        if checked is not None:
+            checked.update(type=kind, event=key, at=when)
+        return checked
+    if kind not in EVENT_TYPES or not _item_id(item):
         return None
     checked = {"type": kind, "id": item, "event": key, "at": when}
     if kind == "position":
@@ -594,17 +652,24 @@ def check_event(event) -> dict | None:
 
 
 def apply_events(conn: sqlite3.Connection, events: list[dict]) -> dict[int, dict]:
-    """Apply checked events to the library (on the window's thread). Returns
-    {track id: the changed fields}, for the song list. Events already applied
-    (by their event id) are skipped."""
+    """Apply checked events to the library (on the window's thread), in order.
+    Returns {track id: the changed fields}, for the song list. Events already
+    applied (by their event id) are skipped."""
     seen = seen_events(conn)
     already = set(seen)
     changed: dict[int, dict] = {}
+    new_ids: dict[str, str] = {}             # a TV's playlist id that was taken -> the one used
     for event in events:
         if event["event"] in already:
             continue
         already.add(event["event"])
         seen.append(event["event"])
+        if event["type"] in PLAYLIST_EVENTS:
+            try:
+                apply_playlist_event(conn, event, new_ids)
+            except sqlite3.Error:
+                log.exception("TV streaming: a playlist change from a TV failed")
+            continue
         row = conn.execute("SELECT id, total_time, bookmarkable FROM tracks "
                            "WHERE persistent_id = ?", (event["id"],)).fetchone()
         if row is None:
@@ -633,6 +698,78 @@ def apply_events(conn: sqlite3.Connection, events: list[dict]) -> dict[int, dict
         changed[track_id] = dict(fields)
     set_setting(conn, SEEN_SETTING, json.dumps(seen[-MAX_SEEN:]))
     return changed
+
+
+def _track_ids(conn: sqlite3.Connection, items: list[str]) -> list[int]:
+    """The library ids of these item ids, in order (repeats kept); item ids the
+    library does not have are left out."""
+    known = {}
+    for pid in {i.upper() for i in items}:
+        row = conn.execute("SELECT id FROM tracks WHERE upper(persistent_id) = ?",
+                           (pid,)).fetchone()
+        if row is not None:
+            known[pid] = row[0]
+    return [known[i.upper()] for i in items if i.upper() in known]
+
+
+def _playlist_row(conn: sqlite3.Connection, pid: str):
+    return conn.execute("SELECT * FROM playlists WHERE upper(persistent_id) = ?",
+                        (pid,)).fetchone()
+
+
+def apply_playlist_event(conn: sqlite3.Connection, event: dict,
+                         new_ids: dict[str, str] | None = None) -> bool:
+    """Apply one checked playlist event. Returns False when it cannot be used:
+    no such playlist, a folder or a library section, or a smart playlist for
+    playlist_add and playlist_remove (a smart playlist may only be renamed or
+    deleted). new_ids: TV ids that were taken by another playlist when created,
+    and the id used instead, so later events for that playlist find it."""
+    from luxtunes.core import library
+    from luxtunes.core.android.changes import editable
+    from luxtunes.core.db import new_persistent_id
+
+    new_ids = new_ids if new_ids is not None else {}
+    kind = event["type"]
+    pid = new_ids.get(event["playlist"], event["playlist"])
+    row = _playlist_row(conn, pid)
+    if kind == "playlist_create":
+        if row is not None:                  # the id is taken: another one (the TV copes)
+            while _playlist_row(conn, pid) is not None:
+                pid = new_persistent_id()
+            new_ids[event["playlist"]] = pid
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO playlists (persistent_id, name, position) VALUES (?, ?, "
+                "(SELECT COALESCE(MAX(position) + 1, 0) FROM playlists))", (pid, event["name"]))
+        library.add_to_playlist(conn, cursor.lastrowid, _track_ids(conn, event["items"]))
+        return True
+    if row is None or not editable(row):
+        return False
+    if kind == "playlist_rename":
+        library.rename_playlist(conn, row["id"], event["name"])
+        return True
+    if kind == "playlist_delete":
+        library.delete_playlist(conn, row["id"])
+        return True
+    if row["is_smart"]:
+        return False
+    if kind == "playlist_add":
+        library.add_to_playlist(conn, row["id"], _track_ids(conn, event["items"]))
+        return True
+    # playlist_remove: the entry at that place if it holds the item, else the
+    # first entry with the item.
+    wanted = _track_ids(conn, [event["item"]])
+    if not wanted:
+        return False
+    entries = conn.execute("SELECT position, track_id FROM playlist_items WHERE "
+                           "playlist_id = ? ORDER BY position", (row["id"],)).fetchall()
+    at = event["position"]
+    if not (at < len(entries) and entries[at][1] == wanted[0]):
+        at = next((i for i, entry in enumerate(entries) if entry[1] == wanted[0]), None)
+        if at is None:
+            return False
+    library.remove_from_playlist(conn, row["id"], [entries[at][0]])
+    return True
 
 
 class _StreamHandler(_Handler):
@@ -813,7 +950,8 @@ class StreamServer:
     def hello(self) -> dict:
         from luxtunes import __version__
         return {"protocol": PROTOCOL, "computer": computer_name(),
-                "library": self.library_name(), "app": f"LuxTunes {__version__}"}
+                "library": self.library_name(), "app": f"LuxTunes {__version__}",
+                "features": list(FEATURES)}
 
     def _snapshot(self) -> tuple[str, dict]:
         stamp = []
