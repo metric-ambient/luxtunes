@@ -184,15 +184,34 @@ def test_saving_a_mix_keeps_what_it_starts_from_once(tmp_path):
     assert radio.load_mix(conn, mix_id)["discover"] is False
 
 
-def test_opening_a_saved_mix_starts_it_fresh(tmp_path):
+def test_opening_a_saved_mix_goes_back_to_its_songs(tmp_path):
     conn = small_library(tmp_path)
     seed = song(conn, "Metalcore song 4")
-    mix_id = radio.add_mix(conn, "song", seed["persistent_id"], "Metalcore song 4", True)
+    radio.start(conn, "song", seed, discover=True, rng=random.Random(3))
+    mix_id, _ = radio.save_mix(conn)
+    radio.extend(conn, rng=random.Random(4))                 # it grows: kept with the mix
+    radio.remove(conn, [radio.current(conn).track_ids[2]])   # and loses one: kept too
+    songs = radio.current(conn).track_ids
     radio.rename_mix(conn, mix_id, "Night Drive")
-    r = radio.start_mix(conn, mix_id, rng=random.Random(3))
-    assert r.title == "Night Drive Radio" and r.discover and r.kind == "song"
-    assert radio.tracks(conn)[0]["id"] == seed["id"]
+    radio.start(conn, "artist", song(conn, "Emo song 1"), rng=random.Random(5))   # another one
+    assert radio.current_mix(conn) is None
+    r = radio.start_mix(conn, mix_id, rng=random.Random(6))
+    assert r.title == "Night Drive Radio" and r.discover and r.track_ids == songs
     assert radio.current_mix(conn)["id"] == mix_id
+    added = radio.extend(conn, rng=random.Random(7))         # and carries on from there
+    assert added and not set(added) & set(songs)
+    assert radio.Radio.from_json(radio.load_mix(conn, mix_id)["state"]).track_ids == \
+        songs + added
+
+
+def test_a_mix_made_on_the_phone_starts_fresh_once(tmp_path):
+    conn = small_library(tmp_path)
+    seed = song(conn, "Jazz song 5")
+    mix_id = radio.add_mix(conn, "song", seed["persistent_id"], "Jazz song 5")
+    first = radio.start_mix(conn, mix_id, rng=random.Random(1))
+    assert first.track_ids[0] == seed["id"] and len(first.track_ids) > 1
+    radio.forget(conn)
+    assert radio.start_mix(conn, mix_id, rng=random.Random(2)).track_ids == first.track_ids
 
 
 def test_names_never_end_in_radio_twice(tmp_path):

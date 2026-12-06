@@ -3012,10 +3012,14 @@ def test_radio_screens(window, monkeypatch):
     assert [a.text() for a in menu.actions()] == ["Rename…", "Delete"]
     menu.deleteLater()
     window.show_source(SOURCE_MUSIC)
-    window.show_source(("radio_mix", mix["id"]))             # choosing it starts it fresh
+    songs = radio.current(window.conn).track_ids
+    window._start_radio("song", seed)                        # another radio meanwhile
+    window.show_source(SOURCE_MUSIC)
+    window.show_source(("radio_mix", mix["id"]))             # back to the saved mix's songs
     app.processEvents()
     assert window._current_source == SOURCE_RADIO
     assert radio.current(window.conn).title == "Night Drive Radio"
+    assert radio.current(window.conn).track_ids == songs
     assert window.radio_bar.save.text() == "Saved"
     window._show_radio_likes()
     app.processEvents()
@@ -3510,7 +3514,8 @@ def test_new_layout_tabs_media_bar_and_art_corner(window):
     # sidebar shows only the playlists.
     shown = [window.sidebar.topLevelItem(i).text(0) for i in range(window.sidebar.topLevelItemCount())
              if not window.sidebar.topLevelItem(i).isHidden()]
-    assert shown == ["PLAYLISTS"]
+    assert shown[:2] == ["SMART PLAYLISTS", "PLAYLISTS"] and set(shown) <= {
+        "SMART PLAYLISTS", "PLAYLISTS", "RADIO MIXES"}
     window.up_next_button.click()
     app.processEvents()
     assert window._current_source == SOURCE_UP_NEXT and window.up_next_button.isChecked()

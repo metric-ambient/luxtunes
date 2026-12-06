@@ -5994,8 +5994,9 @@ class MainWindow(QMainWindow):
         self._play_new_radio(started)
 
     def _open_mix(self, mix_id: int):
-        """RADIO MIXES → a saved mix: a fresh mix from it, as if started from the
-        song's menu. A mix whose song is gone only says so."""
+        """RADIO MIXES → a saved mix: it becomes the current radio, with its own
+        songs as they were (it keeps growing as it plays), shown under PLAYING →
+        Radio Mix. A mix whose song is gone only says so."""
         mix = radio.load_mix(self.conn, mix_id)
         if mix is None or mix["seed"] is None:
             if mix is not None:
@@ -6012,15 +6013,23 @@ class MainWindow(QMainWindow):
             started = radio.start_mix(self.conn, mix_id)
         finally:
             QApplication.restoreOverrideCursor()
-        if started is not None:
-            self._play_new_radio(started)
+        if started is None:
+            return
+        if self._playing_source == SOURCE_RADIO:
+            self._playing_source = None              # (the old mix's song plays on)
+        self._show_new_radio()
 
-    def _play_new_radio(self, started):
-        """A radio just started: shown under PLAYING → Radio Mix, playing from the top."""
+    def _show_new_radio(self):
+        """Another radio is the current one: shown under PLAYING → Radio Mix,
+        from the top."""
         self._current_source = None                  # a new radio: no search, from the top
         self.sidebar.select_source(SOURCE_RADIO)
         if self._current_source != SOURCE_RADIO:     # (Radio was already selected)
             self.show_source(SOURCE_RADIO)
+
+    def _play_new_radio(self, started):
+        """A radio just started: shown under PLAYING → Radio Mix, playing from the top."""
+        self._show_new_radio()
         if len(started.track_ids) <= 1:
             self.statusBar().showMessage(
                 "Not many related songs were found. Giving songs a genre helps Radio Mix find more.", 8000)

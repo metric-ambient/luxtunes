@@ -74,8 +74,10 @@ lacked the smart playlist rules, the extra song details, and the reference table
 
 ### Saved Radio Mixes
 
-`radio_mixes` (LuxTunes 0.9.11 and newer) lists every saved Radio Mix. A saved mix is what
-a Radio Mix starts from, not a list of songs: opening one starts a fresh mix from it.
+`radio_mixes` (LuxTunes 0.9.11 and newer) lists every saved Radio Mix: what each one starts
+from. Its songs are not part of it: each device keeps a saved mix's songs itself, and goes
+back to them when the mix is opened; a mix made on the other device starts fresh there the
+first time, and keeps its songs from then on.
 
 - `persistent_id`: 16 hexadecimal digits.
 - `name`: stored without the " Radio" ending, which is added wherever the mix is shown

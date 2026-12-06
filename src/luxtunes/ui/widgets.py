@@ -428,8 +428,8 @@ IS_FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class Sidebar(QTreeWidget):
-    """LIBRARY / PLAYING / DEVICES / RADIO MIXES / PLAYLISTS. Emits the chosen
-    source: ("library", "music"), ("library", "movie"), ("queue", "up_next"),
+    """LIBRARY / PLAYING / DEVICES (hidden: tabs and buttons choose them), then
+    SMART PLAYLISTS / PLAYLISTS / RADIO MIXES. Emits the chosen source: ("library", "music"), ("library", "movie"), ("queue", "up_next"),
     ("radio", "current"), ("device", <key>), ("radio_mix", <id>) (a saved
     Radio Mix: choosing one starts it) or ("playlist", <id>)."""
 
@@ -442,7 +442,7 @@ class Sidebar(QTreeWidget):
     device_renamed = Signal(str, str)       # device key, new name
     eject_requested = Signal(str)           # device key (the eject button next to an iPod)
     new_playlist_requested = Signal()       # the + beside PLAYLISTS
-    new_smart_playlist_requested = Signal()  # the bolt beside PLAYLISTS
+    new_smart_playlist_requested = Signal()  # the bolt beside SMART PLAYLISTS
     new_folder_requested = Signal()          # the folder beside PLAYLISTS
     playlist_moved = Signal(int, object)     # playlist id, folder id (None: the top level)
     folders_folded = Signal()                # a folder was folded shut or opened (remembered)
@@ -489,6 +489,7 @@ class Sidebar(QTreeWidget):
         self._press_pos = None
         self._drop_target: QTreeWidgetItem | None = None
         self._playlists_section: QTreeWidgetItem | None = None
+        self._smart_section: QTreeWidgetItem | None = None
         # Folders folded shut by a click on their icon (playlist ids), kept when
         # the list is rebuilt, and remembered by the main window for next time.
         self.collapsed_folders: set[int] = set()
@@ -547,6 +548,49 @@ class Sidebar(QTreeWidget):
                 self._item(section, name, ("device", key), icon,
                            editable=not (is_cd or network))
 
+        # SMART PLAYLISTS (smart playlists not in a folder), then PLAYLISTS (the
+        # rest, and every folder with what is in it), then RADIO MIXES.
+        smart_section = self._section("SMART PLAYLISTS")
+        self._smart_section = smart_section
+        self._add_header_buttons(smart_section, (
+            ("bolt", "New Smart Playlist…", self.new_smart_playlist_requested),))
+        section = self._section("PLAYLISTS")
+        self._playlists_section = section
+        self._add_header_buttons(section, (
+            ("plus", "New Playlist", self.new_playlist_requested),
+            ("folder_plus", "New Playlist Folder", self.new_folder_requested)))
+        shown = [p for p in playlists
+                 if p["distinguished_kind"] not in library.LIBRARY_SECTION_KINDS
+                 and p["distinguished_kind"] not in library.UNSUPPORTED_KINDS]
+        folder_ids = {p["persistent_id"] for p in shown if p["is_folder"]}
+        # Folders first, each once the folder it is in has its place (a folder
+        # in a folder that is not there goes to the top level).
+        folders = [p for p in shown if p["is_folder"]]
+        placed: set[str] = set()
+        ordered = []
+        while folders:
+            ready = [p for p in folders if p["parent_persistent_id"] not in folder_ids
+                     or p["parent_persistent_id"] in placed]
+            if not ready:                            # (a loop of folders: the top level)
+                ready = folders[:1]
+            for p in ready:
+                placed.add(p["persistent_id"])
+                ordered.append(p)
+            folders = [p for p in folders if p["persistent_id"] not in placed]
+        by_persistent_id = {}
+        for p in ordered + [p for p in shown if not p["is_folder"]]:
+            parent = by_persistent_id.get(p["parent_persistent_id"])
+            if parent is None:
+                parent = smart_section if p["is_smart"] and not p["is_folder"] else section
+            mine = library.is_user_playlist(p)
+            renamable = mine or bool(p["is_folder"]) or bool(p["is_smart"] and not p["distinguished_kind"])
+            item = self._item(parent, p["name"], ("playlist", p["id"]), playlist_icon(p),
+                              droppable=mine, editable=renamable)
+            item.setData(0, IS_FOLDER_ROLE, bool(p["is_folder"]))
+            if p["is_folder"]:              # opened, folded and renamed, never chosen
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            by_persistent_id[p["persistent_id"]] = item
+
         if radio_mixes:     # saved Radio Mixes: {"id", "name", "seed"} (seed None: song gone)
             from luxtunes.core.radio import shown_name
             section = self._section("RADIO MIXES")
@@ -557,24 +601,6 @@ class Sidebar(QTreeWidget):
                     item.setForeground(0, self.palette().color(
                         QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
                     item.setToolTip(0, "Its song is no longer in the library")
-
-        section = self._section("PLAYLISTS")
-        self._playlists_section = section
-        self._add_playlist_buttons(section)
-        by_persistent_id = {}
-        for p in playlists:
-            kind = p["distinguished_kind"]
-            if kind in library.LIBRARY_SECTION_KINDS or kind in library.UNSUPPORTED_KINDS:
-                continue
-            parent = by_persistent_id.get(p["parent_persistent_id"], section)
-            mine = library.is_user_playlist(p)
-            renamable = mine or bool(p["is_folder"]) or bool(p["is_smart"] and not p["distinguished_kind"])
-            item = self._item(parent, p["name"], ("playlist", p["id"]), playlist_icon(p),
-                              droppable=mine, editable=renamable)
-            item.setData(0, IS_FOLDER_ROLE, bool(p["is_folder"]))
-            if p["is_folder"]:              # opened, folded and renamed, never chosen
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-            by_persistent_id[p["persistent_id"]] = item
 
         if not self.show_icons:
             stack = [self.topLevelItem(i) for i in range(self.topLevelItemCount())]
@@ -594,10 +620,9 @@ class Sidebar(QTreeWidget):
             stack.extend(item.child(i) for i in range(item.childCount()))
         self.blockSignals(False)
 
-    def _add_playlist_buttons(self, section: QTreeWidgetItem):
-        """+ (New Playlist), a bolt (New Smart Playlist, in the accent, as smart
-        playlists are) and a folder (New Playlist Folder) at the right of the
-        PLAYLISTS heading."""
+    def _add_header_buttons(self, section: QTreeWidgetItem, buttons):
+        """Buttons at the right of a heading: (shape, tip, signal) each. The bolt
+        (New Smart Playlist) is in the accent, as smart playlists are."""
         from luxtunes.ui import line_icons, theme
         holder = QWidget()
         row = QHBoxLayout(holder)
@@ -605,11 +630,7 @@ class Sidebar(QTreeWidget):
         row.setSpacing(2)
         row.addStretch(1)
         color = theme.current["text"]
-        for shape, tip, signal in (("plus", "New Playlist", self.new_playlist_requested),
-                                   ("bolt", "New Smart Playlist…",
-                                    self.new_smart_playlist_requested),
-                                   ("folder_plus", "New Playlist Folder",
-                                    self.new_folder_requested)):
+        for shape, tip, signal in buttons:
             button = QToolButton()
             button.setObjectName("sidebarHeaderButton")
             button.setIcon(line_icons.icon(
@@ -658,7 +679,7 @@ class Sidebar(QTreeWidget):
         item = self.itemAt(pos)
         if item is None:                              # below the last playlist
             return True, None
-        if item is self._playlists_section:
+        if item is self._playlists_section or item is self._smart_section:
             return True, None
         source = item.data(0, Qt.ItemDataRole.UserRole)
         if not source or source[0] != "playlist":

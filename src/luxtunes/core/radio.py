@@ -19,11 +19,14 @@ this computer; nothing is saved but the radio itself and your likes):
   keeps a song off radios near those genres (and counts against it on
   others); a like favours it on radios near them. Discover keeps them too.
 
-A Radio Mix you like can be saved (save_mix): what it starts from (its kind,
-its seed song, and Discover) is kept under RADIO MIXES, not its songs, so
-opening it again (start_mix) makes a fresh mix that keeps growing. A saved
-mix's name is stored without the " Radio" ending, which is added wherever it
-is shown (shown_name).
+A Radio Mix you like can be saved (save_mix) under RADIO MIXES: what it
+starts from (its kind, its seed song, and Discover) and the mix itself (its
+songs, in order). Opening it again (start_mix) goes back to those songs, and
+the mix keeps growing from where it was; while it is the current radio,
+whatever happens to it (more songs, songs taken off, Refresh) is kept with
+it. A saved mix made elsewhere (on the phone) without its songs starts fresh
+the first time. A saved mix's name is stored without the " Radio" ending,
+which is added wherever it is shown (shown_name).
 
 A radio starts with RADIO_SIZE songs and grows by TOP_UP whenever play gets
 within TOP_UP_WHEN songs of the end, never repeating a song. Songs that are
@@ -80,6 +83,7 @@ class Radio:
     genre_ids: list[int]        # the catalogue genres it's built around
     track_ids: list[int] = field(default_factory=list)
     discover: bool = False
+    mix: str | None = None      # the saved mix this radio is (its persistent id), if any
 
     @property
     def name(self) -> str:
@@ -89,7 +93,7 @@ class Radio:
     def to_json(self) -> str:
         return json.dumps({"kind": self.kind, "seed": self.seed_id, "title": self.title,
                            "genres": _genre_ids_out(self.genre_ids), "tracks": self.track_ids,
-                           "discover": self.discover})
+                           "discover": self.discover, "mix": self.mix})
 
     @classmethod
     def from_json(cls, text: str | None) -> "Radio | None":
@@ -97,9 +101,11 @@ class Radio:
             d = json.loads(text) if text else None
             if not d or d.get("kind") not in KINDS:
                 return None
+            mix = d.get("mix")
             return cls(d["kind"], int(d["seed"]), str(d["title"]),
                        _genre_ids_in(d.get("genres", [])),
-                       [int(t) for t in d.get("tracks", [])], bool(d.get("discover")))
+                       [int(t) for t in d.get("tracks", [])], bool(d.get("discover")),
+                       str(mix) if mix else None)
         except (ValueError, KeyError, TypeError):
             return None
 
@@ -132,7 +138,13 @@ def forget(conn: sqlite3.Connection) -> None:
 
 
 def _save(conn: sqlite3.Connection, radio: Radio | None) -> None:
-    set_setting(conn, STATE, radio.to_json() if radio else None)
+    """The current radio; a saved mix it is keeps the same (its songs and genres)."""
+    state = radio.to_json() if radio else None
+    set_setting(conn, STATE, state)
+    if radio is not None and radio.mix:
+        with conn:
+            conn.execute("UPDATE radio_mixes SET state = ? WHERE upper(persistent_id) = ?",
+                         (state, radio.mix.upper()))
 
 
 def tracks(conn: sqlite3.Connection) -> list[dict]:
@@ -200,7 +212,7 @@ def refresh(conn: sqlite3.Connection, discover: bool | None = None,
     if seed is None:
         return None
     radio = Radio(old.kind, old.seed_id, old.title, [],
-                  discover=old.discover if discover is None else discover)
+                  discover=old.discover if discover is None else discover, mix=old.mix)
     return _fill(conn, radio, rng)
 
 
@@ -275,10 +287,17 @@ def _seed_pid(conn, track_id: int) -> str | None:
 
 
 def current_mix(conn: sqlite3.Connection) -> dict | None:
-    """The saved mix the current radio is (the same kind and seed song), if any."""
+    """The saved mix the current radio is (saved from it, or opened), if any."""
     radio = current(conn)
-    if radio is None:
+    if radio is None or not radio.mix:
         return None
+    row = conn.execute("SELECT * FROM radio_mixes WHERE upper(persistent_id) = ?",
+                       (radio.mix.upper(),)).fetchone()
+    return _mix(conn, row) if row else None
+
+
+def _same_start(conn, radio: Radio) -> dict | None:
+    """A saved mix with the same kind and seed song as this radio."""
     pid = _seed_pid(conn, radio.seed_id)
     row = conn.execute("SELECT * FROM radio_mixes WHERE kind = ? AND "
                        "upper(seed_persistent_id) = upper(?) ORDER BY id",
@@ -287,9 +306,11 @@ def current_mix(conn: sqlite3.Connection) -> dict | None:
 
 
 def add_mix(conn: sqlite3.Connection, kind: str, seed_pid: str, name: str,
-            discover: bool = False, persistent_id: str | None = None) -> int:
+            discover: bool = False, persistent_id: str | None = None,
+            state: str | None = None) -> int:
     """Store a saved mix. persistent_id: one to keep (a new one if it is
-    taken, or none given). Returns its id."""
+    taken, or none given). state: the mix itself (a radio's JSON), if known.
+    Returns its id."""
     from luxtunes.core.db import new_persistent_id
     if kind not in KINDS:
         raise ValueError(kind)
@@ -301,26 +322,31 @@ def add_mix(conn: sqlite3.Connection, kind: str, seed_pid: str, name: str,
     with conn:
         cursor = conn.execute(
             "INSERT INTO radio_mixes (persistent_id, name, kind, seed_persistent_id, discover, "
-            "date_added, date_modified) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "date_added, date_modified, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (pid, name, kind, seed_pid.upper() if seed_pid else None, int(bool(discover)),
-             now, now))
+             now, now, state))
     return cursor.lastrowid
 
 
 def save_mix(conn: sqlite3.Connection) -> tuple[int | None, bool]:
-    """Save Mix: keep the current radio as a saved mix. Returns (its id, True)
-    when saved now, (the saved one's id, False) when it was already saved,
-    and (None, False) with no radio."""
+    """Save Mix: keep the current radio (what it starts from, and its songs) as
+    a saved mix, which then follows it. Returns (its id, True) when saved now,
+    (the saved one's id, False) when it is saved already (or one with the same
+    kind and seed song is), and (None, False) with no radio."""
     radio = current(conn)
     if radio is None:
         return None, False
-    already = current_mix(conn)
+    already = current_mix(conn) or _same_start(conn, radio)
     if already is not None:
         return already["id"], False
     pid = _seed_pid(conn, radio.seed_id)
     if pid is None:
         return None, False
-    return add_mix(conn, radio.kind, pid, radio.name or radio.title, radio.discover), True
+    mix_id = add_mix(conn, radio.kind, pid, radio.name or radio.title, radio.discover)
+    radio.mix = conn.execute("SELECT persistent_id FROM radio_mixes WHERE id = ?",
+                             (mix_id,)).fetchone()[0]
+    _save(conn, radio)
+    return mix_id, True
 
 
 def default_mix_name(mix: dict) -> str:
@@ -367,13 +393,27 @@ def set_mix_discover(conn: sqlite3.Connection, discover: bool) -> None:
 
 def start_mix(conn: sqlite3.Connection, mix_id: int,
               rng: random.Random | None = None) -> Radio | None:
-    """Open a saved mix: a fresh radio from what it starts from, replacing the
-    current one. None when the mix or its song is gone."""
+    """Open a saved mix as the current radio: its own songs, as they were (a
+    mix without them, made on the phone, starts fresh). None when the mix or
+    its song is gone."""
     mix = load_mix(conn, mix_id)
     if mix is None or mix["seed"] is None:
         return None
-    return start(conn, mix["kind"], mix["seed"], mix["discover"], rng,
-                 title=shown_name(mix["name"]))
+    saved = Radio.from_json(mix.get("state"))
+    if saved is not None and saved.kind == mix["kind"] and saved.track_ids:
+        saved.seed_id = mix["seed"]["id"]
+        saved.title = shown_name(mix["name"])
+        saved.discover = mix["discover"]          # (it may have changed on the phone)
+        saved.mix = mix["persistent_id"]
+        if not saved.genre_ids:
+            saved.genre_ids = seed_genres(seed_tracks(
+                borrowed_genres(library.load_tracks(conn, media_kind="music")),
+                saved.kind, mix["seed"]))
+        _save(conn, saved)
+        return saved
+    radio = Radio(mix["kind"], int(mix["seed"]["id"]), shown_name(mix["name"]), [],
+                  discover=mix["discover"], mix=mix["persistent_id"])
+    return _fill(conn, radio, rng)
 
 
 # ---- Which songs ---------------------------------------------------------------------

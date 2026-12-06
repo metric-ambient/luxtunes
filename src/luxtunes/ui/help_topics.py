@@ -80,7 +80,8 @@ playlists, plays, and ratings. A song with no genre counts as having its artist'
 genre.</li>
 <li>The mix keeps adding songs as it plays, so it never runs out. It starts empty each time
 LuxTunes opens: to keep one, click <b>Save Mix</b>. Saved mixes are listed under
-<b>RADIO MIXES</b> in the sidebar; choose one to start a fresh mix from it. Right-click one
+<b>RADIO MIXES</b> in the sidebar; choose one to go back to its songs, and it keeps growing
+from there as it plays. Right-click one
 to rename or delete it. Saved mixes sync with the LuxTunes app on your phone.</li>
 <li>Beside each song, <b>♥</b> likes it for mixes like this one, and <b>⊘</b> skips it and
 keeps it off them. Click again to undo.</li>
@@ -142,15 +143,18 @@ your songs in the background.</li>
 
     ("Playlists", "Make and fill your own lists", """
 <ul>
-<li>The buttons beside <b>PLAYLISTS</b> make a new playlist (<b>+</b>), smart playlist (the
-bolt), or playlist folder (the folder). They're also in the File menu: <b>New Playlist</b>
-(Ctrl+N), <b>New Playlist from Selection</b> (Ctrl+Shift+N), <b>New Smart Playlist…</b>, and
-<b>New Playlist Folder</b>. If the playlists are hidden, they open.</li>
+<li>Smart playlists have their own section at the top of the sidebar, <b>SMART
+PLAYLISTS</b>, and saved Radio Mixes theirs at the bottom, <b>RADIO MIXES</b>.</li>
+<li>The bolt beside <b>SMART PLAYLISTS</b> makes a new smart playlist; the buttons beside
+<b>PLAYLISTS</b> make a new playlist (<b>+</b>) or playlist folder (the folder). They're
+also in the File menu: <b>New Playlist</b> (Ctrl+N), <b>New Playlist from Selection</b>
+(Ctrl+Shift+N), <b>New Smart Playlist…</b>, and <b>New Playlist Folder</b>. If the
+playlists are hidden, they open.</li>
 <li>Drag songs onto a playlist, right-click → <b>Add to Playlist</b>, or copy and paste
 them. If some are already in it, LuxTunes asks whether to add them again.</li>
 <li><b>Folders:</b> drag a playlist onto a folder to put it inside, and onto
-<b>PLAYLISTS</b> to take it out again. Click a folder to fold its playlists away or show
-them again (its icon does that every time). Click its name a second time to rename it, or
+<b>PLAYLISTS</b> to take it out again (a smart playlist in a folder stays in it). Click a
+folder to fold its playlists away or show them again (its icon does that every time). Click its name a second time to rename it, or
 right-click it to rename or delete it; deleting a folder keeps its playlists.</li>
 <li>Double-click a playlist to rename it. Deleting a playlist never deletes its songs.</li>
 </ul>"""),
