@@ -65,10 +65,11 @@ shows, and remembers its fingerprint `fp_computer`.
    ```
    Answer (200):
    ```json
-   {"pairing": "<16 random bytes, Base64>", "computer": "Example PC",
-    "nonce": "<16 random bytes, Base64>", "salt": "<16 random bytes, Base64>",
-    "iterations": 100000}
+   {"pairing": "<16 random bytes, Base64>", "nonce": "<16 random bytes, Base64>",
+    "salt": "<16 random bytes, Base64>", "iterations": 100000}
    ```
+   This answer says nothing about the computer: its name comes only with its proof, in
+   step 3, after the TV has proved it has the code.
    Other answers: 409 `{"error": "not pairing"}` (no valid code); 400 `{"error": "protocol",
    "protocol": 1}`; 400 `{"error": "unreadable"}` or `{"error": "certificate"}`;
    403 `{"error": "not a tv"}` (a certificate known as a phone's).

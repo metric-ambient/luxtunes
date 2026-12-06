@@ -14,7 +14,9 @@ code expires or is used):
      Crockford's Base32 alphabet (50 bits), valid for CODE_TIME seconds.
   2. The TV connects over TLS 1.3 (without a certificate of its own on this
      port), sends its certificate and a random nonce (start), and gets the
-     computer's nonce, a salt and the number of PBKDF2 rounds.
+     computer's nonce, a salt and the number of PBKDF2 rounds. Nothing about
+     the computer is sent before the TV has proved it has the code: its name
+     comes with the computer's own proof (finish).
   3. Both sides derive K = PBKDF2-HMAC-SHA256(code, salt, ROUNDS) and HMAC
      the transcript T (a label, both certificates' fingerprints, both nonces).
      The TV sends its proof first (finish); only if it is right does the
@@ -361,7 +363,7 @@ class PairingSession:
             self.pending = {"pairing": pairing, "id": tv_id, "name": clean_name(tv.get("name")),
                             "cert": pem, "fingerprint": fp_tv, "nonce_tv": nonce,
                             "nonce_computer": nonce_computer}
-            return 200, {"pairing": _b64(pairing), "computer": computer_name(),
+            return 200, {"pairing": _b64(pairing),
                          "nonce": _b64(nonce_computer), "salt": _b64(self.salt),
                          "iterations": self.rounds}
 

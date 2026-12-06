@@ -80,11 +80,13 @@ def test_a_tv_pairs_with_the_right_code(identities):
     session = tv_streaming.PairingSession(fp_computer, on_paired=got.append, rounds=1000)
     status, answer = session.start(start_body(tv_pem))
     assert status == 200 and answer["iterations"] == 1000
+    assert "computer" not in answer                  # (nothing about it before the proof)
     mine = tv_proof(answer, session.code, fp_computer, fp_tv, bytes([1] * 16))
     status, done = session.finish({"pairing": answer["pairing"], "proof": b64(mine)})
     assert status == 200
     assert base64.b64decode(done["proof"]) == tv_proof(answer, session.code, fp_computer, fp_tv,
                                                        bytes([1] * 16), "computer")
+    assert done["computer"] == tv_streaming.computer_name()
     assert got == [{"id": "ab" * 16, "name": "Living Room TV", "cert": tv_pem,
                     "fingerprint": fp_tv}]
     assert session.done and not session.open()
