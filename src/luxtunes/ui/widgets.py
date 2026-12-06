@@ -428,13 +428,15 @@ IS_FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class Sidebar(QTreeWidget):
-    """LIBRARY / PLAYING / DEVICES / PLAYLISTS. Emits the chosen source:
-    ("library", "music"), ("library", "movie"), ("queue", "up_next"), ("radio", "current"),
-    ("device", <key>) or ("playlist", <id>)."""
+    """LIBRARY / PLAYING / DEVICES / RADIO MIXES / PLAYLISTS. Emits the chosen
+    source: ("library", "music"), ("library", "movie"), ("queue", "up_next"),
+    ("radio", "current"), ("device", <key>), ("radio_mix", <id>) (a saved
+    Radio Mix: choosing one starts it) or ("playlist", <id>)."""
 
     source_selected = Signal(object)
     tracks_dropped = Signal(object, list)   # target source, track ids
     playlist_renamed = Signal(int, str)     # playlist id, new name
+    mix_renamed = Signal(int, str)          # saved Radio Mix id, new name (as typed)
     menu_requested = Signal(object, object)  # source, global position (right-click)
     delete_requested = Signal(object)       # source (Delete key)
     device_renamed = Signal(str, str)       # device key, new name
@@ -496,7 +498,8 @@ class Sidebar(QTreeWidget):
 
     def populate(self, playlists: list[dict], has_movies: bool, section_color, queue_length=0,
                  devices: list[tuple[str, str]] = (), has_tv_shows: bool = False,
-                 has_podcasts: bool = False, has_audiobooks: bool = False):
+                 has_podcasts: bool = False, has_audiobooks: bool = False,
+                 radio_mixes: list[dict] = ()):
         self.blockSignals(True)
         self.clear()
         self._folder_press = self._folder_clicked = None      # (those items are gone)
@@ -543,6 +546,17 @@ class Sidebar(QTreeWidget):
                     phone_icon() if key.startswith("android:") or network else device_icon()
                 self._item(section, name, ("device", key), icon,
                            editable=not (is_cd or network))
+
+        if radio_mixes:     # saved Radio Mixes: {"id", "name", "seed"} (seed None: song gone)
+            from luxtunes.core.radio import shown_name
+            section = self._section("RADIO MIXES")
+            for mix in radio_mixes:
+                item = self._item(section, shown_name(mix["name"]), ("radio_mix", mix["id"]),
+                                  radio_icon())
+                if mix.get("seed") is None:
+                    item.setForeground(0, self.palette().color(
+                        QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
+                    item.setToolTip(0, "Its song is no longer in the library")
 
         section = self._section("PLAYLISTS")
         self._playlists_section = section
@@ -743,7 +757,9 @@ class Sidebar(QTreeWidget):
         item = self.itemAt(pos)
         source = item.data(0, Qt.ItemDataRole.UserRole) if item else None
         if source is not None:
-            if not item.data(0, IS_FOLDER_ROLE):      # (a folder is never chosen as a screen)
+            # (A folder is never chosen as a screen, and choosing a saved Radio
+            # Mix starts it.)
+            if not item.data(0, IS_FOLDER_ROLE) and source[0] != "radio_mix":
                 self.setCurrentItem(item)
             self.menu_requested.emit(source, self.viewport().mapToGlobal(pos))
 
@@ -929,7 +945,17 @@ class Sidebar(QTreeWidget):
 
     def rename_source(self, source):
         """Open the in-place name editor with the whole name selected (new
-        playlists), scrolled into view (and its folders opened) first."""
+        playlists), scrolled into view (and its folders opened) first. A saved
+        Radio Mix is edited without choosing it (that would start it)."""
+        if source and source[0] == "radio_mix":
+            item = self._item_for(source)
+            if item is not None:
+                self.blockSignals(True)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+                self.blockSignals(False)
+                self.scrollToItem(item)
+                self.editItem(item, 0)
+            return
         if self.select_source(source):
             item = self.currentItem()
             parent = item.parent()
@@ -944,6 +970,8 @@ class Sidebar(QTreeWidget):
         source = item.data(0, Qt.ItemDataRole.UserRole)
         if source and source[0] == "playlist" and item.flags() & Qt.ItemFlag.ItemIsEditable:
             self.playlist_renamed.emit(source[1], item.text(0))
+        elif source and source[0] == "radio_mix" and item.flags() & Qt.ItemFlag.ItemIsEditable:
+            self.mix_renamed.emit(source[1], item.text(0))
         elif source and source[0] == "device":
             self.device_renamed.emit(source[1], item.text(0))
 

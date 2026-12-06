@@ -323,7 +323,7 @@ def test_playlists_made_changed_and_deleted_on_the_phone(tmp_path):
         assert out.execute("SELECT name FROM playlists WHERE id = '9F8E7D6C5B4A3921'"
                            ).fetchone() == ("Road Trip",)
     assert json.loads((root / "changes.json").read_text(encoding="utf-8")) == \
-        {"version": 2, "tracks": [], "playlists": []}
+        {"version": 2, "tracks": [], "playlists": [], "radio_mixes": []}
     assert conn.execute("SELECT play_count FROM tracks WHERE name = 'Rovers'").fetchone()[0] == 1
 
 
@@ -396,7 +396,7 @@ def test_version_1_files_still_work_and_new_plays_arent_lost(tmp_path):
     run(conn, phone)
     assert conn.execute("SELECT play_count FROM tracks WHERE name = 'Rovers'").fetchone()[0] == 2
     assert json.loads((root / "changes.json").read_text(encoding="utf-8")) == \
-        {"version": 2, "tracks": [], "playlists": []}
+        {"version": 2, "tracks": [], "playlists": [], "radio_mixes": []}
     # The phone wrote again between reading and emptying: only the new plays stay.
     merged = changes.PhoneChanges(text="old", raw_tracks=[{"id": rovers, "plays": 2}])
     later = json.dumps({"version": 2, "tracks": [{"id": rovers, "plays": 3}]})
@@ -446,7 +446,7 @@ def test_stopping_still_leaves_a_database_for_the_songs_copied(tmp_path):
     assert (root / "Playlists").is_dir()
     # A player on the phone gets a changes.json to fill in, even on a first sync.
     assert json.loads((root / "changes.json").read_text(encoding="utf-8")) == \
-        {"version": 2, "tracks": [], "playlists": []}
+        {"version": 2, "tracks": [], "playlists": [], "radio_mixes": []}
     assert settings.load_device(conn, phone.key).last_sync is None    # not a finished sync
 
 
@@ -1615,3 +1615,88 @@ def test_a_song_added_on_the_phone_and_already_here_is_no_problem(tmp_path):
                         (NEW_ID,)).fetchone()[0] == 0                 # not added twice
     assert sync.read_manifest(root)["files"][pid]["path"] == NEW_PATH
     assert report.added == 0 and (root / NEW_PATH).exists()
+
+
+# ---- Saved Radio Mixes ---------------------------------------------------------------------
+
+def test_saved_radio_mixes_go_to_the_phone_and_come_back(tmp_path):
+    from luxtunes.core import radio
+    conn = small_library(tmp_path)
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    kept = radio.add_mix(conn, "artist", _pid(conn, "Rovers"), "The 1987", True)
+    doomed = radio.add_mix(conn, "song", _pid(conn, "Caramel"), "Caramel")
+    gone_song = radio.add_mix(conn, "song", "00FF00FF00FF00FF", "Somebody Else")
+    run(conn, phone)
+    with _db(root) as out:
+        rows = {r[0]: r[1:5] for r in out.execute(
+            "SELECT persistent_id, name, kind, seed, discover FROM radio_mixes")}
+    mixes = {m["id"]: m for m in radio.saved_mixes(conn)}
+    assert rows[mixes[kept]["persistent_id"]] == ("The 1987", "artist", _pid(conn, "Rovers"), 1)
+    assert rows[mixes[gone_song]["persistent_id"]][2] == "00FF00FF00FF00FF"    # sent anyway
+    data = {"version": 2, "library_id": sync.library_id(conn), "tracks": [], "playlists": [],
+            "radio_mixes": [
+                {"id": "9F8E7D6C5B4A3921", "action": "create", "name": "Westland radio",
+                 "kind": "song", "seed": _pid(conn, "Westland"), "discover": 1},
+                {"id": "0A0A0A0A0A0A0A0A", "action": "create", "name": "",
+                 "kind": "album", "seed": "0B0B0B0B0B0B0B0B", "discover": 0},
+                {"id": mixes[kept]["persistent_id"], "action": "update", "name": "Night Drive",
+                 "discover": 0},
+                {"id": mixes[doomed]["persistent_id"], "action": "delete"},
+                {"id": "1111111111111111", "action": "update", "name": "Unknown"},
+                {"id": "nonsense", "action": "create"}]}
+    (root / "changes.json").write_text(json.dumps(data))
+    asked = []
+    record = settings.load_device(conn, phone.key, phone.name)
+    report = sync.sync(conn, phone, record,
+                       confirm_playlists=lambda names: asked.extend(names) or True)
+    assert asked == ["Caramel Radio"]                    # asked with the playlists
+    after = {m["persistent_id"]: m for m in radio.saved_mixes(conn)}
+    assert after["9F8E7D6C5B4A3921"]["name"] == "Westland"              # "radio" taken off
+    assert after["9F8E7D6C5B4A3921"]["discover"] is True
+    assert after["0A0A0A0A0A0A0A0A"]["seed"] is None                     # kept, greyed
+    assert after[mixes[kept]["persistent_id"]]["name"] == "Night Drive"
+    assert after[mixes[kept]["persistent_id"]]["discover"] is False
+    assert mixes[doomed]["persistent_id"] not in after and "1111111111111111" not in after
+    assert "Westland Radio" in report.phone_playlists.created
+    assert any("Radio Mix" in p for p in report.problems)               # the unreadable one
+    assert json.loads((root / "changes.json").read_text(encoding="utf-8"))["radio_mixes"] == []
+    with _db(root) as out:
+        names = {r[0] for r in out.execute("SELECT name FROM radio_mixes")}
+    assert "Westland" in names and "Caramel" not in names
+
+
+def test_radio_mix_changes_need_the_same_library_and_a_yes_to_delete(tmp_path):
+    from luxtunes.core import radio
+    conn = small_library(tmp_path)
+    phone = fake_phone(tmp_path)
+    root = _phone_root(tmp_path)
+    mix_id = radio.add_mix(conn, "song", _pid(conn, "Rovers"), "Rovers")
+    pid = radio.load_mix(conn, mix_id)["persistent_id"]
+    run(conn, phone)
+    data = {"version": 2, "library_id": "FFFFFFFFFFFFFFFF", "tracks": [], "playlists": [],
+            "radio_mixes": [{"id": pid, "action": "delete"}]}
+    (root / "changes.json").write_text(json.dumps(data))
+    report = run(conn, phone)
+    assert radio.load_mix(conn, mix_id) is not None
+    assert any("different LuxTunes library" in p for p in report.problems)
+    data["library_id"] = sync.library_id(conn)
+    (root / "changes.json").write_text(json.dumps(data))
+    record = settings.load_device(conn, phone.key, phone.name)
+    report = sync.sync(conn, phone, record, confirm_playlists=lambda names: False)
+    assert radio.load_mix(conn, mix_id) is not None and report.phone_playlists.kept == \
+        ["Rovers Radio"]
+
+
+def test_radio_mixes_the_phone_adds_while_syncing_wait_for_the_next_sync():
+    from luxtunes.core.android import changes
+    first = {"id": "9F8E7D6C5B4A3921", "action": "create", "name": "A", "kind": "song",
+             "seed": "1A2B3C4D5E6F7081", "discover": 0}
+    later_entry = {"id": "77AA77AA77AA77AA", "action": "delete"}
+    text = json.dumps({"version": 2, "tracks": [], "playlists": [], "radio_mixes": [first]})
+    merged = changes.PhoneChanges(text=text)
+    merged.radio_mixes = [changes._radio_mix(first, [])]
+    later = json.dumps({"version": 2, "tracks": [], "playlists": [],
+                        "radio_mixes": [first, later_entry]})
+    assert changes.emptied(merged, later)["radio_mixes"] == [later_entry]
+    assert changes.emptied(merged, text)["radio_mixes"] == []

@@ -66,10 +66,6 @@ def test_growing_refreshing_removing_and_saving(tmp_path):
     assert added and after[:len(before)] == before and not set(added) & set(before)
     radio.remove(conn, [after[1]])
     assert after[1] not in [t["id"] for t in radio.tracks(conn)]
-    playlist_id = radio.save_as_playlist(conn)
-    assert conn.execute("SELECT name FROM playlists WHERE id = ?", (playlist_id,)).fetchone()[0] \
-        == "Post-hardcore artist 3 Radio"
-    assert len(library.playlist_track_ids(conn, playlist_id)) == len(after) - 1
     r = radio.refresh(conn, discover=True, rng=random.Random(4))
     assert r.discover and r.title == "Post-hardcore artist 3 Radio" and radio.tracks(conn)
 
@@ -168,3 +164,58 @@ def test_songs_without_a_genre_borrow_their_artists(tmp_path):
     assert r.genre_ids and picked.count("Jazz") > len(picked) * 0.6      # a jazz mix
     radio.start(conn, "song", song(conn, "Jazz song 3"), rng=random.Random(3))
     assert any(t["name"].startswith("Untagged") for t in radio.tracks(conn))   # and it's on one
+
+
+# ---- Saved Radio Mixes ----------------------------------------------------------------
+
+def test_saving_a_mix_keeps_what_it_starts_from_once(tmp_path):
+    conn = small_library(tmp_path)
+    seed = song(conn, "Emo song 2")
+    assert radio.save_mix(conn) == (None, False)                    # no radio yet
+    radio.start(conn, "artist", seed, discover=True, rng=random.Random(1))
+    mix_id, created = radio.save_mix(conn)
+    assert created and radio.save_mix(conn) == (mix_id, False)      # saved once
+    [mix] = radio.saved_mixes(conn)
+    assert (mix["name"], mix["kind"], mix["discover"]) == ("Emo artist 2", "artist", True)
+    assert mix["seed_persistent_id"] == seed["persistent_id"] and mix["seed"]["id"] == seed["id"]
+    assert radio.current_mix(conn)["id"] == mix_id
+    radio.refresh(conn, discover=False, rng=random.Random(2))
+    radio.set_mix_discover(conn, False)                             # Discover follows
+    assert radio.load_mix(conn, mix_id)["discover"] is False
+
+
+def test_opening_a_saved_mix_starts_it_fresh(tmp_path):
+    conn = small_library(tmp_path)
+    seed = song(conn, "Metalcore song 4")
+    mix_id = radio.add_mix(conn, "song", seed["persistent_id"], "Metalcore song 4", True)
+    radio.rename_mix(conn, mix_id, "Night Drive")
+    r = radio.start_mix(conn, mix_id, rng=random.Random(3))
+    assert r.title == "Night Drive Radio" and r.discover and r.kind == "song"
+    assert radio.tracks(conn)[0]["id"] == seed["id"]
+    assert radio.current_mix(conn)["id"] == mix_id
+
+
+def test_names_never_end_in_radio_twice(tmp_path):
+    conn = small_library(tmp_path)
+    seed = song(conn, "Jazz song 1")
+    mix_id = radio.add_mix(conn, "album", seed["persistent_id"], "Jazz album 1")
+    for typed, stored in (("Late Night radio", "Late Night"), ("Late NightRADIO ", "Late Night"),
+                          ("  Sunday   Set ", "Sunday Set"), ("Radio", "Jazz album 1"),
+                          ("", "Jazz album 1")):
+        assert radio.rename_mix(conn, mix_id, typed) == stored
+    assert radio.shown_name("Example Trio") == "Example Trio Radio"
+    assert radio.strip_radio("Talk Radio Radio") == "Talk Radio"
+
+
+def test_a_mix_whose_song_is_gone_stays_greyed(tmp_path):
+    conn = small_library(tmp_path)
+    seed = song(conn, "Country song 3")
+    mix_id = radio.add_mix(conn, "song", seed["persistent_id"], "Country song 3")
+    with conn:
+        conn.execute("DELETE FROM tracks WHERE id = ?", (seed["id"],))
+    mix = radio.load_mix(conn, mix_id)
+    assert mix is not None and mix["seed"] is None
+    assert radio.start_mix(conn, mix_id) is None                     # cannot start
+    assert radio.rename_mix(conn, mix_id, "") == "Country song 3"     # (keeps its name)
+    radio.delete_mix(conn, mix_id)
+    assert radio.saved_mixes(conn) == []

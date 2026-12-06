@@ -1735,6 +1735,10 @@ def test_podcasts_and_audiobooks(window):
     dialog.media_kind.setCurrentIndex(kinds.index("movie"))
     dialog._kind_picked(0)
     assert dialog.bookmarkable.isChecked() and not dialog.skip_shuffle.isChecked()
+    # Music never remembers its position: the box is unticked and greyed.
+    dialog.media_kind.setCurrentIndex(kinds.index("music"))
+    dialog._kind_picked(0)
+    assert not dialog.bookmarkable.isChecked() and not dialog.bookmarkable.isEnabled()
     dialog.reject()
 
     library.update_track_fields(window.conn, tracks[0]["id"], {"media_kind": "podcast"})
@@ -2962,7 +2966,8 @@ def test_radio_screens(window, monkeypatch):
     from PySide6.QtWidgets import QApplication
     from luxtunes.core import radio
     from luxtunes.ui.track_model import RADIO_FROM_COLUMN, RADIO_OPINION_COLUMN
-    from luxtunes.ui.widgets import SOURCE_RADIO, SOURCE_RADIO_LIKES
+    from PySide6.QtWidgets import QMenu
+    from luxtunes.ui.widgets import SOURCE_MUSIC, SOURCE_RADIO, SOURCE_RADIO_LIKES
     app = QApplication.instance()
     monkeypatch.setattr(window.player, "play_queue", lambda tracks, start: None)   # no sound
     window._set_view_mode("list")
@@ -2990,10 +2995,28 @@ def test_radio_screens(window, monkeypatch):
     removed = window.model.track_at(window.model.rowCount() - 1)
     if removed["id"] != first["id"]:
         window._remove_from_radio([removed["id"]])               # counts as not interested
-    window._save_radio()
+    window._save_radio()                                     # Save Mix: under RADIO MIXES
     app.processEvents()
-    assert window._current_source[0] == "playlist"               # the new playlist, name being edited
-    assert window.sidebar.currentItem().text(0).endswith("Radio")
+    assert window._current_source == SOURCE_RADIO
+    assert window.radio_bar.save.text() == "Saved" and not window.radio_bar.save.isEnabled()
+    window._save_radio()                                     # (once only)
+    [mix] = radio.saved_mixes(window.conn)
+    item = window.sidebar._item_for(("radio_mix", mix["id"]))
+    assert item is not None and item.text(0) == radio.shown_name(mix["name"])
+    window._on_mix_renamed(mix["id"], "Night Drive Radio")
+    window._after_mix_renamed()
+    assert radio.load_mix(window.conn, mix["id"])["name"] == "Night Drive"
+    assert window.sidebar._item_for(("radio_mix", mix["id"])).text(0) == "Night Drive Radio"
+    menu = QMenu()
+    assert window._fill_source_menu(menu, ("radio_mix", mix["id"]))
+    assert [a.text() for a in menu.actions()] == ["Rename…", "Delete"]
+    menu.deleteLater()
+    window.show_source(SOURCE_MUSIC)
+    window.show_source(("radio_mix", mix["id"]))             # choosing it starts it fresh
+    app.processEvents()
+    assert window._current_source == SOURCE_RADIO
+    assert radio.current(window.conn).title == "Night Drive Radio"
+    assert window.radio_bar.save.text() == "Saved"
     window._show_radio_likes()
     app.processEvents()
     liked_or_not = 1 if removed["id"] == first["id"] else 2
@@ -3755,6 +3778,15 @@ def test_pairing_a_tv_and_streaming(window, monkeypatch, tmp_path):
     assert shown.toolTip() == "Streaming to “Living Room TV” over your home network"
     assert shown.isVisibleTo(strip) == strip.tvs_fit()
     assert "tv" not in window.activity.tasks                # (not at the bottom right)
+    from luxtunes.core import library
+    told = []
+    window.tv_streaming.playlists_changed.connect(lambda: told.append(True))
+    window.tv_streaming._events_arrived("ab" * 16, [tv_streaming.check_event(
+        {"type": "playlist_create", "at": "2026-12-06T20:15:00Z",
+         "event": "AAAAAAAAAAAAAAAAAAAAAA==", "playlist": "9F8E7D6C5B4A3921",
+         "name": "From the Couch", "items": []})])
+    window.tv_streaming._take_inbox()                       # a playlist made on the TV
+    assert told and any(p["name"] == "From the Couch" for p in library.load_playlists(conn))
     dialog.paired_tvs.refresh()
     window.tv_streaming.forget("ab" * 16)
     assert window.tv_streaming.server is None and not tv_streaming.tvs(conn)

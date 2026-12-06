@@ -21,7 +21,10 @@ Format version 2 (version 1 files are still read the same way):
                                                                          (optional)
      "podcast_settings": {"remove_unplayed_days": 30 or null,
                           "remove_played_days": 7 or null},             (optional)
-     "library_name": "..."}                                              (optional)
+     "library_name": "...",                                              (optional)
+     "radio_mixes": [{"id", "action": "create"|"update"|"delete", "name",
+                      "kind": "song"|"album"|"artist", "seed": track id,
+                      "discover": 0|1}]}                                 (optional)
 
 A track's "position" (milliseconds, optional) is where you stopped in a
 podcast, audiobook or other item that remembers its place, sent when it
@@ -30,6 +33,11 @@ folders are playlist folders made, renamed, moved or deleted on the phone
 (see apply_folders): deleting one keeps what was in it, one level up. A
 playlist's "folder" puts it in that folder (null: the top level); without
 it, a playlist stays where it is.
+radio_mixes are saved Radio Mixes made, renamed, or deleted on the phone,
+each in its final state (see apply_radio_mixes): applied with the playlists,
+on the same terms (this library only, deletions confirmed first). A mix's
+kind and seed never change; an update of a mix that is gone here makes it
+again when its kind and seed are given.
 podcast_settings are Podcast Settings changed on the phone (after how many
 days unplayed and played episodes go; null for never): taken as if set here.
 
@@ -108,6 +116,17 @@ class PlaylistChange:
 
 
 @dataclass
+class MixChange:
+    id: str
+    action: str                                   # "create", "update" or "delete"
+    name: str | None = None                       # without the " Radio" ending
+    kind: str | None = None
+    seed: str | None = None                       # the seed song's persistent id
+    discover: bool | None = None
+    raw: dict = field(default_factory=dict)
+
+
+@dataclass
 class FolderChange:
     id: str
     action: str                                   # "create", "update" or "delete"
@@ -150,6 +169,7 @@ class PhoneChanges:
     raw_tracks: list = field(default_factory=list)
     playlists: list[PlaylistChange] = field(default_factory=list)
     folders: list[FolderChange] = field(default_factory=list)
+    radio_mixes: list[MixChange] = field(default_factory=list)
     equalizer: object = None                      # equalizer.Settings made on the phone
     raw_equalizer: object = None                  # as the phone wrote it
     added: list[AddedTrack] = field(default_factory=list)
@@ -247,6 +267,39 @@ def _playlist(entry, problems: list[str]) -> PlaylistChange | None:
         if not isinstance(items, list):
             items = []
         change.items = [str(i).upper() for i in items if ID.match(str(i))]
+    return change
+
+
+def _radio_mix(entry, problems: list[str]) -> MixChange | None:
+    from luxtunes.core import radio
+    if not isinstance(entry, dict):
+        return None
+    pid = str(entry.get("id") or "")
+    action = entry.get("action")
+    label = entry.get("name") or pid or "a Radio Mix"
+    if not ID.match(pid) or action not in ACTIONS:
+        problems.append(f"Radio Mix change from the phone skipped ({label}): not understood.")
+        return None
+    change = MixChange(pid.upper(), action, raw=entry)
+    if action == "delete":
+        return change
+    name = entry.get("name")
+    if isinstance(name, str):
+        change.name = radio.strip_radio(name)[:NAME_MAX]
+    kind, seed = entry.get("kind"), entry.get("seed")
+    if kind is not None or seed is not None:
+        if kind not in radio.KINDS or not ID.match(str(seed or "")):
+            problems.append(f"Radio Mix “{label}” from the phone skipped: what it starts from "
+                            "wasn't understood.")
+            return None
+        change.kind, change.seed = kind, str(seed).upper()
+    elif action == "create":
+        problems.append(f"Radio Mix “{label}” from the phone skipped: it doesn't say what it "
+                        "starts from.")
+        return None
+    discover = entry.get("discover")
+    if discover in (0, 1, True, False):
+        change.discover = bool(discover)
     return change
 
 
@@ -467,6 +520,13 @@ def read(root: Path) -> PhoneChanges:
         if change is not None and change.id not in seen:      # one entry per playlist
             seen.add(change.id)
             result.playlists.append(change)
+    seen = set()
+    mixes = data.get("radio_mixes") or []
+    for entry in mixes if isinstance(mixes, list) else []:
+        change = _radio_mix(entry, result.problems)
+        if change is not None and change.id not in seen:      # one entry per mix
+            seen.add(change.id)
+            result.radio_mixes.append(change)
     return result
 
 
@@ -544,6 +604,65 @@ def deletions(conn: sqlite3.Connection, changes: PhoneChanges, sent: set[str]) -
         if row is not None and change.id in sent and editable(row):
             names.append(row["name"])
     return names
+
+
+def _mix_row(conn, pid: str):
+    return conn.execute("SELECT * FROM radio_mixes WHERE upper(persistent_id) = ?",
+                        (pid,)).fetchone()
+
+
+def mix_deletions(conn: sqlite3.Connection, changes: PhoneChanges) -> list[str]:
+    """Names (as shown, "… Radio") of the saved mixes the phone deleted that
+    are still here."""
+    from luxtunes.core import radio
+    names = []
+    for change in changes.radio_mixes:
+        row = _mix_row(conn, change.id) if change.action == "delete" else None
+        if row is not None:
+            names.append(radio.shown_name(row["name"]))
+    return names
+
+
+def apply_radio_mixes(conn: sqlite3.Connection, changes: PhoneChanges,
+                      allow_delete: bool = True, result: PlaylistResult | None = None
+                      ) -> PlaylistResult:
+    """Apply the phone's saved Radio Mix changes (the phone's version wins).
+    Names go into result as shown ("… Radio"), beside the playlists'."""
+    from luxtunes.core import radio
+    result = result if result is not None else PlaylistResult()
+    for change in changes.radio_mixes:
+        row = _mix_row(conn, change.id)
+        if change.action == "delete":
+            if row is None:
+                continue                                         # already gone
+            shown = radio.shown_name(row["name"])
+            if not allow_delete:
+                result.kept.append(shown)
+                continue
+            radio.delete_mix(conn, row["id"])
+            result.deleted.append(shown)
+            continue
+        if row is None:
+            if change.kind is None:                              # gone here, and unknown
+                continue
+            seed_row = conn.execute("SELECT * FROM tracks WHERE upper(persistent_id) = ?",
+                                    (change.seed,)).fetchone()
+            name = change.name or radio.name_for(change.kind, dict(seed_row) if seed_row
+                                                 else {})
+            radio.add_mix(conn, change.kind, change.seed, name,
+                                   bool(change.discover), persistent_id=change.id)
+            result.created.append(radio.shown_name(name))
+            continue
+        if change.name is not None:
+            radio.rename_mix(conn, row["id"], change.name)
+        if change.discover is not None and bool(row["discover"]) != change.discover:
+            with conn:
+                conn.execute("UPDATE radio_mixes SET discover = ?, date_modified = ? "
+                             "WHERE id = ?", (int(change.discover), library.now_utc(),
+                                              row["id"]))
+        mix = radio.load_mix(conn, row["id"])
+        result.updated.append(radio.shown_name(mix["name"]))
+    return result
 
 
 def apply_playlists(conn: sqlite3.Connection, changes: PhoneChanges, sent: set[str],
@@ -643,7 +762,7 @@ def emptied(merged: PhoneChanges, now_text: str | None) -> dict:
     """The file to write once `merged` is in the library. If the phone wrote to
     it meanwhile (now_text differs), what it added since is kept: plays and
     skips above what was merged, other ratings, other playlist entries."""
-    empty = {"version": VERSION, "tracks": [], "playlists": []}
+    empty = {"version": VERSION, "tracks": [], "playlists": [], "radio_mixes": []}
     if now_text is None or now_text == merged.text:
         return empty
     try:
@@ -674,6 +793,11 @@ def emptied(merged: PhoneChanges, now_text: str | None) -> dict:
     for entry in data.get("playlists") or []:
         if json.dumps(entry, sort_keys=True) not in applied:
             empty["playlists"].append(entry)
+    applied = {json.dumps(c.raw, sort_keys=True) for c in merged.radio_mixes}
+    mixes = data.get("radio_mixes")
+    for entry in mixes if isinstance(mixes, list) else []:
+        if json.dumps(entry, sort_keys=True) not in applied:
+            empty["radio_mixes"].append(entry)
     # Songs the phone added after the file was read stay for next time.
     read_ids = {a.id for a in merged.added}
     added = data.get("added_tracks")

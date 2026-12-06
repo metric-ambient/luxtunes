@@ -373,6 +373,7 @@ class MainWindow(QMainWindow):
         self.tv_streaming = TvStreaming(self.conn, self.activity, self)
         self.tv_streaming.tracks_changed.connect(self.model.update_track)
         self.tv_streaming.streaming_to.connect(self.device_strip.set_tvs)    # beside Devices
+        self.tv_streaming.playlists_changed.connect(self.reload_library)
         # Every connection to the internet shows in the status bar (core/net.py).
         from luxtunes.core import net
         self._net_relay = _NetRelay(self)
@@ -859,7 +860,7 @@ class MainWindow(QMainWindow):
         self.empty_note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.empty_note.hide()
         self.views.installEventFilter(self)
-        self.radio_bar = RadioBar()              # Radio Mix: Save as Playlist, Refresh...
+        self.radio_bar = RadioBar()              # Radio Mix: Save Mix, Refresh...
         from luxtunes.ui.podcast_window import PodcastBar
         self.podcast_bar = PodcastBar(self)      # Podcasts: Subscribe…, Refresh, All Episodes…, Settings…
         # Up Next: Clear Up Next, while songs are queued.
@@ -1134,6 +1135,7 @@ class MainWindow(QMainWindow):
         for tab in self.library_tabs.values():
             tab.tracks_dropped.connect(self.sidebar.tracks_dropped)
         self.sidebar.playlist_renamed.connect(self._on_playlist_renamed)
+        self.sidebar.mix_renamed.connect(self._on_mix_renamed)
         self.sidebar.menu_requested.connect(self._show_sidebar_menu)
         self.sidebar.delete_requested.connect(self._delete_source)
         self.model.field_edited.connect(self._on_field_edited)
@@ -1239,7 +1241,8 @@ class MainWindow(QMainWindow):
         self.top_sizer.fit()                        # (the tabs share the room shown)
         self.sidebar.populate(playlists, has_movies, theme.section_color(),
                               len(self.player.up_next), devices, has_tv,
-                              look["show_podcasts"], look["show_audiobooks"])
+                              look["show_podcasts"], look["show_audiobooks"],
+                              radio_mixes=radio.saved_mixes(self.conn))
         if self._current_source == SOURCE_RADIO_LIKES:
             self.show_source(SOURCE_RADIO_LIKES)        # it has no sidebar item: shown again
         elif not self.sidebar.select_source(self._current_source or SOURCE_MUSIC):
@@ -1250,6 +1253,9 @@ class MainWindow(QMainWindow):
             )
 
     def show_source(self, source):
+        if source and source[0] == "radio_mix":      # a saved Radio Mix: start it
+            self._open_mix(source[1])
+            return
         if source and source[0] == "playlist":
             playlist = self._playlist_by_id(source[1])
             if playlist is not None and playlist["is_folder"]:
@@ -1312,7 +1318,8 @@ class MainWindow(QMainWindow):
             self.grid.set_section("music")
             current = radio.current(self.conn)
             self.radio_bar.show_radio(current.title if current else None, len(tracks),
-                                      bool(current and current.discover))
+                                      bool(current and current.discover),
+                                      saved=radio.current_mix(self.conn) is not None)
         elif source == SOURCE_RADIO_LIKES:
             tracks = radio.feedback_tracks(self.conn)
             sort_column = ARTIST_COLUMN
@@ -3147,10 +3154,15 @@ class MainWindow(QMainWindow):
             clear.setEnabled(bool(self.player.up_next))
         elif source == SOURCE_RADIO:
             current = radio.current(self.conn)
-            for label, slot in (("Save as Playlist", self._save_radio),
-                                ("Refresh", lambda: self._refresh_radio())):
-                menu.addAction(label, slot).setEnabled(current is not None)
+            saved = current is not None and radio.current_mix(self.conn) is not None
+            menu.addAction("Saved" if saved else "Save Mix", self._save_radio).setEnabled(
+                current is not None and not saved)
+            menu.addAction("Refresh", lambda: self._refresh_radio()).setEnabled(
+                current is not None)
             menu.addAction("Radio Mix Likes && Dislikes", self._show_radio_likes)
+        elif source[0] == "radio_mix":
+            menu.addAction("Rename…", lambda: self.sidebar.rename_source(source))
+            menu.addAction("Delete", lambda: self._delete_source(source))
         elif source[0] == "device" and source[1].startswith(NETWORK_PREFIX):
             return False                        # (nothing to do from a menu)
         elif source[0] == "device" and source[1].startswith("cd:"):
@@ -3227,7 +3239,23 @@ class MainWindow(QMainWindow):
         self.reload_library()
 
     def _delete_source(self, source):
-        """Delete a playlist (Delete key or right-click), after asking."""
+        """Delete a playlist or a saved Radio Mix (Delete key or right-click),
+        after asking."""
+        if source[0] == "radio_mix":
+            mix = radio.load_mix(self.conn, source[1])
+            if mix is None:
+                return
+            shown = radio.shown_name(mix["name"])
+            answer = QMessageBox.question(
+                self, "LuxTunes", f"Are you sure you want to delete the Radio Mix “{shown}”?"
+                "\n\nThe songs stay in your library.")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            radio.delete_mix(self.conn, mix["id"])
+            self.reload_library()
+            if self._current_source == SOURCE_RADIO:
+                self.show_source(SOURCE_RADIO)       # (Saved becomes Save Mix again)
+            return
         if source[0] != "playlist":
             return
         playlist = self._playlist_by_id(source[1])
@@ -3490,6 +3518,17 @@ class MainWindow(QMainWindow):
         self._current_source = ("playlist", playlist_id)
         self.reload_library()
         self.sidebar.rename_source(("playlist", playlist_id))
+
+    def _on_mix_renamed(self, mix_id: int, typed: str):
+        radio.rename_mix(self.conn, mix_id, typed)
+        QTimer.singleShot(0, self._after_mix_renamed)
+
+    def _after_mix_renamed(self):
+        """Once the name editor has closed: the sidebar re-sorted, and the radio's
+        name on screen if it is that mix."""
+        self.reload_library()
+        if self._current_source == SOURCE_RADIO:
+            self.show_source(SOURCE_RADIO)
 
     def _on_playlist_renamed(self, playlist_id: int, name: str):
         library.rename_playlist(self.conn, playlist_id, name)
@@ -5952,6 +5991,32 @@ class MainWindow(QMainWindow):
             started = radio.start(self.conn, kind, track)
         finally:
             QApplication.restoreOverrideCursor()
+        self._play_new_radio(started)
+
+    def _open_mix(self, mix_id: int):
+        """RADIO MIXES → a saved mix: a fresh mix from it, as if started from the
+        song's menu. A mix whose song is gone only says so."""
+        mix = radio.load_mix(self.conn, mix_id)
+        if mix is None or mix["seed"] is None:
+            if mix is not None:
+                self.statusBar().showMessage("Its song is no longer in the library.", 6000)
+            self.sidebar.blockSignals(True)
+            if not self.sidebar.select_source(self._current_source or SOURCE_MUSIC):
+                self.sidebar.clearSelection()
+            self.sidebar.blockSignals(False)
+            if mix is None:
+                self.reload_library()
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            started = radio.start_mix(self.conn, mix_id)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if started is not None:
+            self._play_new_radio(started)
+
+    def _play_new_radio(self, started):
+        """A radio just started: shown under PLAYING → Radio Mix, playing from the top."""
         self._current_source = None                  # a new radio: no search, from the top
         self.sidebar.select_source(SOURCE_RADIO)
         if self._current_source != SOURCE_RADIO:     # (Radio was already selected)
@@ -6003,14 +6068,15 @@ class MainWindow(QMainWindow):
             self.model.update_track(track["id"], {"radio_opinion": opinion})
 
     def _save_radio(self):
-        """Save as Playlist: the new playlist is shown, with its name ready to edit
-        (clicking away keeps the radio's name), as a new playlist is."""
-        playlist_id = radio.save_as_playlist(self.conn) if radio.current(self.conn) else None
-        if playlist_id is None:
+        """Save Mix: the current radio is kept under RADIO MIXES (once: saving it
+        again only says it is saved)."""
+        mix_id, created = radio.save_mix(self.conn)
+        if mix_id is None:
             return
-        self._current_source = ("playlist", playlist_id)
+        if not created:
+            self.statusBar().showMessage("This Radio Mix is already saved.", 6000)
         self.reload_library()
-        self.sidebar.rename_source(("playlist", playlist_id))
+        self.radio_bar.set_saved(True)
 
     def _refresh_radio(self, discover: bool | None = None):
         """Refresh (a new mix from the same start), or Discover turned on or off.
@@ -6022,6 +6088,8 @@ class MainWindow(QMainWindow):
             radio.refresh(self.conn, discover)
         finally:
             QApplication.restoreOverrideCursor()
+        if discover is not None:
+            radio.set_mix_discover(self.conn, discover)    # a saved mix keeps Discover
         self._radio_changed()
 
     def _show_radio_likes(self):

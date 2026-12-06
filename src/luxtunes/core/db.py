@@ -23,7 +23,7 @@ from pathlib import Path
 from luxtunes.core.paths import data_home
 
 # Bump this when the schema changes, and add a step to _migrate().
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_info (
@@ -173,6 +173,7 @@ def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
 
 
 VIDEOS_REMEMBER = "videos_remember_place"   # library_info key: done once
+SONGS_FORGET = "songs_forget_place"         # library_info key: done once
 
 
 def _one_time_updates(conn: sqlite3.Connection) -> None:
@@ -182,6 +183,14 @@ def _one_time_updates(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE tracks SET bookmarkable = 1 "
                      "WHERE media_kind IN ('movie', 'tvshow')")
         set_setting(conn, VIDEOS_REMEMBER, "1")
+        conn.commit()
+    if get_setting(conn, SONGS_FORGET) is None:
+        # Only podcasts, audiobooks, movies, and TV shows remember where playback
+        # stopped (library.REMEMBERING_KINDS); songs never do.
+        conn.execute("UPDATE tracks SET bookmarkable = 0, bookmark_time = NULL "
+                     "WHERE media_kind NOT IN ('podcast', 'audiobook', 'movie', 'tvshow') "
+                     "AND (bookmarkable OR bookmark_time IS NOT NULL)")
+        set_setting(conn, SONGS_FORGET, "1")
         conn.commit()
 
 
@@ -337,8 +346,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
                        "rating INTEGER", "removed TEXT"):
             if column.split()[0] not in have:
                 conn.execute(f"ALTER TABLE podcast_episodes ADD COLUMN {column}")
+    if version < 17:
+        # Saved Radio Mixes (core/radio.py): what a mix starts from, not its
+        # songs. The seed song is found by its persistent id, so a mix whose
+        # song left the library finds it again if it comes back with that id.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS radio_mixes (
+                id                 INTEGER PRIMARY KEY,
+                persistent_id      TEXT NOT NULL UNIQUE,
+                name               TEXT NOT NULL,      -- without the " Radio" ending
+                kind               TEXT NOT NULL,      -- song, album, or artist
+                seed_persistent_id TEXT,
+                discover           INTEGER NOT NULL DEFAULT 0,
+                date_added         TEXT,
+                date_modified      TEXT
+            )""")
     # Future schema changes go here:
-    # if version < 17:
+    # if version < 18:
     #     conn.execute("ALTER TABLE tracks ADD COLUMN ...")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

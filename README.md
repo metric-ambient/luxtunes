@@ -95,7 +95,8 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   volume).
 - **Radio Mix:** start an endless mix of related songs from your own library, from a song,
   album, or artist. Like (♥) or skip for good (⊘) songs, turn on Discover for songs you
-  rarely play, or save the mix as a playlist. It's all worked out on your computer.
+  rarely play, or save the mix to start again later (saved mixes sync with the phone app).
+  It's all worked out on your computer.
 - A **shuffle** that spreads out artists and albums and favors what you haven't heard
   lately, plus **Up Next** (Add to Queue and Add to End of Queue).
 - A **Mini Player**, a **Pop-Out Player** with big artwork and lyrics (the line being sung

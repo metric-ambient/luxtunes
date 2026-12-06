@@ -79,10 +79,12 @@ Its button is at the bottom, beside the volume.</li>
 playlists, plays, and ratings. A song with no genre counts as having its artist's usual
 genre.</li>
 <li>The mix keeps adding songs as it plays, so it never runs out. It starts empty each time
-LuxTunes opens: to keep one, save it as a playlist.</li>
+LuxTunes opens: to keep one, click <b>Save Mix</b>. Saved mixes are listed under
+<b>RADIO MIXES</b> in the sidebar; choose one to start a fresh mix from it. Right-click one
+to rename or delete it. Saved mixes sync with the LuxTunes app on your phone.</li>
 <li>Beside each song, <b>♥</b> likes it for mixes like this one, and <b>⊘</b> skips it and
 keeps it off them. Click again to undo.</li>
-<li>Above the mix: <b>Save as Playlist</b>; <b>Refresh</b> (a new mix); <b>Discover</b>
+<li>Above the mix: <b>Save Mix</b>; <b>Refresh</b> (a new mix); <b>Discover</b>
 (favors songs you rarely play); and <b>Likes &amp; Dislikes…</b>, which lists every song
 you've liked or disliked.</li>
 <li>All of this happens on your computer. Nothing goes online.</li>

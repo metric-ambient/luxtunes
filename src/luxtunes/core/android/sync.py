@@ -675,12 +675,13 @@ def _apply_phone_library_name(conn, merged, report, manifest: dict, confirm_rena
 
 def _apply_phone_playlists(conn, root: Path, merged, manifest: dict, record, report,
                            confirm_playlists) -> None:
-    """Playlists and folders made, changed or deleted on the phone (format v2)."""
-    if not merged.playlists and not merged.folders:
+    """Playlists, folders, and saved Radio Mixes made, changed or deleted on
+    the phone (format v2). Deleted playlists and mixes are confirmed together."""
+    if not merged.playlists and not merged.folders and not merged.radio_mixes:
         return
     if merged.library_id != library_id(conn):
-        report.problems.append("Playlist changes on the phone were made for a different "
-                               "LuxTunes library, so they weren't applied.")
+        report.problems.append("Playlist and Radio Mix changes on the phone were made for a "
+                               "different LuxTunes library, so they weren't applied.")
         return
     # Folders first: a playlist made on the phone may go into a folder made there too.
     folders = phone_changes.apply_folders(conn, merged, report.problems)
@@ -688,11 +689,13 @@ def _apply_phone_playlists(conn, root: Path, merged, manifest: dict, record, rep
         log.info("phone folders: %d made or changed", len(folders))
     sent = {p.upper() for p in manifest.get("sent_playlists") or []}
     on_phone = {pid.upper() for pid in manifest["files"]}
-    doomed = phone_changes.deletions(conn, merged, sent)
+    doomed = phone_changes.deletions(conn, merged, sent) + \
+        phone_changes.mix_deletions(conn, merged)
     allow = True
     if doomed and confirm_playlists is not None:
         allow = bool(confirm_playlists(doomed))
     result = phone_changes.apply_playlists(conn, merged, sent, on_phone, allow, report.problems)
+    phone_changes.apply_radio_mixes(conn, merged, allow, result)
     result.folders = folders
     report.phone_playlists = result
     settings = record.settings
@@ -810,6 +813,8 @@ CREATE TABLE equalizer_presets (name TEXT PRIMARY KEY, position INTEGER, preamp 
                                 {eq_columns});
 CREATE TABLE podcast_feeds (url TEXT PRIMARY KEY, title TEXT, author TEXT, description TEXT,
                             image_url TEXT, added TEXT);
+CREATE TABLE radio_mixes (persistent_id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                          seed TEXT, discover INTEGER, date_modified TEXT);
 CREATE TABLE podcast_episodes (feed_url TEXT, guid TEXT, title TEXT, description TEXT,
                                url TEXT, published TEXT, size INTEGER, duration INTEGER,
                                track_id TEXT, plays INTEGER, position INTEGER,
@@ -851,6 +856,15 @@ def _write_podcasts(out, conn) -> None:
         "LEFT JOIN tracks t ON t.id = e.track_id").fetchall()
     out.executemany("INSERT OR IGNORE INTO podcast_episodes VALUES "
                     "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [tuple(r) for r in rows])
+
+
+def _write_radio_mixes(out, conn) -> None:
+    """Every saved Radio Mix (name without " Radio"; seed: its song's
+    persistent id, whether or not that song is on the phone)."""
+    rows = conn.execute("SELECT persistent_id, name, kind, seed_persistent_id, discover, "
+                        "date_modified FROM radio_mixes ORDER BY id").fetchall()
+    out.executemany("INSERT INTO radio_mixes VALUES (?, ?, ?, ?, ?, ?)",
+                    [tuple(r) for r in rows])
 
 
 def _write_equalizer(out, conn) -> None:
@@ -990,6 +1004,7 @@ def build_database(path: str, conn: sqlite3.Connection, placed: dict, covers: di
                              if pid in placed])
         _write_references(out, conn, playlists, placed)
         _write_equalizer(out, conn)
+        _write_radio_mixes(out, conn)
         out.commit()
     finally:
         out.close()

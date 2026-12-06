@@ -61,6 +61,7 @@ lacked the smart playlist rules, the extra song details, and the reference table
 | `equalizer_presets` | `name`, `position`, `preamp`, `band_32`, `band_64`, `band_125`, `band_250`, `band_500`, `band_1k`, `band_2k`, `band_4k`, `band_8k`, `band_16k` |
 | `podcast_feeds` | `url`, `title`, `author`, `description`, `image_url`, `added` (LuxTunes 0.9.8 and newer) |
 | `podcast_episodes` | `feed_url`, `guid`, `title`, `description`, `url`, `published`, `size`, `duration` (ms), `track_id` (the episode's `id` when it's in the library, else empty), `plays`, `position` (ms: where you stopped), `removed` (when Podcast Settings removed it, else empty) (the last three from LuxTunes 0.9.9) |
+| `radio_mixes` | `persistent_id`, `name`, `kind`, `seed`, `discover`, `date_modified` (LuxTunes 0.9.11 and newer; see Saved Radio Mixes) |
 
 - `id` is the song's persistent ID: 16 hexadecimal digits that never change for that
   song. Use it to match songs between syncs and in `changes.json`.
@@ -70,6 +71,22 @@ lacked the smart playlist rules, the extra song details, and the reference table
   from a different library and stored plays should not be carried over.
 - `playlist_items` lists only songs that are on the phone, also for smart playlists
   (their current songs, so players that don't understand rules still work).
+
+### Saved Radio Mixes
+
+`radio_mixes` (LuxTunes 0.9.11 and newer) lists every saved Radio Mix. A saved mix is what
+a Radio Mix starts from, not a list of songs: opening one starts a fresh mix from it.
+
+- `persistent_id`: 16 hexadecimal digits.
+- `name`: stored without the " Radio" ending, which is added wherever the mix is shown
+  ("Example Trio" is shown as "Example Trio Radio").
+- `kind`: `song`, `album`, or `artist`. `seed`: the persistent ID of the song it starts
+  from (for `album` and `artist`, a song of that album or artist). The song may not be on
+  the phone, or no longer in the library.
+- `discover`: `1` when Discover is on, else `0`. `date_modified`: ISO 8601, UTC.
+
+The table being there means this LuxTunes syncs saved mixes (`changes.json`
+`radio_mixes`, below). `format_version` stays `2`.
 
 ### Playlist folders
 
@@ -388,11 +405,38 @@ when `info.playlist_folders` is `1`). Applied for the same `library_id` only, be
 - At most one entry per folder, with its final state since the last sync. Entries that
   can't be read are skipped and listed in the sync's problems.
 
+### radio_mixes
+
+```json
+"radio_mixes": [
+  {"id": "9F8E7D6C5B4A3921", "action": "create", "name": "Example Trio",
+   "kind": "artist", "seed": "1A2B3C4D5E6F7081", "discover": 0},
+  {"id": "77AA77AA77AA77AA", "action": "update", "name": "Night Drive", "discover": 1},
+  {"id": "1234123412341234", "action": "delete"}
+]
+```
+
+Saved Radio Mixes made, changed, or deleted on the device (LuxTunes 0.9.11 and newer, when
+`library.db` has a `radio_mixes` table). Applied for the same `library_id` only, with the
+playlists; the phone's version wins.
+
+- At most one entry per mix, with its final state since the last sync.
+- `create`: a new mix with this `id` (a new one if it is taken), `kind`, `seed`, `name`,
+  and `discover`. A seed song that isn't in the library is kept as it is.
+- `update`: changes `name` and `discover` (either may be left out). `kind` and `seed` never
+  change. A mix that no longer exists is made again when `kind` and `seed` are given, and
+  skipped otherwise.
+- `delete`: LuxTunes asks first, together with the playlists the phone deleted; if the
+  answer is no, the mix is kept and goes back to the phone. A mix already gone is ignored.
+- `name` is stored without a "Radio" ending (any case, with or without a space before it).
+  An empty name becomes the default: the song, album, or artist it starts from.
+- Entries that can't be read are skipped and listed in the sync's problems.
+
 ### Emptying the file
 
 Right after merging (at the start of the sync), LuxTunes writes
-`{"version": 2, "tracks": [], "playlists": []}`. If the player wrote to the file in
+`{"version": 2, "tracks": [], "playlists": [], "radio_mixes": []}`. If the player wrote to the file in
 between, what it added is kept: plays and skips above what was merged, other ratings,
-other playlist entries, songs added since, and edits that are new or different. An empty file means everything was delivered. A player should
+other playlist and Radio Mix entries, songs added since, and edits that are new or different. An empty file means everything was delivered. A player should
 keep adding to the file between syncs, avoid writing while the phone is connected for
 file transfer, and start from the new `library.db` afterwards.

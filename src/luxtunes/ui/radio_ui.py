@@ -2,9 +2,10 @@
 
 - the heart and the circle-with-a-line in front of each radio song
   (OpinionDelegate): like this song on this radio / not interested;
-- the bar along the bottom (RadioBar): the radio's name, Save as Playlist,
-  Refresh, Discover and Likes & Dislikes…. View → Radio Likes & Dislikes
-  shows the same column there, with a short note in the bar.
+- the bar along the bottom (RadioBar): the radio's name, Save Mix (or
+  Saved, once it is), Refresh, Discover and Likes & Dislikes…. View →
+  Radio Likes & Dislikes shows the same column there, with a short note in
+  the bar.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QStyledItemDelegate, QToolBut
 from luxtunes.ui.track_model import TrackRole
 
 LIKED = QColor("#e0245e")
+SAVE_TIP = "Keep this Radio Mix under RADIO MIXES, to start it again later"
+SAVED_TIP = "This Radio Mix is saved under RADIO MIXES"
 
 
 class OpinionDelegate(QStyledItemDelegate):
@@ -89,7 +92,7 @@ class RadioBar(QWidget):
         row.setSpacing(6)
         self.label = QLabel(self)
         self.label.hide()
-        self.save = self._button("Save as Playlist", "Make a playlist with the songs on this radio")
+        self.save = self._button("Save Mix", SAVE_TIP)
         self.refresh = self._button("Refresh", "A new mix from the same start")
         self.discover = self._button("Discover", "Prioritizes related songs you rarely or never play.")
         self.discover.setCheckable(True)
@@ -112,8 +115,9 @@ class RadioBar(QWidget):
         button.setToolTip(tip)
         return button
 
-    def show_radio(self, title: str | None, count: int, discover: bool):
-        """For PLAYING → Radio: the radio's name and its buttons."""
+    def show_radio(self, title: str | None, count: int, discover: bool, saved: bool = False):
+        """For PLAYING → Radio: the radio's name and its buttons. saved: the
+        radio is a saved mix (Save Mix shows Saved)."""
         if title:
             self.label.setText(title + (" · Discover" if discover else ""))
             self.label.setToolTip("")
@@ -123,6 +127,7 @@ class RadioBar(QWidget):
         for button in (self.save, self.refresh, self.discover):
             button.setVisible(True)
             button.setEnabled(bool(title))
+        self.set_saved(saved)
         self.likes.setVisible(True)
         self.back.setVisible(False)
         self.discover.blockSignals(True)
@@ -130,6 +135,12 @@ class RadioBar(QWidget):
         self.discover.blockSignals(False)
         self.show()
         self.changed.emit()
+
+    def set_saved(self, saved: bool):
+        self.save.setText("Saved" if saved else "Save Mix")
+        self.save.setToolTip(SAVED_TIP if saved else SAVE_TIP)
+        if saved:
+            self.save.setEnabled(False)
 
     def show_likes(self, count: int):
         """For View → Radio Likes & Dislikes: a note, and the way back to the radio."""
