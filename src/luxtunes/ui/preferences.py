@@ -81,6 +81,15 @@ def appearance(settings: QSettings) -> dict:
     return out
 
 
+def _hint(text: str) -> QLabel:
+    """A short line of explanation under an option, in the dimmed tip color."""
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setContentsMargins(24, 0, 0, 4)
+    label.setObjectName("hintNote")         # (theme.py)
+    return label
+
+
 def _line() -> QFrame:
     line = QFrame()
     line.setFrameShape(QFrame.Shape.HLine)
@@ -292,46 +301,55 @@ class PreferencesDialog(QDialog):
         fade_row.addWidget(QLabel("15 s"))
         fade_row.addSpacing(10)
         fade_row.addWidget(seconds)
-        fade_note = QLabel("The next song fades in while the current one fades out.")
-
+        self.crossfade.setToolTip("The next song fades in as the current one fades out.")
         self.gapless = QCheckBox("Gapless playback")
         self.gapless.setChecked(look["gapless"])
-        gapless_note = QLabel("The next song is made ready early and starts as soon as the "
-                              "current one ends, for live albums and continuous mixes. "
-                              "(With crossfade on, songs overlap instead.)")
-
+        self.gapless.setToolTip("The next song is made ready early and starts as soon as the "
+                                "current one ends, for live albums and continuous mixes. "
+                                "(With crossfade on, songs overlap instead.)")
         self.sound_check = QCheckBox("Sound Check")
         self.sound_check.setChecked(look["sound_check"])
-        check_note = QLabel("Plays songs at about the same volume. LuxTunes uses each song's "
-                            "volume tags, and measures songs without them in the background "
-                            "(this needs FFmpeg, and takes a while for a big library the "
-                            "first time). The levels also go to iPods and phones.")
-        self.follow_lyrics = QCheckBox("Highlight lyrics as they're sung")
-        self.follow_lyrics.setChecked(look["follow_lyrics"])
-        follow_note = QLabel("In the Pop-Out Player's lyrics, the line being sung is lit up and "
-                             "kept in the middle, for songs with timed lyrics (Get Lyrics "
-                             "Online… adds them where it can).")
-        self.mini_on_top = QCheckBox("Keep the Mini Player on top of other windows")
-        self.mini_on_top.setChecked(look["mini_on_top"])
-        on_top_note = QLabel("The Mini Player stays visible above the programs you're using.")
+        self.sound_check.setToolTip(
+            "LuxTunes uses each song's volume tags, and measures songs without them in the "
+            "background (this needs FFmpeg, and takes a while for a big library the first "
+            "time). The levels also go to iPods and phones.")
         self.follow_search = QCheckBox("Playback follows search")
         self.follow_search.setChecked(look["follow_search"])
-        search_note = QLabel("While songs play from a list, searching that list changes what "
-                             "plays next to the songs that match. Off: what plays next stays "
-                             "the list it was started from, so you can search and edit while "
-                             "the music plays, until you start something new.")
+        self.follow_search.setToolTip(
+            "On: while songs play from a list, searching that list changes what plays next to "
+            "the songs that match.\nOff: what plays next stays the list it was started from, "
+            "so you can search and edit while the music plays, until you start something new.")
+        self.follow_lyrics = QCheckBox("Highlight lyrics as they are sung")
+        self.follow_lyrics.setChecked(look["follow_lyrics"])
+        self.follow_lyrics.setToolTip("For songs with timed lyrics (Get Lyrics Online… adds them "
+                                      "where it can), the line being sung is lit up and kept in "
+                                      "the middle.")
+        self.mini_on_top = QCheckBox("Keep the Mini Player on top of other windows")
+        self.mini_on_top.setChecked(look["mini_on_top"])
+
+        # Two groups, each option with one short line under it; the full
+        # explanation is in each option's tooltip.
+        sound = QGroupBox("Sound")
+        sound_layout = QVBoxLayout(sound)
+        sound_layout.addWidget(self.crossfade)
+        sound_layout.addLayout(fade_row)
+        for widget, text in (
+                (self.gapless, "Songs play one after another with no pause."),
+                (self.sound_check, "Plays songs at about the same volume.")):
+            sound_layout.addWidget(widget)
+            sound_layout.addWidget(_hint(text))
+        playing = QGroupBox("While Playing")
+        playing_layout = QVBoxLayout(playing)
+        for widget, text in (
+                (self.follow_search, "Searching the playing list changes what plays next."),
+                (self.follow_lyrics, "In the Pop-Out Player's lyrics."),
+                (self.mini_on_top, "")):
+            playing_layout.addWidget(widget)
+            if text:
+                playing_layout.addWidget(_hint(text))
         layout = QVBoxLayout(page)
-        for widget, note in ((self.crossfade, fade_note), (self.gapless, gapless_note),
-                             (self.sound_check, check_note), (self.follow_search, search_note),
-                             (self.follow_lyrics, follow_note), (self.mini_on_top, on_top_note)):
-            note.setWordWrap(True)
-            note.setContentsMargins(24, 0, 0, 0)
-            note.setObjectName("hintNote")      # a tip: the dimmed text color (theme.py)
-            layout.addWidget(widget)
-            if widget is self.crossfade:
-                layout.addLayout(fade_row)
-            layout.addWidget(note)
-            layout.addSpacing(10)
+        layout.addWidget(sound)
+        layout.addWidget(playing)
         layout.addStretch(1)
         return page
 
