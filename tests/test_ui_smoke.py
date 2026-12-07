@@ -3838,3 +3838,30 @@ def test_new_podcast_episodes_show_on_the_podcasts_tab(window, monkeypatch):
     assert tab.count == 0 and window.settings.value(NEW_EPISODES_KEY, 0, type=int) == 0
     window._on_episode_downloaded(4, "/podcasts/three.mp3", None, "")   # seen as it comes
     assert tab.count == 0
+
+
+def test_the_position_bar_jumps_only_when_let_go(window, monkeypatch):
+    """Holding the position bar at the end of a song changes nothing until it is
+    let go: then the song ends once (one play) and the next one starts. If the
+    song ended while it was held, letting go doesn't skip the next one too."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    sought = []
+    monkeypatch.setattr(window.player, "seek", sought.append)
+    bar = window.seek_slider
+    bar.setRange(0, 200_000)
+    bar.resize(300, bar.sizeHint().height())
+    end = QPoint(bar.width() - 2, bar.height() // 2)
+    QTest.mousePress(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+    QApplication.processEvents()
+    assert sought == [] and bar.value() > 190_000             # held: shown, not jumped
+    QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+    assert sought == [bar.value()]                           # let go: one jump
+    window._seek_pressed()                                   # held again...
+    monkeypatch.setattr(type(window.player), "current",
+                        property(lambda self: {"id": -12345}))   # ...and the song ended
+    window._seek(199_000)
+    assert sought == [bar.value()]                           # not applied to the next song
+    window._seek(5_000)                                      # (later jumps work as before)
+    assert sought[-1] == 5_000

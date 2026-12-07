@@ -126,9 +126,22 @@ class RatingDelegate(QStyledItemDelegate):
 
 class JumpSlider(QSlider):
     """A slider that moves straight to where you click (Qt's default only steps
-    a bit closer per click). You can keep holding and drag from there."""
+    a bit closer per click). You can keep holding and drag from there. The new
+    value is given only when you let go: sliderReleased once the handle was
+    held (the usual case, since it is under the mouse after the jump), else
+    clicked_to."""
 
     clicked_to = Signal(int)
+
+    def mouseReleaseEvent(self, event):
+        held = self.isSliderDown()
+        clicked = self._clicked and event.button() == Qt.MouseButton.LeftButton
+        self._clicked = False
+        super().mouseReleaseEvent(event)
+        if clicked and not held:
+            self.clicked_to.emit(self.value())
+
+    _clicked = False
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.maximum() > self.minimum():
@@ -144,7 +157,7 @@ class JumpSlider(QSlider):
             value = QStyle.sliderValueFromPosition(
                 self.minimum(), self.maximum(), max(0, min(span, x)), span, opt.upsideDown)
             self.setValue(value)
-            self.clicked_to.emit(value)
+            self._clicked = True
         # Let Qt continue, so the handle (now under the mouse) can be dragged.
         super().mousePressEvent(event)
 

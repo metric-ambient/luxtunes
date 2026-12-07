@@ -244,7 +244,8 @@ class MainWindow(QMainWindow):
         self.video_panel = VideoPanel()
         self.player.set_video_output(self.video_panel.sink)
         self.video_panel.play_clicked.connect(self.player.toggle)       # pause / resume
-        self.video_panel.seek_requested.connect(self.player.seek)
+        self.video_panel.seek_requested.connect(self._seek)
+        self.video_panel.seek.sliderPressed.connect(self._seek_pressed)
         self.video_panel.next_clicked.connect(self.player.next)
         self.video_panel.previous_clicked.connect(self.player.previous)
         self.video_panel.close_requested.connect(self.player.stop)
@@ -1112,8 +1113,9 @@ class MainWindow(QMainWindow):
         self.next_button.clicked.connect(self.player.next)
         self.prev_button.clicked.connect(self.player.previous)
         self.volume.valueChanged.connect(self._on_volume)
-        self.seek_slider.clicked_to.connect(self.player.seek)
-        self.seek_slider.sliderReleased.connect(lambda: self.player.seek(self.seek_slider.value()))
+        self.seek_slider.sliderPressed.connect(self._seek_pressed)
+        self.seek_slider.clicked_to.connect(self._seek)
+        self.seek_slider.sliderReleased.connect(lambda: self._seek(self.seek_slider.value()))
         self.activity.task_clicked.connect(self._activity_task_clicked)
 
         self.shuffle_button.toggled.connect(self._set_shuffle)
@@ -1861,6 +1863,23 @@ class MainWindow(QMainWindow):
             self._art_window.update_position(position, duration)
         if self._mini_player is not None:
             self._mini_player.update_position(position, duration)
+
+    # A position bar jumps when you let go of it (widgets.JumpSlider). If the
+    # song changed while it was held (it ended), the place you let go at was
+    # in the song before: it is not applied to the new one, which would skip
+    # it and count it as played too.
+    _seek_track = None
+    _seek_held = False
+
+    def _seek_pressed(self):
+        self._seek_held = True
+        self._seek_track = (self.player.current or {}).get("id")
+
+    def _seek(self, ms: int):
+        held, self._seek_held = self._seek_held, False
+        if held and (self.player.current or {}).get("id") != self._seek_track:
+            return
+        self.player.seek(ms)
 
     def _on_track_finished(self, track: dict):
         self.model.update_track(track["id"], library.record_play(self.conn, track["id"]))
@@ -3385,7 +3404,8 @@ class MainWindow(QMainWindow):
             w.play_clicked.connect(self._on_play_clicked)
             w.next_clicked.connect(self.player.next)
             w.previous_clicked.connect(self.player.previous)
-            w.seek_requested.connect(self.player.seek)
+            w.seek_requested.connect(self._seek)
+            w.seek.sliderPressed.connect(self._seek_pressed)
             w.volume_changed.connect(self.volume.setValue)
             w.set_lyrics_shown(self.settings.value("popout_lyrics", False, type=bool))
             w.lyrics_toggled.connect(lambda shown: self.settings.setValue("popout_lyrics", shown))
@@ -3410,7 +3430,8 @@ class MainWindow(QMainWindow):
             w.play_clicked.connect(self._on_play_clicked)
             w.next_clicked.connect(self.player.next)
             w.previous_clicked.connect(self.player.previous)
-            w.seek_requested.connect(self.player.seek)
+            w.seek_requested.connect(self._seek)
+            w.seek.sliderPressed.connect(self._seek_pressed)
             w.volume_changed.connect(self.volume.setValue)
             w.restore_requested.connect(self._close_mini_player)
             self._mini_player = w
