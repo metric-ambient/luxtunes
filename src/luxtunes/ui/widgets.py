@@ -425,6 +425,23 @@ class SidebarDelegate(QStyledItemDelegate):
 
 PLAYLIST_MIME = "application/x-luxtunes-playlist-id"   # a playlist dragged in the sidebar
 IS_FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
+SECTION_ROLE = Qt.ItemDataRole.UserRole + 2         # a heading's title, if it folds
+FOLDING_SECTIONS = ("SMART PLAYLISTS", "PLAYLISTS", "RADIO MIXES")
+
+
+class _HeadingRow(QWidget):
+    """What lies over a heading with buttons: a click beside the buttons is a
+    click on the heading."""
+
+    def __init__(self, clicked, parent=None):
+        super().__init__(parent)
+        self._clicked = clicked
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._clicked()
+            return
+        super().mousePressEvent(event)
 
 
 class Sidebar(QTreeWidget):
@@ -446,6 +463,7 @@ class Sidebar(QTreeWidget):
     new_folder_requested = Signal()          # the folder beside PLAYLISTS
     playlist_moved = Signal(int, object)     # playlist id, folder id (None: the top level)
     folders_folded = Signal()                # a folder was folded shut or opened (remembered)
+    sections_folded = Signal()               # a heading was folded shut or opened (remembered)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -493,6 +511,9 @@ class Sidebar(QTreeWidget):
         # Folders folded shut by a click on their icon (playlist ids), kept when
         # the list is rebuilt, and remembered by the main window for next time.
         self.collapsed_folders: set[int] = set()
+        # Headings (SMART PLAYLISTS, PLAYLISTS, RADIO MIXES) folded shut by a
+        # click on them, by title, remembered the same way.
+        self.collapsed_sections: set[str] = set()
         self._folder_press: QTreeWidgetItem | None = None     # pressed, not yet let go
         self._folder_clicked: QTreeWidgetItem | None = None   # the folder last clicked
         self._folder_clicked_at = 0.0
@@ -616,7 +637,9 @@ class Sidebar(QTreeWidget):
             if item.childCount():
                 source = item.data(0, Qt.ItemDataRole.UserRole)
                 folded = bool(item.data(0, IS_FOLDER_ROLE)) and source[1] in self.collapsed_folders
+                folded = folded or item.data(0, SECTION_ROLE) in self.collapsed_sections
                 item.setExpanded(not folded)
+            self._show_section_state(item)
             stack.extend(item.child(i) for i in range(item.childCount()))
         self.blockSignals(False)
 
@@ -624,7 +647,7 @@ class Sidebar(QTreeWidget):
         """Buttons at the right of a heading: (shape, tip, signal) each. The bolt
         (New Smart Playlist) is in the accent, as smart playlists are."""
         from luxtunes.ui import line_icons, theme
-        holder = QWidget()
+        holder = _HeadingRow(lambda: self.toggle_section(section))
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, 0, 4, 0)
         row.setSpacing(2)
@@ -650,6 +673,8 @@ class Sidebar(QTreeWidget):
     def _section(self, title: str) -> QTreeWidgetItem:
         item = QTreeWidgetItem(self, [title])
         item.setFlags(Qt.ItemFlag.ItemIsEnabled)  # not selectable
+        if title in FOLDING_SECTIONS:
+            item.setData(0, SECTION_ROLE, title)
         font = QFont(self.font())
         font.setBold(True)
         font.setPointSizeF(max(6.0, font.pointSizeF() - 1))
@@ -831,6 +856,46 @@ class Sidebar(QTreeWidget):
         left = self.visualItemRect(item).left() + INDENT * depth
         return item if left <= pos.x() < left + self.iconSize().width() + 8 else None
 
+    def _show_section_state(self, item: QTreeWidgetItem):
+        """A heading that folds: ▸ after its title while folded shut, and a tip."""
+        title = item.data(0, SECTION_ROLE)
+        if not title:
+            return
+        folded = title in self.collapsed_sections
+        item.setText(0, f"{title} ▸" if folded else title)
+        item.setToolTip(0, f"Click to show the {title.lower()}" if folded
+                        else f"Click to hide the {title.lower()}")
+
+    def toggle_section(self, item: QTreeWidgetItem, opened: bool | None = None):
+        """Fold a heading shut (its list hidden), or open it again (opened: which)."""
+        title = item.data(0, SECTION_ROLE)
+        if not title:
+            return
+        expanded = (title in self.collapsed_sections) if opened is None else opened
+        if expanded == (title not in self.collapsed_sections) and opened is not None:
+            return                                   # (as it is already)
+        item.setExpanded(expanded)
+        if expanded:
+            self.collapsed_sections.discard(title)
+        else:
+            self.collapsed_sections.add(title)
+        self._show_section_state(item)
+        self.sections_folded.emit()
+
+    def _open_above(self, item: QTreeWidgetItem) -> bool:
+        """Open the folders and the heading an item is inside. True if any was shut."""
+        opened = False
+        parent = item.parent()
+        while parent is not None:
+            if parent.data(0, IS_FOLDER_ROLE) and not parent.isExpanded():
+                self.toggle_folder(parent)
+                opened = True
+            elif parent.data(0, SECTION_ROLE) in self.collapsed_sections:
+                self.toggle_section(parent, opened=True)
+                opened = True
+            parent = parent.parent()
+        return opened
+
     def toggle_folder(self, item: QTreeWidgetItem):
         """Fold a playlist folder shut (its playlists hidden), or open again."""
         source = item.data(0, Qt.ItemDataRole.UserRole)
@@ -858,6 +923,11 @@ class Sidebar(QTreeWidget):
 
     def mousePressEvent(self, event):
         pos = event.position().toPoint()
+        heading = self.itemAt(pos)
+        if heading is not None and heading.data(0, SECTION_ROLE) \
+                and event.button() == Qt.MouseButton.LeftButton:
+            self.toggle_section(heading)             # a heading: fold its list or open it
+            return
         folder = self._folder_icon_hit(pos)
         if folder is not None and event.button() == Qt.MouseButton.LeftButton:
             self.toggle_folder(folder)
@@ -940,13 +1010,7 @@ class Sidebar(QTreeWidget):
         item = self._item_for(source)
         if item is None:
             return False
-        opened = False
-        parent = item.parent()
-        while parent is not None:
-            if parent.data(0, IS_FOLDER_ROLE) and not parent.isExpanded():
-                self.toggle_folder(parent)
-                opened = True
-            parent = parent.parent()
+        opened = self._open_above(item)
         self.scrollToItem(item)
         return opened
 
@@ -971,6 +1035,7 @@ class Sidebar(QTreeWidget):
         if source and source[0] == "radio_mix":
             item = self._item_for(source)
             if item is not None:
+                self._open_above(item)
                 self.blockSignals(True)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
                 self.blockSignals(False)
@@ -979,11 +1044,7 @@ class Sidebar(QTreeWidget):
             return
         if self.select_source(source):
             item = self.currentItem()
-            parent = item.parent()
-            while parent is not None:                # inside a folder folded shut
-                if parent.data(0, IS_FOLDER_ROLE) and not parent.isExpanded():
-                    self.toggle_folder(parent)
-                parent = parent.parent()
+            self._open_above(item)                   # inside a folder or heading folded shut
             self.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
             self.editItem(item, 0)
 

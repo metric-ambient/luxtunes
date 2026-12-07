@@ -144,7 +144,8 @@ your songs in the background.</li>
     ("Playlists", "Make and fill your own lists", """
 <ul>
 <li>Smart playlists have their own section at the top of the sidebar, <b>SMART
-PLAYLISTS</b>, and saved Radio Mixes theirs at the bottom, <b>RADIO MIXES</b>.</li>
+PLAYLISTS</b>, and saved Radio Mixes theirs at the bottom, <b>RADIO MIXES</b>. Click one of
+these headings to hide its list (a ▸ shows it's hidden), and again to show it.</li>
 <li>The bolt beside <b>SMART PLAYLISTS</b> makes a new smart playlist; the buttons beside
 <b>PLAYLISTS</b> make a new playlist (<b>+</b>) or playlist folder (the folder). They're
 also in the File menu: <b>New Playlist</b> (Ctrl+N), <b>New Playlist from Selection</b>

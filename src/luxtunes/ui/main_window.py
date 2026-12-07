@@ -710,6 +710,11 @@ class MainWindow(QMainWindow):
             self.sidebar.collapsed_folders = {int(i) for i in folded}
         except (TypeError, ValueError):
             pass
+        try:                                     # (and headings folded shut)
+            sections = json.loads(self.settings.value("folded_sections", "[]") or "[]")
+            self.sidebar.collapsed_sections = {str(s) for s in sections}
+        except (TypeError, ValueError):
+            pass
         left_layout.addWidget(self.sidebar, 1)
         self.art = ArtworkPane()                 # placed over the bottom-left corner (ArtCorner)
         self.art_room = QWidget()                # keeps the list clear of the opened art
@@ -1131,6 +1136,8 @@ class MainWindow(QMainWindow):
         self.sidebar.new_folder_requested.connect(self._new_folder)
         self.sidebar.folders_folded.connect(lambda: self.settings.setValue(
             "folded_folders", json.dumps(sorted(self.sidebar.collapsed_folders))))
+        self.sidebar.sections_folded.connect(lambda: self.settings.setValue(
+            "folded_sections", json.dumps(sorted(self.sidebar.collapsed_sections))))
         self.sidebar.playlist_moved.connect(self._move_playlist)
         for tab in self.library_tabs.values():
             tab.tracks_dropped.connect(self.sidebar.tracks_dropped)

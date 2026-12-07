@@ -3701,6 +3701,18 @@ def test_playlist_folders_shortcuts_and_equalizer_button(window):
     window._move_playlist(road, None)
     assert window.sidebar.select_source(("playlist", road))
     assert window.sidebar.currentItem().parent() is window.sidebar._playlists_section
+    # A heading folds its list shut, remembered, and opens again for Ctrl+L.
+    heading = window.sidebar._playlists_section
+    window.sidebar.toggle_section(heading)
+    assert not heading.isExpanded() and heading.text(0) == "PLAYLISTS ▸"
+    assert "PLAYLISTS" in json.loads(window.settings.value("folded_sections"))
+    window.reload_library()
+    heading = window.sidebar._playlists_section
+    assert not heading.isExpanded() and heading.text(0).endswith("▸")
+    assert window.sidebar.reveal_source(("playlist", road))
+    heading = window.sidebar._playlists_section
+    assert heading.isExpanded() and heading.text(0) == "PLAYLISTS"
+    assert json.loads(window.settings.value("folded_sections")) == []
     assert window.show_sidebar_action.shortcut() == QKeySequence("Ctrl+P")
     assert window.show_art_action.text() == "Large Artwork"
     window._set_sidebar_visible(False)
