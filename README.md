@@ -170,12 +170,8 @@ folder and your originals stay put; or turn off "Keep LuxTunes Media folder orga
 Preferences → Advanced to use your music where it already is). **Help → LuxTunes Help** (F1) has
 short guides to everything.
 
-**Optional extras** (install from Software Manager):
-
-| Install | For |
-|---|---|
-| `ffmpeg` | movies and TV shows; MP3, AAC, and iPod versions; Sound Check; covers for Rockbox |
-| `cdparanoia` | importing CDs |
+FFmpeg (for movies, conversions, and Sound Check) comes with the AppImage. To import CDs,
+install `cdparanoia` from Software Manager.
 
 **Updating:** Help → Check for Updates…. LuxTunes asks before it goes online, downloads
 the new version, and uses it the next time you open LuxTunes. To have it check by itself

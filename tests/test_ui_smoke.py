@@ -3865,3 +3865,29 @@ def test_the_position_bar_jumps_only_when_let_go(window, monkeypatch):
     assert sought == [bar.value()]                           # not applied to the next song
     window._seek(5_000)                                      # (later jumps work as before)
     assert sought[-1] == 5_000
+
+
+def test_dragging_one_song_in_album_view_shows_just_its_row(window):
+    """In Album view, the first song of an album drags as its own row: not with
+    the album's cell (art and name) that sits beside the whole album."""
+    from PySide6.QtWidgets import QApplication
+    from luxtunes.ui.track_model import ALBUM_GROUP_COLUMN
+    from luxtunes.ui.widgets import SOURCE_MUSIC
+    window.show_source(SOURCE_MUSIC)
+    window._set_view_mode("album")
+    window.resize(1200, 800)
+    window.show()
+    QApplication.processEvents()
+    table = window.table
+    assert table.album_mode and table.model().rowCount()
+    table.selectRow(0)
+    indexes = table.selectionModel().selectedIndexes()
+    album_cell = table.visualRect(table.model().index(0, ALBUM_GROUP_COLUMN))
+    picture = table._song_row_picture(indexes)
+    assert picture is not None
+    pixmap, hot = picture
+    size = pixmap.deviceIndependentSize()
+    assert size.height() <= table.normal_row_height()
+    assert size.width() <= table.viewport().width() - album_cell.width()
+    assert 0 <= hot.x() < size.width() and 0 <= hot.y() < size.height()
+    window._set_view_mode("list")

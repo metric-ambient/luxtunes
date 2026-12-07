@@ -14,7 +14,7 @@ those extras on.
 from __future__ import annotations
 
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QPoint, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import (QColor, QDrag, QFont, QPainter, QPainterPath, QPalette, QPen,
+from PySide6.QtGui import (QColor, QCursor, QDrag, QFont, QPainter, QPainterPath, QPalette, QPen,
                            QPixmap)
 from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QTableView
 
@@ -290,12 +290,13 @@ class TrackTableView(QTableView):
                     model.index(start, 1), QItemSelectionModel.SelectionFlag.NoUpdate)
 
     def startDrag(self, supported_actions):
-        """One song drags as its row; two or more as a small file
-        icon with a count, instead of a picture of every row."""
+        """One song drags as its row (in Album List, without the album's cell
+        beside it); two or more as a small file icon with a count, instead of
+        a picture of every row."""
         indexes = [i for i in self.selectionModel().selectedIndexes()
                    if self.model().flags(i) & Qt.ItemFlag.ItemIsDragEnabled]
         count = len({i.row() for i in indexes})
-        if count < 2:
+        if count < 2 and not (self.album_mode and indexes):
             super().startDrag(supported_actions)
             return
         data = self.model().mimeData(indexes)
@@ -303,12 +304,35 @@ class TrackTableView(QTableView):
             return
         drag = QDrag(self)
         drag.setMimeData(data)
-        drag.setPixmap(drag_icon(count, self.devicePixelRatioF()))
-        drag.setHotSpot(QPoint(20, 30))
+        picture = self._song_row_picture(indexes) if count < 2 else None
+        if picture is not None:
+            drag.setPixmap(picture[0])
+            drag.setHotSpot(picture[1])
+        else:
+            drag.setPixmap(drag_icon(count, self.devicePixelRatioF()))
+            drag.setHotSpot(QPoint(20, 30))
         action = self.defaultDropAction()
         if action == Qt.DropAction.IgnoreAction:
             action = Qt.DropAction.CopyAction
         drag.exec(supported_actions, action)
+
+    def _song_row_picture(self, indexes):
+        """Album List: a picture of one song's own cells (not the album's cell
+        that spans its block, and a song's usual height even in a tall last
+        row), and where the mouse is on it. None if none of it is in view."""
+        rect = QRect()
+        for index in indexes:
+            if index.column() != ALBUM_GROUP_COLUMN and not self.isColumnHidden(index.column()):
+                rect = rect.united(self.visualRect(index))
+        rect.setHeight(min(rect.height(), self.normal_row_height()))
+        rect = rect.intersected(self.viewport().rect())
+        if rect.isEmpty():
+            return None
+        pixmap = self.viewport().grab(rect)
+        mouse = self.viewport().mapFromGlobal(QCursor.pos()) - rect.topLeft()
+        hot = QPoint(max(0, min(rect.width() - 1, mouse.x())),
+                     max(0, min(rect.height() - 1, mouse.y())))
+        return pixmap, hot
 
     def itemDelegateForIndex(self, index):
         inner = super().itemDelegateForIndex(index)
