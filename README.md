@@ -68,8 +68,9 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   columns, and sort. Album view shows each album's length, and its size for podcasts and
   videos.
 - **Search** everything, or just artists, albums, composers, or song names. Accents and
-  capitals don't matter: "beyonce" finds Beyoncé.
-- **Playlists**, playlist folders, live **smart playlists**, and an **Up Next** queue.
+  capitals don't matter: "lumen" finds Lümen.
+- **Playlists**, playlist folders, live **smart playlists**, saved **Radio Mixes**, and an
+  **Up Next** queue.
 - **Get Info** edits details, artwork, and lyrics, for one song or many at once, and writes
   your edits into the files' tags. A song can have **featured artists** ("Song (ft. Ann)",
   on iPods and phones too), **several artists**, and several genres. Names already in your
@@ -95,13 +96,13 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   volume).
 - **Radio Mix:** start an endless mix of related songs from your own library, from a song,
   album, or artist. Like (♥) or skip for good (⊘) songs, turn on Discover for songs you
-  rarely play, or save the mix to start again later (saved mixes sync with the phone app).
-  It's all worked out on your computer.
+  rarely play, or save a mix to come back to it (it keeps growing as it plays, and syncs
+  with the phone app). It's all worked out on your computer.
 - A **shuffle** that spreads out artists and albums and favors what you haven't heard
   lately, plus **Up Next** (Add to Queue and Add to End of Queue).
 - A **Mini Player**, a **Pop-Out Player** with big artwork and lyrics (the line being sung
   is highlighted), and a **sleep timer**.
-- Podcasts and audiobooks remember where you stopped.
+- Podcasts, audiobooks, movies, and TV shows remember where you stopped.
 - Media keys and the desktop's sound menu work as you'd expect.
 
 ### Devices
@@ -131,7 +132,7 @@ Made for Linux Mint, and it runs on most recent Linux systems.
   ([how it works](docs/wifi-sync-protocol.md)).
 - **TV streaming** (off until you turn it on in Preferences → Network): the LuxTunes TV app
   on an Android TV or Google TV box plays your library from this computer, and sends back
-  plays, places, and ratings. Pair the TV once with a one-time code (Preferences → Network
+  plays, places, ratings, and playlists made on the TV. Pair the TV once with a one-time code (Preferences → Network
   → Pair a TV…). Only paired TVs can stream (phones never can), only on your own network,
   and the connection is encrypted (TLS 1.3, both sides checked)
   ([how it works](docs/tv-streaming-protocol.md)).

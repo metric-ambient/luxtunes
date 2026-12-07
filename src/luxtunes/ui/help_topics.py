@@ -20,27 +20,23 @@ place. The originals stay where they were. (To leave songs where they are instea
 
     ("The window", "What's where", """
 <ul>
-<li><b>Top left:</b> the playlists button (Ctrl+P shows or hides the playlists). Then
-<b>Devices</b>, while an iPod, phone, or CD is plugged in (or Wi-Fi sync is on), with a
-button for each device beside it when there is room (otherwise Devices lists them). While a
-device syncs or a CD imports, that shows there instead, with ✕ to stop it; click it to go to
-the device.</li>
+<li><b>Top left:</b> the playlists button (Ctrl+P shows or hides the playlists), then
+<b>Devices</b> while an iPod, phone, or CD is plugged in (or Wi-Fi sync is on). Each device
+has a button beside it when there is room; otherwise Devices lists them. A TV playing from
+this computer shows there too. While a device syncs or a CD imports, its progress shows
+there instead, with ✕ to stop it.</li>
 <li><b>Top middle:</b> the library's sections as tabs: Music, Movies, TV Shows, Podcasts, and
 Audiobooks.</li>
 <li><b>Top right:</b> the views (List, Album, Grid, Carousel) and the search box.</li>
-<li><b>Under the list:</b> a screen's own buttons, when it has some: the podcasts', Radio
-Mix's, a CD's (<b>Import CD</b>, <b>Eject</b>), and Up Next's <b>Clear Up Next</b> at the
-right, and <b>Display All</b> in the middle while File → Display Duplicates or Display Missing
-shows only some songs (with a sort of its own: yours comes back after). An iPod's or phone's buttons (<b>Sync</b>,
-<b>Eject</b>, and ⋯ for Rename… and more) are at the bottom of its page, beside how full it
-is.</li>
+<li><b>Under the list:</b> the screen's own buttons, if it has any (Podcasts, Radio Mix,
+a CD, Up Next), and <b>Display All</b> while Display Duplicates or Display Missing shows only
+some songs. An iPod's or phone's buttons (<b>Sync</b>, <b>Eject</b>, and ⋯) are at the bottom
+of its page.</li>
 <li><b>Bottom:</b> the album art and the song playing (click its artist or album to go
 there); shuffle, the playback buttons, and repeat; then <b>Up Next</b>, <b>Radio Mix</b>, the
-sleep timer's moon, and the <b>Equalizer</b> (lit while it is on), beside the volume. Under
-them are the totals for what's on screen. While LuxTunes adds files, saves changes into
-files, or checks volumes, that shows there instead, with ✕ to stop it; short messages show
-there too. The <b>↑</b> beside them lists the latest messages, in case one went by too fast;
-click anywhere else to close it.</li>
+sleep timer's moon, and the <b>Equalizer</b> beside the volume. Under them are the totals for
+what's on screen, or what LuxTunes is busy with (with ✕ to stop it). The <b>↑</b> beside
+them lists the latest messages.</li>
 <li><b>The album art:</b> click it for the Pop-Out Player. The arrow in its corner (or
 <b>View → Large Artwork</b>, Ctrl+G) shows it large, above the playlists; the arrow on the
 large art makes it small again. The art shows the song you last clicked or the song that just
@@ -53,6 +49,8 @@ started.</li>
 pauses. <b>Ctrl+→</b> and <b>Ctrl+←</b> go to the next or previous song, and <b>Ctrl+L</b>
 (or a click on the playing song's name, beside the album art) shows the song that's playing,
 in the list it's playing from. A folded folder that list is in opens.</li>
+<li>Drag the position bar to move within a song: it jumps when you let go. Let go at the
+very end and the song counts as played once, and the next one starts.</li>
 <li><b>Shuffle</b> and <b>Repeat</b> are beside the playback buttons, with a dot under them
 while they're on. Repeat goes Off → All → One. LuxTunes remembers both.</li>
 <li>Shuffle spreads things out: an album or artist you just heard waits a while before it
@@ -79,13 +77,13 @@ Its button is at the bottom, beside the volume.</li>
 playlists, plays, and ratings. A song with no genre counts as having its artist's usual
 genre.</li>
 <li>The mix keeps adding songs as it plays, so it never runs out. It starts empty each time
-LuxTunes opens: to keep one, click <b>Save Mix</b>. Saved mixes are listed under
-<b>RADIO MIXES</b> in the sidebar; choose one to go back to its songs, and it keeps growing
-from there as it plays. Right-click one
-to rename or delete it. Saved mixes sync with the LuxTunes app on your phone.</li>
+LuxTunes opens, unless you keep it: click <b>Save Mix</b>.</li>
+<li>Saved mixes are listed under <b>RADIO MIXES</b> in the sidebar. Choose one to go back to
+its songs; it keeps growing from there. Right-click one to rename or delete it. Saved mixes
+sync with the LuxTunes app on your phone.</li>
 <li>Beside each song, <b>♥</b> likes it for mixes like this one, and <b>⊘</b> skips it and
 keeps it off them. Click again to undo.</li>
-<li>Above the mix: <b>Save Mix</b>; <b>Refresh</b> (a new mix); <b>Discover</b>
+<li>Under the mix: <b>Save Mix</b>; <b>Refresh</b> (a new mix); <b>Discover</b>
 (favors songs you rarely play); and <b>Likes &amp; Dislikes…</b>, which lists every song
 you've liked or disliked.</li>
 <li>All of this happens on your computer. Nothing goes online.</li>
@@ -155,8 +153,8 @@ playlists are hidden, they open.</li>
 them. If some are already in it, LuxTunes asks whether to add them again.</li>
 <li><b>Folders:</b> drag a playlist onto a folder to put it inside, and onto
 <b>PLAYLISTS</b> to take it out again (a smart playlist in a folder stays in it). Click a
-folder to fold its playlists away or show them again (its icon does that every time). Click its name a second time to rename it, or
-right-click it to rename or delete it; deleting a folder keeps its playlists.</li>
+folder to fold it away or open it. Click its name a second time to rename it, or right-click
+it to rename or delete it; deleting a folder keeps its playlists.</li>
 <li>Double-click a playlist to rename it. Deleting a playlist never deletes its songs.</li>
 </ul>"""),
 
@@ -213,10 +211,10 @@ Preferences… → General</b>.</li>
 Shows</b> tab, or change Get Info → Options → Media Kind.</li>
 <li>Movies play inside the window. Press <b>F</b> for full screen and <b>Esc</b> to leave
 it.</li>
-<li>Movies and TV shows remember where you stopped. To turn this off for one, untick
-Get Info → Options → Remember playback position.</li>
-<li>Podcasts and audiobooks remember where you stopped. The <b>Progress</b> column shows how
-far in you are ("40%") or "Played".</li>
+<li>Podcasts, audiobooks, movies, and TV shows remember where you stopped (songs always
+start at the beginning). To turn this off for one, untick Get Info → Options → Remember
+playback position. The <b>Progress</b> column shows how far in you are ("40%") or
+"Played".</li>
 <li>In Album view, each album shows its total length, and for podcasts, movies, TV shows, and
 audiobooks, how much space it takes.</li>
 </ul>"""),
@@ -328,17 +326,26 @@ encrypted and stays on your home network. <b>Devices → Network Device</b> list
 phones, and if your computer has a firewall, it shows how to let them in.</li>
 <li>While it syncs, <b>Sync</b> becomes <b>Stop Sync</b>. What's already copied stays, and the
 next sync carries on.</li>
-<li><b>On a TV:</b> the LuxTunes TV app on an Android TV or Google TV box plays your library
-from this computer over your home network. Tick <i>Stream to TVs on your network</i> in
-Preferences → Network, then click <b>Pair a TV…</b> there and type the address and code it
-shows into the TV app. Only paired TVs can stream; phones cannot. Plays, places, and ratings
-from the TV come back to your library. While a TV is playing, its name shows at the top left,
-beside Devices. To stop a TV, click <b>Forget</b> beside it.</li>
 <li>Keep the phone unlocked with its screen on during a big sync: some phones slow down when
 the screen turns off.</li>
 <li>If a sync keeps failing on an SD card, the card may be worn out. Try the phone's internal
 storage instead.</li>
 <li>Each sync keeps a log. <b>Help → Show Sync Logs</b> opens the folder.</li>
+</ul>"""),
+
+    ("Streaming to a TV", "Play your library on the LuxTunes TV app", """
+<ul>
+<li>The LuxTunes TV app on an Android TV or Google TV box plays your library from this
+computer over your home network, while LuxTunes is open.</li>
+<li>Tick <i>Stream to TVs on your network</i> in <b>Preferences → Network</b>, click
+<b>Pair a TV…</b>, and type the address and code it shows into the TV app. The code works
+once, for 5 minutes.</li>
+<li>If this computer's firewall is on, Pair a TV… shows the command that lets TVs in, with
+<b>Copy</b>.</li>
+<li>Plays, ratings, places, and playlists made on the TV come back to your library. While a
+TV is playing, its name shows at the top left, beside Devices.</li>
+<li>Only paired TVs can stream; phones cannot. To stop a TV, click <b>Forget</b> beside it
+in Preferences → Network.</li>
 </ul>"""),
 
     ("Deleting songs", "Remove from a playlist or the library", """

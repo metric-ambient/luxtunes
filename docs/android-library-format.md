@@ -61,7 +61,7 @@ lacked the smart playlist rules, the extra song details, and the reference table
 | `equalizer_presets` | `name`, `position`, `preamp`, `band_32`, `band_64`, `band_125`, `band_250`, `band_500`, `band_1k`, `band_2k`, `band_4k`, `band_8k`, `band_16k` |
 | `podcast_feeds` | `url`, `title`, `author`, `description`, `image_url`, `added` (LuxTunes 0.9.8 and newer) |
 | `podcast_episodes` | `feed_url`, `guid`, `title`, `description`, `url`, `published`, `size`, `duration` (ms), `track_id` (the episode's `id` when it's in the library, else empty), `plays`, `position` (ms: where you stopped), `removed` (when Podcast Settings removed it, else empty) (the last three from LuxTunes 0.9.9) |
-| `radio_mixes` | `persistent_id`, `name`, `kind`, `seed`, `discover`, `date_modified` (LuxTunes 0.9.11 and newer; see Saved Radio Mixes) |
+| `radio_mixes` | `persistent_id`, `name`, `kind`, `seed`, `discover`, `date_modified` (LuxTunes 0.9.12 and newer; see Saved Radio Mixes) |
 
 - `id` is the song's persistent ID: 16 hexadecimal digits that never change for that
   song. Use it to match songs between syncs and in `changes.json`.
@@ -74,7 +74,7 @@ lacked the smart playlist rules, the extra song details, and the reference table
 
 ### Saved Radio Mixes
 
-`radio_mixes` (LuxTunes 0.9.11 and newer) lists every saved Radio Mix: what each one starts
+`radio_mixes` (LuxTunes 0.9.12 and newer) lists every saved Radio Mix: what each one starts
 from. Its songs are not part of it: each device keeps a saved mix's songs itself, and goes
 back to them when the mix is opened; a mix made on the other device starts fresh there the
 first time, and keeps its songs from then on.
@@ -418,7 +418,7 @@ when `info.playlist_folders` is `1`). Applied for the same `library_id` only, be
 ]
 ```
 
-Saved Radio Mixes made, changed, or deleted on the device (LuxTunes 0.9.11 and newer, when
+Saved Radio Mixes made, changed, or deleted on the device (LuxTunes 0.9.12 and newer, when
 `library.db` has a `radio_mixes` table). Applied for the same `library_id` only, with the
 playlists; the phone's version wins.
 
