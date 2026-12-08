@@ -491,3 +491,27 @@ def test_photo_space_is_estimated_before_a_sync(tmp_path):
     albums = [(None, [str(tmp_path / "a.jpg"), str(tmp_path / "b.png"), str(tmp_path / "gone.jpg")])]
     assert photos.files_size(albums) == 1500
     assert not photos.ours_on(str(tmp_path))
+
+
+def test_the_old_stand_in_model_number_is_not_believed(tmp_path, monkeypatch):
+    """A SysInfo with only the FireWire GUID and the stand-in model number
+    LuxTunes' first versions wrote (xB147: a 6th generation 80 GB) on a 160 GB
+    classic: the iPod is named from its USB product and disk instead."""
+    import shutil
+    from collections import namedtuple
+
+    mount, mounts = make_ipod(tmp_path)
+    (mount / "iPod_Control" / "Device" / "SysInfo").write_text(
+        "FirewireGuid: 0x000A270012345678\nModelNumStr: xB147\n")
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(device, "usb_details", lambda node: ("1261", ""))
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(159_760_000_000, 0, 0))
+    [ipod] = device.find_ipods(mounts)
+    assert ipod.model_name == "iPod classic" and ipod.identity.capacity_gb == 160
+    assert ipod.model_number == ""
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(79_900_000_000, 0, 0))
+    [ipod] = device.find_ipods(mounts)                  # a real 80 GB: believed
+    assert ipod.model_name == "iPod classic (6th generation)" and ipod.identity.capacity_gb == 80
+    assert not device.is_stand_in({"ModelNumStr": "xB147", "pszSerialNumber": "8K123"},
+                                  159_760_000_000)

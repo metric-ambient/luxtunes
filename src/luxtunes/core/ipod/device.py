@@ -172,13 +172,18 @@ def read_ipod(mountpoint: str, device: str = "", filesystem: str = "") -> IPod:
     ipod.sysinfo = info
     ipod.usb_product, usb_serial = usb_details(device)
     ipod.model_number = info.get("ModelNumStr", "")
+    try:
+        disk = shutil.disk_usage(mountpoint).total
+    except OSError:
+        disk = 0
+    if is_stand_in(info, disk) and models.USB_PRODUCTS.get(ipod.usb_product.lower()) == "classic":
+        # Not this iPod's model: say only what is known (a classic, and its
+        # size). Without the USB product (it isn't always readable), the
+        # stand-in still says "a classic", which is enough to sync it.
+        ipod.model_number = ""
     ipod.identity = models.identify_device(ipod.model_number, ipod.usb_product)
     if ipod.identity.capacity_gb is None:
         # It doesn't say which model it is: name its size from its disk.
-        try:
-            disk = shutil.disk_usage(mountpoint).total
-        except OSError:
-            disk = 0
         size = models.size_from_disk(ipod.identity.family_key, disk)
         if size:
             import dataclasses
@@ -197,6 +202,23 @@ def read_ipod(mountpoint: str, device: str = "", filesystem: str = "") -> IPod:
     from luxtunes.core.ipod import rockbox
     ipod.other_firmware = rockbox.other_firmware(mountpoint)
     return ipod
+
+
+STAND_IN_MODEL = "xB147"     # what LuxTunes' first versions wrote for any classic
+
+
+def is_stand_in(info: dict, disk_bytes: int) -> bool:
+    """SysInfo holding only the stand-in model number LuxTunes' first versions
+    wrote (for libgpod) on a classic whose own SysInfo was empty: a 6th
+    generation 80 GB, whatever the iPod really is. Told by the file having
+    nothing else Apple writes (serial number, software version) and the disk
+    not being 80 GB."""
+    if info.get("ModelNumStr", "") != STAND_IN_MODEL:
+        return False
+    if any(info.get(key) for key in ("pszSerialNumber", "SerialNumber", "visibleBuildID",
+                                     "VisibleBuildID", "buildID", "BuildID")):
+        return False
+    return bool(disk_bytes) and abs(disk_bytes / 80e9 - 1) > 0.2
 
 
 def read_sysinfo(device_folder: Path) -> dict:
