@@ -123,7 +123,7 @@ class TrackInfoDialog(QDialog):
             notes.append(f"{changes} suggested change{'s' if changes != 1 else ''}. Blanks to fill "
                          "in are ticked; replacing what you already have is up to you.")
         if result.not_found:
-            notes.append(f"{len(result.not_found)} song(s) couldn't be matched and stay as they are.")
+            notes.append(f"{len(result.not_found)} song(s) could not be matched and stay as they are.")
         if result.problems:
             notes.append("Problems: " + "; ".join(result.problems[:3]))
         if result.stopped:

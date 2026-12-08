@@ -31,7 +31,7 @@ def test_what_can_go_where(tmp_path):
     talk, film = tracks["Talk"], tracks["Film"]
     assert edits.can_go(talk, "podcast") == edits.OK
     assert edits.can_go(talk, "music") == edits.SAME
-    assert "isn't a video file" in edits.can_go(talk, "tvshow")
+    assert "is not a video file" in edits.can_go(talk, "tvshow")
     assert "is a video file" in edits.can_go(film, "audiobook")
     assert edits.can_go(film, "tvshow") == edits.OK            # Movies <-> TV Shows is fine
     assert edits.can_go(dict(talk, media_kind="audiobook"), "music") == edits.OK   # back again

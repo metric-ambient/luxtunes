@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -56,8 +55,7 @@ APPEARANCE = {
     "sync_done_sound": True,        # ... and after a device sync
     # Playback tab
     "crossfade": False,
-    "crossfade_seconds": 6,         # 1-15
-    "gapless": False,
+    "crossfade_seconds": 6,         # 1-15 (without crossfade, songs play gapless)
     "sound_check": False,
     "mini_on_top": True,            # the Mini Player stays above other windows
     "follow_lyrics": True,          # Pop-Out Player: highlight the line being sung
@@ -79,15 +77,6 @@ def appearance(settings: QSettings) -> dict:
                 value = default
         out[key] = value
     return out
-
-
-def _hint(text: str) -> QLabel:
-    """A short line of explanation under an option, in the dimmed tip color."""
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setContentsMargins(24, 0, 0, 4)
-    label.setObjectName("hintNote")         # (theme.py)
-    return label
 
 
 def _line() -> QFrame:
@@ -128,9 +117,7 @@ def confirm_going_online(parent, feature: str) -> bool:
         first = (f"You are choosing to let LuxTunes connect to the internet for “"
                  f"{network_prefs.FEATURES[feature]}” without asking each time.")
     answer = QMessageBox.question(
-        parent, title,
-        f"{first}\n\n{network_prefs.SENDS[feature]}\n\nYou can turn this off again at any "
-        "time.",
+        parent, title, f"{first}\n\n{network_prefs.SENDS[feature]}",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
         QMessageBox.StandardButton.Cancel)
     return answer == QMessageBox.StandardButton.Yes
@@ -211,10 +198,8 @@ class PreferencesDialog(QDialog):
         self.group_compilations = QCheckBox("Group compilations when browsing")
         self.group_compilations.setChecked(look["group_compilations"])
         self.group_compilations.setToolTip(
-            "On: a compilation's songs stay together under its Album Artist (or Various "
-            "Artists) when you sort or browse by artist. In Grid → Artists each song also "
-            "shows under its artists who have songs outside compilations.\nOff: each song "
-            "is listed under its own artist.")
+            "Lists a compilation's songs together under its album artist,\n"
+            "instead of under each song's artist.")
         grid.addWidget(self.group_compilations, 2, 2)
         grid.setColumnStretch(3, 1)
 
@@ -232,21 +217,10 @@ class PreferencesDialog(QDialog):
         self.import_sound = QCheckBox("Play a sound when a CD finishes importing")
         self.import_sound.setChecked(look["import_done_sound"])
         self.sync_sound = QCheckBox("Play a sound when a device finishes syncing")
-        test_sound = QPushButton("Test Sound")
-        test_sound.setToolTip("Play the sound now, and say what happened if it can't")
-        test_sound.clicked.connect(self._test_sound)
-        sound_row = QHBoxLayout()
-        sound_row.addWidget(self.sync_sound)
-        sound_row.addStretch(1)
-        sound_row.addWidget(test_sound)
         self.sync_sound.setChecked(look["sync_done_sound"])
         self.ask_lookup = QCheckBox("Ask to look up track names online when a CD is inserted")
         self.ask_lookup.setChecked(cd.ask_lookup(self.conn))
-        online = QLabel("Looking up CD track names or artwork online always asks first. With "
-                        "this off, use Get Track Names on the CD's page, or Get Track Info "
-                        "Online… on imported songs.")
-        online.setWordWrap(True)
-        online.setObjectName("hintNote")    # a tip: the dimmed text color (theme.py)
+        self.ask_lookup.setToolTip("When this is off, use Get Track Names on the CD's page.")
         layout = QVBoxLayout(page)
         layout.addLayout(name_form)
         layout.addWidget(_line())
@@ -254,23 +228,10 @@ class PreferencesDialog(QDialog):
         layout.addWidget(_line())
         layout.addLayout(row)
         layout.addWidget(self.import_sound)
-        layout.addLayout(sound_row)
+        layout.addWidget(self.sync_sound)
         layout.addWidget(self.ask_lookup)
-        layout.addWidget(online)
         layout.addStretch(1)
         return page
-
-    def _test_sound(self):
-        """Play the "done" sound now; if it can't, show each step that failed."""
-        from luxtunes.core import sounds
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            played, steps = sounds.play_now()
-        finally:
-            QApplication.restoreOverrideCursor()
-        if not played:
-            QMessageBox.warning(self, "Test Sound", "The sound couldn't be played:\n\n"
-                                + "\n".join(steps[-8:]))
 
     def _edit_import_settings(self):
         from luxtunes.ui.import_settings import ImportSettingsDialog
@@ -301,52 +262,33 @@ class PreferencesDialog(QDialog):
         fade_row.addWidget(QLabel("15 s"))
         fade_row.addSpacing(10)
         fade_row.addWidget(seconds)
-        self.crossfade.setToolTip("The next song fades in as the current one fades out.")
-        self.gapless = QCheckBox("Gapless playback")
-        self.gapless.setChecked(look["gapless"])
-        self.gapless.setToolTip("The next song is made ready early and starts as soon as the "
-                                "current one ends, for live albums and continuous mixes. "
-                                "(With crossfade on, songs overlap instead.)")
+        self.crossfade.setToolTip("The next song fades in as the current one fades out.\n"
+                                  "When this is off, songs play one after another with no gap.")
         self.sound_check = QCheckBox("Sound Check")
         self.sound_check.setChecked(look["sound_check"])
-        self.sound_check.setToolTip(
-            "LuxTunes uses each song's volume tags, and measures songs without them in the "
-            "background (this needs FFmpeg, and takes a while for a big library the first "
-            "time). The levels also go to iPods and phones.")
+        self.sound_check.setToolTip("Plays songs at about the same volume.\n"
+                                    "Songs without volume information are measured in the "
+                                    "background.")
         self.follow_search = QCheckBox("Playback follows search")
         self.follow_search.setChecked(look["follow_search"])
-        self.follow_search.setToolTip(
-            "On: while songs play from a list, searching that list changes what plays next to "
-            "the songs that match.\nOff: what plays next stays the list it was started from, "
-            "so you can search and edit while the music plays, until you start something new.")
+        self.follow_search.setToolTip("When this is on, searching the playing list changes "
+                                      "what plays next.")
         self.follow_lyrics = QCheckBox("Highlight lyrics as they are sung")
         self.follow_lyrics.setChecked(look["follow_lyrics"])
-        self.follow_lyrics.setToolTip("For songs with timed lyrics (Get Lyrics Online… adds them "
-                                      "where it can), the line being sung is lit up and kept in "
-                                      "the middle.")
+        self.follow_lyrics.setToolTip("For songs with timed lyrics, in the Pop-Out Player.")
         self.mini_on_top = QCheckBox("Keep the Mini Player on top of other windows")
         self.mini_on_top.setChecked(look["mini_on_top"])
 
-        # Two groups, each option with one short line under it; the full
-        # explanation is in each option's tooltip.
+        # Two groups; each option's explanation is in its tooltip.
         sound = QGroupBox("Sound")
         sound_layout = QVBoxLayout(sound)
         sound_layout.addWidget(self.crossfade)
         sound_layout.addLayout(fade_row)
-        for widget, text in (
-                (self.gapless, "Songs play one after another with no pause."),
-                (self.sound_check, "Plays songs at about the same volume.")):
-            sound_layout.addWidget(widget)
-            sound_layout.addWidget(_hint(text))
+        sound_layout.addWidget(self.sound_check)
         playing = QGroupBox("While Playing")
         playing_layout = QVBoxLayout(playing)
-        for widget, text in (
-                (self.follow_search, "Searching the playing list changes what plays next."),
-                (self.follow_lyrics, "In the Pop-Out Player's lyrics."),
-                (self.mini_on_top, "")):
+        for widget in (self.follow_search, self.follow_lyrics, self.mini_on_top):
             playing_layout.addWidget(widget)
-            if text:
-                playing_layout.addWidget(_hint(text))
         layout = QVBoxLayout(page)
         layout.addWidget(sound)
         layout.addWidget(playing)
@@ -368,57 +310,33 @@ class PreferencesDialog(QDialog):
 
         self.keep_organized = QCheckBox("Keep LuxTunes Media folder organized")
         self.keep_organized.setChecked(organize.is_enabled(self.conn))
-        note = QLabel("Copies songs you add into the LuxTunes Media folder, places files into "
-                      "album and artist folders, and names the files based on the disc number, "
-                      "track number, and the song title. Turn it off to use any folder as it is "
-                      "(e.g. a shared drive): songs you add stay where they are, and nothing "
-                      "is renamed or moved.")
-        note.setWordWrap(True)
-        note.setContentsMargins(24, 0, 0, 0)
-        note.setObjectName("hintNote")      # a tip: the dimmed text color (theme.py)
+        self.keep_organized.setToolTip("Copies files you add into the LuxTunes Media folder,\n"
+                                       "sorted by artist and album.")
 
-        self.move_files = QCheckBox("Move original files on import")
+        self.move_files = QCheckBox("Move files instead of copying them")
         self.move_files.setChecked(add_files.move_when_adding(self.conn))
         self.move_files.setEnabled(self.keep_organized.isChecked())     # only when copying
         self.keep_organized.toggled.connect(self.move_files.setEnabled)
-        move_note = QLabel("With the folder kept organized, songs you add are copied into it. "
-                           "With this on, they're moved there instead, so the originals "
-                           "don't stay behind.")
-        move_note.setWordWrap(True)
-        move_note.setContentsMargins(24, 0, 0, 0)
-        move_note.setObjectName("hintNote")      # a tip: the dimmed text color (theme.py)
 
         self.delete_original = QCheckBox("Delete original after conversion")
         self.delete_original.setChecked(convert.delete_original(self.conn))
-        delete_note = QLabel("After Create MP3, AAC or iPod Version works, the "
-                             "original file (FLAC, AVI…) goes to the Trash and the new version "
-                             "takes its place in your library, keeping its plays, rating and "
-                             "playlists.")
-        delete_note.setWordWrap(True)
-        delete_note.setContentsMargins(24, 0, 0, 0)
-        delete_note.setObjectName("hintNote")      # a tip: the dimmed text color (theme.py)
+        self.delete_original.setToolTip("Moves the original file to the Trash.")
 
         layout = QVBoxLayout(page)
         layout.addWidget(box)
         layout.addWidget(self.keep_organized)
-        layout.addWidget(note)
         layout.addWidget(self.move_files)
-        layout.addWidget(move_note)
         layout.addWidget(self.delete_original)
-        layout.addWidget(delete_note)
         layout.addStretch(1)
         return page
 
     def _network_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        intro = QLabel("LuxTunes only goes online when you ask it to, and asks you first each "
-                       "time. Tick what may go ahead without asking. The bottom bar shows "
-                       "whenever LuxTunes connects, and each connection is only as long as that "
-                       "one request: nothing stays connected or runs in the background. "
-                       "LuxTunes accepts no connections, except a phone you pair for Wi-Fi "
-                       "sync and a TV you pair for streaming, if you allow those below.")
+        intro = QLabel("Choose what LuxTunes may do online without asking first.")
         intro.setWordWrap(True)
+        intro.setToolTip("How LuxTunes uses the network: Help → LuxTunes Help → "
+                         "Network and privacy.")
         layout.addWidget(intro)
         layout.addSpacing(6)
         self.network_boxes: dict[str, QCheckBox] = {}
@@ -459,13 +377,6 @@ class PreferencesDialog(QDialog):
         if tv_box is not None:
             self.pair_tv.setEnabled(tv_box.isChecked())
             tv_box.toggled.connect(lambda _=False: self.pair_tv.setEnabled(tv_box.isChecked()))
-        note = QLabel("Song info and lyrics still only look up the songs you choose (right-click "
-                      "→ Get Track Info Online… or Get Lyrics Online…); ticking them just skips the "
-                      "question. Updates are never installed without asking.")
-        note.setWordWrap(True)
-        note.setObjectName("hintNote")      # a tip: the dimmed text color (theme.py)
-        layout.addSpacing(6)
-        layout.addWidget(note)
         layout.addStretch(1)
         return page
 
@@ -534,7 +445,6 @@ class PreferencesDialog(QDialog):
         s.setValue("prefs/sync_done_sound", self.sync_sound.isChecked())
         s.setValue("prefs/crossfade", self.crossfade.isChecked())
         s.setValue("prefs/crossfade_seconds", self.crossfade_seconds.value())
-        s.setValue("prefs/gapless", self.gapless.isChecked())
         s.setValue("prefs/sound_check", self.sound_check.isChecked())
         s.setValue("prefs/mini_on_top", self.mini_on_top.isChecked())
         s.setValue("prefs/follow_lyrics", self.follow_lyrics.isChecked())

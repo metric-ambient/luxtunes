@@ -113,7 +113,7 @@ def contained(root: Path, relative) -> Path:
     any links, so a link can't lead elsewhere). Every write and delete on the
     phone goes through here: nothing outside that folder is ever touched."""
     if Path(root).name != FOLDER:
-        raise OutsideFolder(f"{root} isn't a LuxTunes folder")
+        raise OutsideFolder(f"{root} is not a LuxTunes folder")
     if isinstance(root, PhonePath):           # (no links on a phone reached this way)
         inside = os.path.normpath(str(relative).replace("\\", "/")).replace("\\", "/")
         if inside in (".", "") or inside.startswith(("/", "../")) or inside == "..":
@@ -212,7 +212,7 @@ def lost_connection(error: OSError) -> bool:
     return getattr(error, "errno", None) in LOST_CONNECTION
 
 
-CARD_ADVICE = ("The phone's SD card isn't accepting some files. SD cards that fail like this, "
+CARD_ADVICE = ("The phone's SD card is not accepting some files. SD cards that fail like this, "
                "partway through big files, are often worn out or counterfeit. Try syncing to "
                "the phone's internal storage (“Sync to” on the phone's Summary), and test the "
                "card on a computer.")
@@ -338,7 +338,7 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
         return
     if merged.library_id != library_id(conn):
         report.problems.append("Songs added on the phone were added for a different LuxTunes "
-                               "library, so they weren't brought in.")
+                               "library, so they were not brought in.")
         return
     from luxtunes.core import add_files
     from luxtunes.core.tags import TagError
@@ -354,7 +354,7 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
             source = contained(root, added.path)
         except OutsideFolder:
             report.problems.append(f"“{label}” added on the phone: not inside the LuxTunes "
-                                   "folder, so it wasn't brought in.")
+                                   "folder, so it was not brought in.")
             continue
         if not source.is_file():
             continue                                  # deleted on the phone before this sync
@@ -364,7 +364,7 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
             if (files.get(added.id) or {}).get("path") == added.path:
                 continue                              # brought in by an earlier sync
             if not _same_size(row[2], source):
-                report.problems.append(f"“{label}” added on the phone wasn't brought in: its id "
+                report.problems.append(f"“{label}” added on the phone was not brought in: its id "
                                        f"is already used by “{row[1]}” in your library.")
                 continue
             track_id = row[0]                         # brought in by a sync that was cut off
@@ -407,7 +407,7 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
                 adopted[key] = added.media_kind == "podcast"
             except (TagError, OSError, ValueError) as error:
                 log.warning("couldn't bring in %s from the phone: %s", added.path, error)
-                report.problems.append(f"“{label}” added on the phone couldn't be brought in: "
+                report.problems.append(f"“{label}” added on the phone could not be brought in: "
                                        f"{getattr(error, 'strerror', None) or error}")
                 continue
             report.imported.append(track_id)
@@ -445,7 +445,7 @@ def _import_phone_songs(conn, root: Path, merged, manifest: dict, record, report
         ipod_settings.save_settings(conn, record.id, settings)
     elif brought and not settings.sync_music:
         report.problems.append("Songs added on the phone were added to your library, but Sync "
-                               "Music is off for this phone, so they won't stay on it.")
+                               "Music is off for this phone, so they will not stay on it.")
     _save_manifest(root, manifest, conn)
     log.info("songs added on the phone: %d brought in", len(report.imported))
 
@@ -482,7 +482,7 @@ def _apply_phone_subscriptions(conn, merged, report) -> None:
         return
     if merged.library_id != library_id(conn):
         report.problems.append("Podcast subscriptions from the phone were made for a different "
-                               "LuxTunes library, so they weren't taken.")
+                               "LuxTunes library, so they were not taken.")
         return
     for sub in merged.subscriptions:
         try:
@@ -526,7 +526,7 @@ def _apply_phone_edits(conn, merged, report) -> None:
         return
     if merged.library_id != library_id(conn):
         report.problems.append("Song details edited on the phone were for a different "
-                               "LuxTunes library, so they weren't applied.")
+                               "LuxTunes library, so they were not applied.")
         return
     from luxtunes.core import equalizer
     presets = equalizer.load(conn)        # the phone's own presets are taken first
@@ -534,7 +534,7 @@ def _apply_phone_edits(conn, merged, report) -> None:
         row = conn.execute("SELECT id, name FROM tracks WHERE upper(persistent_id) = ?",
                            (edit.id,)).fetchone()
         if row is None:
-            report.problems.append(f"Details edited on the phone for a song that isn't in "
+            report.problems.append(f"Details edited on the phone for a song that is not in "
                                    f"your library ({edit.id}) were skipped.")
             continue
         fields = {}
@@ -543,7 +543,7 @@ def _apply_phone_edits(conn, merged, report) -> None:
                 fields[key] = library.clean_field_value(key, _phone_value(key, value))
             except (ValueError, KeyError) as error:
                 report.problems.append(f"“{row[1]}”: the {key.replace('_', ' ')} edited on the "
-                                       f"phone wasn't used ({error}).")
+                                       f"phone was not used ({error}).")
         if fields.get("equalizer"):
             # The phone's Set EQ…: the preset's name as LuxTunes spells it. A
             # preset that's gone (deleted here meanwhile) clears the song's own.
@@ -636,7 +636,7 @@ def _apply_phone_equalizer(conn, merged, report) -> None:
         return
     if merged.library_id != library_id(conn):
         report.problems.append("Equalizer changes on the phone were made for a different "
-                               "LuxTunes library, so they weren't applied.")
+                               "LuxTunes library, so they were not applied.")
         return
     if phone_changes.apply_equalizer(conn, merged):
         report.equalizer_from_phone = True
@@ -681,7 +681,7 @@ def _apply_phone_playlists(conn, root: Path, merged, manifest: dict, record, rep
         return
     if merged.library_id != library_id(conn):
         report.problems.append("Playlist and Radio Mix changes on the phone were made for a "
-                               "different LuxTunes library, so they weren't applied.")
+                               "different LuxTunes library, so they were not applied.")
         return
     # Folders first: a playlist made on the phone may go into a folder made there too.
     folders = phone_changes.apply_folders(conn, merged, report.problems)
@@ -703,7 +703,7 @@ def _apply_phone_playlists(conn, root: Path, merged, manifest: dict, record, rep
         if not settings.sync_music:
             report.problems.append(
                 "Playlists made on the phone were added to your library, but Sync Music is "
-                "off for this phone, so they won't go back to it: " + ", ".join(result.created))
+                "off for this phone, so they will not go back to it: " + ", ".join(result.created))
         elif settings.music_mode != "all":
             # A new playlist must stay on the phone that made it.
             settings.playlists = list(dict.fromkeys(settings.playlists + result.new_ids))
@@ -1073,9 +1073,9 @@ def _sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRe
     if settings.android_storage_kind == "removable" and storage is not None and \
             device_storage_kind(phone, storage) != "removable":
         raise OSError(f"The SD card chosen for this phone (“{settings.android_storage}”) "
-                      "isn't there. Put it back, or choose another storage on the phone's page.")
+                      "is not there. Put it back, or choose another storage on the phone's page.")
     if storage is None:
-        raise OSError("Can't see the phone's storage. Unlock the phone and choose "
+        raise OSError("Cannot see the phone's storage. Unlock the phone and choose "
                       "“File transfer” in its USB notification.")
     root = phonepath.phone_root(storage) / FOLDER
     # An SD card that's worn out or counterfeit fails partway through big files
@@ -1251,9 +1251,9 @@ def _sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRe
             log.info("removing %d file(s) took %.1f s", len(chunk), time.monotonic() - began)
     if stuck:
         report.problems.append(
-            f"{len(stuck):,} leftover file{'s' if len(stuck) != 1 else ''} on the phone couldn't "
+            f"{len(stuck):,} leftover file{'s' if len(stuck) != 1 else ''} on the phone could not "
             "be removed (" + ", ".join(stuck[:5]) + (", …" if len(stuck) > 5 else "") + "). "
-            "These are usually left by an earlier copy that failed. Your songs aren't affected. "
+            "These are usually left by an earlier copy that failed. Your songs are not affected. "
             "To clear them, unplug the phone, restart it, and sync again.")
 
     if report.cancelled:
@@ -1521,7 +1521,7 @@ def _finish(conn, root: Path, phone: Phone, record, report: SyncReport, manifest
                 _copy(local, root, DATABASE, None, copier)
             except OSError as error:            # a stalled phone, or the copy didn't work
                 log.error("couldn't write the library database to the phone: %s", error)
-                report.problems.append(f"The library database couldn't be written to the "
+                report.problems.append(f"The library database could not be written to the "
                                        f"phone: {error}. Sync again to update it.")
                 return
             finally:
@@ -1531,7 +1531,7 @@ def _finish(conn, root: Path, phone: Phone, record, report: SyncReport, manifest
         _save_manifest(root, manifest, conn)
     except OSError as error:            # the phone stopped answering at the very end
         log.error("couldn't save the sync record on the phone: %s", error)
-        report.problems.append(f"The sync record couldn't be saved on the phone "
+        report.problems.append(f"The sync record could not be saved on the phone "
                                f"({error.strerror or error}). Sync again to finish.")
         return
     # 8. Wi-Fi sync pairing, over the cable (pairing.py): only for a phone

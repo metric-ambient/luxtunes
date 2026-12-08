@@ -222,12 +222,10 @@ class FirmwareDialog(QDialog):
         box = QMessageBox(QMessageBox.Icon.Warning, "Restore from Firmware",
                           f"Install {self.found.label} on “{self.name}”?", parent=self)
         box.setInformativeText(
-            "LuxTunes writes this firmware to the iPod's hidden firmware area, replacing the "
-            "firmware there now. Your songs, playlists, and other files on the iPod are not "
-            "changed.\n\nIf Rockbox is installed, its boot loader is replaced too, so the "
-            "iPod starts Apple's software. The Rockbox files stay on the iPod.\n\nDo not "
-            "unplug the iPod until LuxTunes says the firmware is written. Your computer asks "
-            "for an administrator password first.")
+            "LuxTunes replaces the iPod's firmware with this one. Your songs and other files "
+            "stay on the iPod.\n\nIf Rockbox is installed, the iPod will start Apple's software "
+            "instead.\n\nDo not unplug the iPod until LuxTunes says it is done. Your computer "
+            "asks for an administrator password first.")
         go = box.addButton("Restore", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.exec()

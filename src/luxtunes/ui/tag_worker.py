@@ -45,7 +45,7 @@ class TagWriteWorker(QThread):
                 except Exception as failure:          # never lose the rest of the queue
                     error, move_error = f"{type(failure).__name__}: {failure}", None
                 if move_error:
-                    move_error = f"couldn't move it to its new folder ({move_error})"
+                    move_error = f"could not move it to its new folder ({move_error})"
                 problem = "; ".join(e for e in (error, move_error) if e)
                 if problem:
                     problems.append(f"{name}: {problem}")

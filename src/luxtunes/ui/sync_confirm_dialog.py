@@ -34,7 +34,7 @@ class SyncConfirmDialog(QDialog):
         text = QLabel(
             f"<b>This sync will remove {removing:,} song{'s' if removing != 1 else ''} from "
             f"“{ipod_name}” and copy {adding:,} from your library.</b><br><br>"
-            f"Songs are removed from “{ipod_name}” only; your LuxTunes library isn't changed.")
+            f"Songs are removed from “{ipod_name}” only; your LuxTunes library is not changed.")
         text.setWordWrap(True)
         text.setMinimumWidth(380)
         self.text = text

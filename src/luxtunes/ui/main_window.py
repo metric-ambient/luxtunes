@@ -1762,7 +1762,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self, "LuxTunes",
             f"{detail}{len(missing):,} item{'s' if len(missing) != 1 else ''} in your library "
-            f"can't be found.\n\nWould you like to search for the remaining files in this location?",
+            f"cannot be found.\n\nWould you like to search for the remaining files in this location?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return True
@@ -2326,7 +2326,7 @@ class MainWindow(QMainWindow):
         self._grid_source = self._current_source
         group = next((g for g in self.grid.model.groups if g["key"] == key), None)
         if group is None:
-            self.statusBar().showMessage("That isn't in Music.", 5000)
+            self.statusBar().showMessage("That is not in Music.", 5000)
             return
         self._open_grid_group(group)
 
@@ -2387,7 +2387,7 @@ class MainWindow(QMainWindow):
         self._after_edit(track_id)
         if error:
             self.statusBar().showMessage(
-                f"Saved in the library, but the file couldn't be updated: {error}.", 8000)
+                f"Saved in the library, but the file could not be updated: {error}.", 8000)
         self._update_summary()
 
     def _after_edit(self, track_id: int):
@@ -2543,7 +2543,7 @@ class MainWindow(QMainWindow):
         self._update_summary()
         if problems and getattr(self, "_tag_run_quiet", False):
             self.statusBar().showMessage(
-                f"{len(problems):,} file(s) still can't be updated with your earlier edits "
+                f"{len(problems):,} file(s) still cannot be updated with your earlier edits "
                 "(missing or read-only).", 8000)
         elif problems and getattr(self, "_closing_with_tags", False):
             log.info("closing: %d file(s) not updated yet; tried again next start", len(problems))
@@ -2586,7 +2586,7 @@ class MainWindow(QMainWindow):
             ART_CACHE.forget(track and track.get("location"))
         move_error = organize.organize_track(self.conn, track_id)
         if move_error:
-            move_error = f"couldn't move it to its new folder ({move_error})"
+            move_error = f"could not move it to its new folder ({move_error})"
         return "; ".join(e for e in (error, move_error) if e) or None
 
     # ---- Get Track Info Online… (right-click) ------------------------------------
@@ -2607,7 +2607,7 @@ class MainWindow(QMainWindow):
             "on the internet?",
             "LuxTunes will send the song names, artists, and album names to MusicBrainz, a free "
             "online music database, and download suggested corrections, plus missing album covers "
-            "from the Cover Art Archive. You'll see every change before anything is saved."
+            "from the Cover Art Archive. You will see every change before anything is saved."
             + (f"\n\nThis takes about {max(1, lookups * 2 // 60)} minute(s): MusicBrainz allows "
                "about one question a second." if lookups > 20 else ""),
             "Look Up Online", feature="track_info")
@@ -2804,7 +2804,7 @@ class MainWindow(QMainWindow):
         from luxtunes.ui.track_info_dialog import TrackInfoDialog
         if not result.albums:
             # A lookup that failed isn't "nothing new": say which ones didn't work.
-            text = ("Some of these songs couldn't be looked up:" if result.problems
+            text = ("Some of these songs could not be looked up:" if result.problems
                     else "MusicBrainz had nothing new for these songs.")
             if result.problems:
                 text += "\n\n" + "\n".join(result.problems[:5])
@@ -2861,7 +2861,7 @@ class MainWindow(QMainWindow):
         if result.updated:
             lines.append(f"{result.updated:,} songs now play from “{new}”.")
         if result.not_found:
-            lines.append(f"{result.not_found:,} songs from “{old}” weren't found in the new "
+            lines.append(f"{result.not_found:,} songs from “{old}” were not found in the new "
                          "folder, so they still point to the old one. Copy them over and choose "
                          "the folder again, or use File → Display Missing to find them.")
         QMessageBox.information(self, "LuxTunes Media Folder", "\n\n".join(lines))
@@ -2896,9 +2896,8 @@ class MainWindow(QMainWindow):
         self.reload_library()
 
     def _apply_playback_prefs(self, look: dict):
-        """Preferences → Playback: crossfade, gapless, Sound Check."""
+        """Preferences → Playback: crossfade (otherwise gapless), Sound Check."""
         self.player.crossfade_seconds = look["crossfade_seconds"] if look["crossfade"] else 0
-        self.player.gapless = look["gapless"]
         self.player.sound_check = look["sound_check"]
         self.player.apply_volume()
         if getattr(self, "_mini_player", None) is not None:
@@ -2970,7 +2969,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "Sound Check",
                 "Some songs have no volume information in their tags, and measuring them "
-                "needs FFmpeg, which isn't installed. Install it with:\n\n"
+                "needs FFmpeg, which is not installed. Install it with:\n\n"
                 "    sudo apt install ffmpeg\n\nSound Check carries on with them next time.")
 
     def _restore_backup(self):
@@ -3014,14 +3013,12 @@ class MainWindow(QMainWindow):
             question = (f"Replace your library with “{Path(path).name}” ({songs:,} items)?\n\n"
                         "Its songs, playlists, ratings, and play counts replace the ones here. "
                         "Your library as it is now is kept in the Backups folder first, so you "
-                        "can go back to it with Restore from Backup. Your music files are not "
-                        "touched.")
+                        "can go back to it with Restore from Backup.")
         else:
             question = (f"Replace your library with “{Path(path).name}” ({songs:,} items)?\n\n"
                         "Ratings, play counts, playlists, and edits made since that backup will "
                         "be replaced by the backup's. Your library as it is now is kept in the "
-                        "Backups folder first, so you can go back to it the same way. Your music "
-                        "files aren't touched.")
+                        "Backups folder first, so you can go back to it the same way.")
         answer = QMessageBox.warning(
             self, title, question,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -3064,8 +3061,7 @@ class MainWindow(QMainWindow):
                               "computer.", parent=self)
             box.setInformativeText(
                 "If you copied that LuxTunes Media folder to this computer, choose where it is "
-                "now. LuxTunes then plays every song from there, and adds new songs there.\n\n"
-                "Nothing changes until you choose a folder.")
+                "now. LuxTunes then plays every song from there, and adds new songs there.")
             choose = box.addButton("Choose Folder…", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
             box.exec()
@@ -3151,7 +3147,7 @@ class MainWindow(QMainWindow):
             self._after_edit(track_id)
         message = f"Moved {len(moved):,} file{'s' if len(moved) != 1 else ''}."
         if problems:
-            message += f" {len(problems):,} couldn't be moved:\n\n" + "\n".join(problems[:20])
+            message += f" {len(problems):,} could not be moved:\n\n" + "\n".join(problems[:20])
         QMessageBox.information(self, "Organize Library", message)
 
     def _write_pending_tags(self):
@@ -3239,7 +3235,7 @@ class MainWindow(QMainWindow):
             menu.addAction("Export…", lambda: self._export_playlist(playlist))
             burn = menu.addAction("Burn Playlist to Disc")
             burn.setEnabled(False)                     # LuxTunes can't burn discs
-            burn.setToolTip("LuxTunes can't burn discs yet.")
+            burn.setToolTip("LuxTunes cannot burn discs yet.")
             order = menu.addAction("Copy To Play Order", lambda: self._copy_to_play_order(playlist))
             # Only useful for the playlist on show, sorted by a column other than its own order.
             order.setEnabled(self._current_source == source and self.model.sorted_by_column)
@@ -3917,7 +3913,7 @@ class MainWindow(QMainWindow):
             if error:
                 name = (library.load_track(self.conn, track_id) or {}).get("name") or "A song"
                 problems.append(f"“{name}” moved to {edits.SECTION_NAMES[kind]}, but its file "
-                                f"couldn't be moved: {error}.")
+                                f"could not be moved: {error}.")
         self._refresh_after_edit()
 
     def _move_to_section(self, kind: str, tracks: list[dict], problems: list[str]):
@@ -3938,7 +3934,7 @@ class MainWindow(QMainWindow):
                     made.append(edits.duplicate_as(self.conn, track_id, kind))
                 except (OSError, KeyError) as error:
                     problems.append(str(error) if isinstance(error, FileNotFoundError)
-                                    else f"A copy couldn't be made: {error}")
+                                    else f"A copy could not be made: {error}")
         finally:
             QApplication.restoreOverrideCursor()
         self._refresh_after_edit()
@@ -3958,7 +3954,7 @@ class MainWindow(QMainWindow):
         if failures:
             self._report_trash_failures(failures, "Undo",
                                         "The copies were taken out of your library, but some "
-                                        "of their files couldn't be moved to the Trash.")
+                                        "of their files could not be moved to the Trash.")
 
     def _copy_to_section(self, kind: str, tracks: list[dict], problems: list[str]):
         originals = [t["id"] for t in tracks]
@@ -4223,7 +4219,7 @@ class MainWindow(QMainWindow):
                 failures, "LuxTunes",
                 f"{len(failures):,} of the {count:,} deleted {noun} still "
                 f"{'has its file' if len(failures) == 1 else 'have their files'} on disk. "
-                "They're no longer in your library.")
+                "They are no longer in your library.")
 
     def _report_trash_failures(self, failures: list, title: str, summary: str) -> list[dict]:
         """Say which files couldn't go to the Trash, and why. Files on a drive
@@ -4477,7 +4473,7 @@ class MainWindow(QMainWindow):
                     self._mount_tries[partition] = self.MOUNT_TRIES
                 elif last:
                     self._device_message(
-                        f"Couldn't open the iPod: {error}. Try clicking it in the file manager.",
+                        f"Could not open the iPod: {error}. Try clicking it in the file manager.",
                         20000)
             if snapshot is None:
                 mounted(ipod_device.mount(partition))
@@ -4656,7 +4652,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Sync", text)
 
         if self._formatting(ipod):
-            say(f"“{self._device_name(ipod)}” is being formatted. Sync once that's finished.")
+            say(f"“{self._device_name(ipod)}” is being formatted. Sync once that is finished.")
             return
         if self._sync_worker is not None:
             # One sync at a time: libgpod and the library's play counts are
@@ -4671,11 +4667,11 @@ class MainWindow(QMainWindow):
             return
         if ipod.key == self._ipod_import_key:
             say(f"Songs are still being added from “{self._device_name(ipod)}”. Sync once "
-                "that's finished.")
+                "that is finished.")
             return
         phone = ipod.key.startswith("android:")
         if phone and not ipod.storages:
-            say(f"Can't see “{self._device_name(ipod)}”'s storage yet. Unlock it, and in its "
+            say(f"Cannot see “{self._device_name(ipod)}”'s storage yet. Unlock it, and in its "
                 "USB notification choose “File transfer”.")
             return
         problem = None if phone else self._cant_sync_ipod_here(ipod)
@@ -4862,7 +4858,7 @@ class MainWindow(QMainWindow):
             # Renamed on the phone (Settings → Library & Sync → Rename Library…).
             self.setWindowTitle(f"LuxTunes — {library.library_name(self.conn)}")
             self._device_message(
-                f"The library was renamed on “{self._sync_name}”: it's now "
+                f"The library was renamed on “{self._sync_name}”: it is now "
                 f"“{report.library_renamed}”.", 8000)
         if getattr(report, "equalizer_from_phone", False):
             # The phone's equalizer is LuxTunes' now: show and play it.
@@ -4893,7 +4889,7 @@ class MainWindow(QMainWindow):
         if restored:
             self._device_message(
                 f"Album artwork was missing on “{self._sync_name}” for {restored:,} "
-                f"song{'s' if restored != 1 else ''}; it's back now.", 8000)
+                f"song{'s' if restored != 1 else ''}; it is back now.", 8000)
         imported = len(getattr(report, "imported", None) or [])
         if imported:
             self._device_message(
@@ -4908,7 +4904,7 @@ class MainWindow(QMainWindow):
                                 + "\n\nThe sync log has the details (Help → Show Sync Logs).")
 
     def _sync_failed(self, message: str):
-        self._task_finished("sync", "The sync didn't finish.", 4)
+        self._task_finished("sync", "The sync did not finish.", 4)
         self.reload_library()             # what the phone sent before it stopped is in
         if self._finish_request(problems=[f"The sync did not finish: {message}"]):
             return
@@ -4953,10 +4949,9 @@ class MainWindow(QMainWindow):
         box = QMessageBox(QMessageBox.Icon.Warning, "Format iPod", f"Format “{name}”?",
                           parent=self)
         box.setInformativeText(
-            "Every song, video, podcast, audiobook, playlist, photo, and play count on it is "
-            "erased, and it can't be undone. Your library on this computer doesn't change, so "
-            "the next sync puts your music back.\n\nRockbox, games, and your own files from "
-            "disk mode stay. Apple's iPod software isn't touched.")
+            "This erases its songs, videos, playlists, photos, and play counts, and cannot be "
+            "undone. The next sync puts your music back.\n\nRockbox, games, and your own files "
+            "from disk mode stay, and so does Apple's iPod software.")
         erase = box.addButton("Format", QMessageBox.ButtonRole.DestructiveRole)
         cancel = box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(cancel)
@@ -4988,7 +4983,7 @@ class MainWindow(QMainWindow):
         text = (f"“{self._device_name(refreshed)}” is formatted: {report.files_removed:,} "
                 f"files erased, {freed} freed.")
         if report.problems:
-            text += ("\n\nSome files couldn't be erased:\n" + "\n".join(report.problems[:8]))
+            text += ("\n\nSome files could not be erased:\n" + "\n".join(report.problems[:8]))
         self._device_message(text.split("\n")[0], 8000)
         QApplication.restoreOverrideCursor()
         self._format_cursor_restored = True
@@ -5037,7 +5032,7 @@ class MainWindow(QMainWindow):
         from luxtunes.core.ipod.itdb import database
         if database.supports(ipod.identity.family_key, ipod.identity.family.signature):
             return None
-        return f"LuxTunes can't sync the {ipod.identity.name} yet."
+        return f"LuxTunes cannot sync the {ipod.identity.name} yet."
 
     def _check_ipod_songs(self, ipod, asked: bool = False):
         """Read the iPod's songs in the background; then offer to add those that
@@ -5077,8 +5072,8 @@ class MainWindow(QMainWindow):
         if asked:
             self.activity.clear_note()
         left_out = (f"\n\n{protected:,} song{'s' if protected != 1 else ''} from the iTunes Store "
-                    f"{'are' if protected != 1 else 'is'} copy-protected and can't be played "
-                    "here, so " + ("they're" if protected != 1 else "it's") + " left out."
+                    f"{'are' if protected != 1 else 'is'} copy-protected and cannot be played "
+                    "here, so " + ("they are" if protected != 1 else "it is") + " left out."
                     if protected else "")
         if not songs:
             if asked:
@@ -5095,14 +5090,14 @@ class MainWindow(QMainWindow):
                           "last synced with another computer.\n\n"
                           f"Add {'them' if count != 1 else 'it'} to your library now?", parent=self)
         box.setInformativeText(
-            "They're copied into your LuxTunes Media folder with their details, play counts "
-            "and ratings. Nothing on the iPod changes. Syncing it would take songs that aren't in "
-            "your library off the iPod, so add them first to keep them." + left_out)
+            "They are copied into your LuxTunes Media folder with their details, play counts, "
+            "and ratings. Add them before syncing: a sync removes songs that are not in your "
+            "library." + left_out)
         add = box.addButton("Add to Library", QMessageBox.ButtonRole.AcceptRole)
         later = box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
         never = None
         if not asked:
-            never = box.addButton("Don't Ask Again", QMessageBox.ButtonRole.DestructiveRole)
+            never = box.addButton("Do Not Ask Again", QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(add)
         box.setEscapeButton(later)
         box.exec()
@@ -5186,7 +5181,7 @@ class MainWindow(QMainWindow):
             return
         if self._formatting(ipod):
             QMessageBox.information(self, "Eject", f"“{self._device_name(ipod)}” is being "
-                                    "formatted. Eject it once that's finished.")
+                                    "formatted. Eject it once that is finished.")
             return
         if self._sync_worker is not None and self._sync_ipod.key == key:
             QMessageBox.information(self, "Eject", f"“{self._device_name(ipod)}” is syncing. "
@@ -5243,12 +5238,12 @@ class MainWindow(QMainWindow):
         self._scan_devices()
 
     def _eject_problem(self, ipod, error: str) -> str:
-        text = f"“{ipod.name}” couldn't be ejected."
+        text = f"“{ipod.name}” could not be ejected."
         if not ipod_device.is_busy_error(error):
             return f"{text}\n\n{error}"
         users = ipod_device.users_of(ipod.mountpoint)
         if not users:
-            return (f"{text} The system says it's still in use, but no program of yours has "
+            return (f"{text} The system says it is still in use, but no program of yours has "
                     "files open on it. Wait a few seconds and eject again.\n\n" + error)
         lines = []
         for pid, name, path in users:
@@ -5282,7 +5277,7 @@ class MainWindow(QMainWindow):
                 if device not in self._cd_unreadable:
                     self._cd_unreadable.add(device)
                     self._device_message(
-                        f"LuxTunes can't read the CD drive {device}. Add yourself to the "
+                        f"LuxTunes cannot read the CD drive {device}. Add yourself to the "
                         "“cdrom” group (sudo usermod -aG cdrom $USER), then log out and back in.",
                         15000)
                 continue
@@ -5329,11 +5324,11 @@ class MainWindow(QMainWindow):
         box = QMessageBox(QMessageBox.Icon.Question, title, question, parent=self)
         box.setInformativeText(details)
         yes = box.addButton(go, QMessageBox.ButtonRole.AcceptRole)
-        no = box.addButton("Don't Look Up", QMessageBox.ButtonRole.RejectRole)
+        no = box.addButton("Do Not Look Up", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(no)
         check = None
         if dont_ask_again is not None:
-            check = QCheckBox("Don't ask again when a CD is inserted")
+            check = QCheckBox("Do not ask again when a CD is inserted")
             box.setCheckBox(check)
         box.exec()
         if check is not None and check.isChecked():
@@ -5569,7 +5564,7 @@ class MainWindow(QMainWindow):
         if stopped:
             message = f"Import stopped: {songs} imported."
         elif failures:
-            message = f"Imported {songs}; {len(failures)} couldn't be imported."
+            message = f"Imported {songs}; {len(failures)} could not be imported."
         else:
             message = f"Import complete: {songs} added to your library."
         self._task_finished("import", message)
@@ -6009,7 +6004,7 @@ class MainWindow(QMainWindow):
             deleted = self._report_trash_failures(
                 kept, title,
                 f"The converted copies were made, but {len(kept):,} original"
-                f"{'s' if len(kept) != 1 else ''} couldn't be deleted, so "
+                f"{'s' if len(kept) != 1 else ''} could not be deleted, so "
                 f"{'they stay' if len(kept) != 1 else 'it stays'} in your library too.")
             for original in deleted:
                 self.player.forget_tracks({original["id"]})
@@ -6214,7 +6209,7 @@ class MainWindow(QMainWindow):
 
     def _on_play_problem(self, track: dict, message: str):
         self._broken_ids.add(track["id"])
-        self.statusBar().showMessage(f"Couldn't play “{track.get('name')}”: {message}", 5000)
+        self.statusBar().showMessage(f"Could not play “{track.get('name')}”: {message}", 5000)
 
     def library_problems(self) -> dict[int, str]:
         """Every song or movie with a problem, and what it is: its file can't be
@@ -6224,7 +6219,7 @@ class MainWindow(QMainWindow):
             if find_file(track.get("location")) is None:
                 problems[track["id"]] = "File not found"
             elif track["id"] in self._broken_ids:
-                problems[track["id"]] = "Couldn't be played"
+                problems[track["id"]] = "Could not be played"
             elif track.get("tags_dirty"):
                 problems[track["id"]] = "Edits not saved to the file"
         return problems
@@ -6275,7 +6270,7 @@ class MainWindow(QMainWindow):
         message = f"{missing:,} item{'s' if missing != 1 else ''} with no file"
         if others:
             message += f", {others:,} with other problems"
-        self.statusBar().showMessage(message + ". Hover over a song's name to see what's wrong.", 10000)
+        self.statusBar().showMessage(message + ". Hover over a song's name to see what is wrong.", 10000)
         self._update_summary()
 
     # ---- View Options (Ctrl+J) ----------------------------------------------------
@@ -6507,9 +6502,7 @@ class MainWindow(QMainWindow):
     UP_NEXT_EMPTY = ("Up Next is empty.\n\nRight-click songs and choose Add to Queue to play "
                      "them next, or Add to End of Queue. You can also drag songs onto the Up Next "
                      "button.")
-    RADIO_EMPTY = ("No Radio Mix yet.\n\nRight-click a song and choose Start Radio Mix, from "
-                   "the song, its album, or its artist. LuxTunes picks songs from your library "
-                   "that go with it, and keeps the mix going as it plays.")
+    RADIO_EMPTY = "No Radio Mix yet.\n\nRight-click a song and choose Start Radio Mix."
 
     def _refresh_empty_note(self):
         """Up Next or Radio Mix with nothing in it (and no search hiding it):
@@ -6763,11 +6756,10 @@ class MainWindow(QMainWindow):
     def _approve_podcasts(self, question: str) -> bool:
         return self._approve_internet(
             "Podcasts", question,
-            "LuxTunes will contact each podcast's website for its list of episodes and download "
-            "new ones into your LuxTunes Media folder. No account is needed and nothing about "
-            "your library is sent; the podcasts' sites (and services they use to count "
-            "listeners) see your IP address, as with any podcast app. To skip this question, "
-            "use Podcast Settings.", "Go Online", feature="podcasts")
+            "LuxTunes will download each podcast's episode list from its website, and new "
+            "episodes into your LuxTunes Media folder. The podcasts' sites see your IP address, "
+            "as with any podcast app. To skip this question, use Podcast Settings.",
+            "Go Online", feature="podcasts")
 
     def subscribe_to_podcast(self):
         """Paste a podcast's feed address; its newest episode is downloaded."""
@@ -7018,7 +7010,7 @@ class MainWindow(QMainWindow):
         approved = self._approve_internet(
             "Check for Updates", "Check GitHub for a newer version of LuxTunes?",
             f"LuxTunes will ask GitHub ({updater.RELEASES_PAGE.removeprefix('https://')}) for its "
-            "latest release. Nothing about you or your library is sent. If there's a new version, "
+            "latest release. Nothing about you or your library is sent. If there is a new version, "
             "you choose whether to install it.", "Check Now", feature="updates")
         if not approved:
             return
@@ -7042,7 +7034,7 @@ class MainWindow(QMainWindow):
         self.statusBar().clearMessage()
         if self._update_silent:
             self._update_silent = False
-            self.statusBar().showMessage(f"Couldn't check for updates: {message}", 8000)
+            self.statusBar().showMessage(f"Could not check for updates: {message}", 8000)
             return
         QMessageBox.warning(self, title, message)
 
@@ -7151,7 +7143,7 @@ class MainWindow(QMainWindow):
             "appear in the menu (Sound & Video) with its icon. Updates install there too.")
         add = box.addButton("Add to Menu", QMessageBox.ButtonRole.AcceptRole)
         box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
-        never = box.addButton("Don't Ask Again", QMessageBox.ButtonRole.DestructiveRole)
+        never = box.addButton("Do Not Ask Again", QMessageBox.ButtonRole.DestructiveRole)
         box.exec()
         if box.clickedButton() is never:
             self.settings.setValue("appimage/dont_ask", True)
@@ -7180,8 +7172,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self, "Remove LuxTunes",
             "Remove LuxTunes from the applications menu and delete it from your Applications "
-            "folder?\n\nYour library, playlists, settings, and music files are kept, so they're "
-            "all there if you install LuxTunes again.",
+            "folder?\n\nYour library, settings, and music are kept.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
@@ -7287,7 +7278,7 @@ class MainWindow(QMainWindow):
         if self._format_worker is not None:
             event.ignore()                      # half-formatted is worse than either
             QMessageBox.information(self, "Formatting", "An iPod is being formatted. "
-                                    "LuxTunes can close once that's finished.")
+                                    "LuxTunes can close once that is finished.")
             return
         if self._sync_worker is not None:
             # Never close in the middle of a sync: ask, then stop it safely and
@@ -7313,7 +7304,7 @@ class MainWindow(QMainWindow):
             self._closing_after_sync = True
             self.activity.set_stopping("sync", "Stopping safely, then closing…")
             self._device_message(
-                "Stopping the sync safely; LuxTunes closes when it's done.")
+                "Stopping the sync safely; LuxTunes closes when it is done.")
             self._sync_worker.stop()
             return
         self._closing = True

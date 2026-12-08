@@ -272,5 +272,5 @@ def _explorer_eject(mountpoint: str) -> str | None:
     except (OSError, subprocess.SubprocessError) as error:
         return str(error)
     if result.returncode != 0:
-        return (result.stderr or result.stdout).strip() or "couldn't eject the iPod"
+        return (result.stderr or result.stdout).strip() or "could not eject the iPod"
     return None

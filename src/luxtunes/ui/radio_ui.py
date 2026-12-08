@@ -97,7 +97,7 @@ class RadioBar(QWidget):
         self.discover = self._button("Discover", "Prioritizes related songs you rarely or never play.")
         self.discover.setCheckable(True)
         # "&&": a single & would be taken as a keyboard shortcut marker and vanish.
-        self.likes = self._button("Likes && Dislikes…", "Every song you've liked or disliked on a Radio Mix")
+        self.likes = self._button("Likes && Dislikes…", "Every song you have liked or disliked on a Radio Mix")
         self.back = self._button("Back to Radio Mix", "Return to PLAYING → Radio Mix")
         for button in (self.save, self.refresh, self.discover, self.likes, self.back):
             row.addWidget(button)

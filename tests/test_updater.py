@@ -133,7 +133,7 @@ def test_problems_say_what_to_do(monkeypatch, tmp_path):
     with pytest.raises(updater.UpdateError, match="nothing to install"):
         updater.latest_release(approved=True)
     fake_github(monkeypatch, {WHL_URL: wheel_bytes("something_else")})
-    with pytest.raises(updater.UpdateError, match="isn't a LuxTunes package"):
+    with pytest.raises(updater.UpdateError, match="is not a LuxTunes package"):
         updater.download(published(".whl", wheel_bytes("something_else")), tmp_path,
                          approved=True)
 
@@ -141,11 +141,11 @@ def test_problems_say_what_to_do(monkeypatch, tmp_path):
 def test_downloads_must_match_githubs_checksum(monkeypatch, tmp_path):
     tampered = wheel_bytes()[:-1] + b"!"
     fake_github(monkeypatch, {WHL_URL: tampered})
-    with pytest.raises(updater.UpdateError, match="doesn't match the checksum"):
+    with pytest.raises(updater.UpdateError, match="does not match the checksum"):
         updater.download(published(".whl", wheel_bytes(), size=len(tampered)), tmp_path,
                          approved=True)
     fake_github(monkeypatch, {WHL_URL: wheel_bytes()})
-    with pytest.raises(updater.UpdateError, match="didn't give a checksum"):
+    with pytest.raises(updater.UpdateError, match="did not give a checksum"):
         updater.download(published(".whl", wheel_bytes(), digest=None), tmp_path, approved=True)
     fake_github(monkeypatch, {WHL_URL: wheel_bytes() + b"extra"})
     with pytest.raises(updater.UpdateError, match="bigger than GitHub said"):
@@ -183,7 +183,7 @@ def test_a_bad_appimage_download_changes_nothing(monkeypatch, tmp_path):
     running_as_appimage(monkeypatch, current)
     page = b"<html>not a program</html>"
     fake_github(monkeypatch, {APP_URL: page})
-    with pytest.raises(updater.UpdateError, match="isn't a LuxTunes AppImage"):
+    with pytest.raises(updater.UpdateError, match="is not a LuxTunes AppImage"):
         updater.download_and_install(published(".AppImage", page), approved=True)
     assert current.read_bytes() == b"old version"
     assert [p.name for p in tmp_path.iterdir()] == ["LuxTunes.AppImage"]

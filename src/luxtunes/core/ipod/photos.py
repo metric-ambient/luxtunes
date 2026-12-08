@@ -231,7 +231,7 @@ def _read_photo(path: str, scratch: str):
     if Path(path).suffix.lower() not in DIRECT:
         source = as_jpeg(path, scratch)
         if source is None:
-            return None, ("LuxTunes can't read this kind of photo here (for HEIC photos on "
+            return None, ("LuxTunes cannot read this kind of photo here (for HEIC photos on "
                           "Linux: sudo apt install libheif-examples)")
     try:
         with open(source, "rb") as f:
@@ -239,7 +239,7 @@ def _read_photo(path: str, scratch: str):
     except OSError as error:
         return None, error.strerror or str(error)
     if rgb is None or rgb.size == 0:
-        return None, "can't be read"
+        return None, "cannot be read"
     turn = rotation_of(source) // 90
     return (np.ascontiguousarray(np.rot90(rgb, turn)) if turn else rgb), ""
 
@@ -251,7 +251,7 @@ def sync(mountpoint: str, albums, full_resolution: bool, progress=None,
     Returns (photos added, problems). Unchanged photos are left as they are."""
     formats = photodb.formats_for(family_key)
     if not formats:
-        raise IPodDatabaseError("this iPod can't show photos")
+        raise IPodDatabaseError("this iPod cannot show photos")
     wanted = signature(albums, full_resolution) + "-" + hashlib.sha1(
         repr(formats).encode()).hexdigest()[:12]
     marker = _read_marker(mountpoint) or {}

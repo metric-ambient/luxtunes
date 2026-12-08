@@ -22,6 +22,7 @@ volume by its loudness correction (core/loudness.py).
 from __future__ import annotations
 
 import logging
+import time
 import traceback
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
@@ -50,6 +51,11 @@ LOOP_DETECT_MS = 2_000
 # Gapless: load the next song this long before the current one ends.
 PRELOAD_MS = 5_000
 FADE_STEP_MS = 50
+# After a pause this long, the sound system may have put the audio output to
+# sleep, and resuming alone can leave the song silent (the play button shows
+# it playing). Playing again then also jumps to the same place, which starts
+# the audio afresh.
+LONG_PAUSE_SECONDS = 30
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +86,7 @@ class Player(QObject):
         self._video_widget = None
         # Preferences → Playback
         self.crossfade_seconds = 0       # 0 = off
-        self.gapless = False
+        self.gapless = True     # the next song starts as this one ends (unless crossfading)
         self.sound_check = False
         self._transition = None          # the next song, prepared on the other deck
         self._fading = None              # (deck, audio, volume) fading out
@@ -106,6 +112,7 @@ class Player(QObject):
         self._pending_seek = None       # Start Time / bookmark to jump to once the file loads
         self._ended = False             # the current song reached its end (or Stop Time)
         self._looping_back = False      # Repeat One jumped from Stop Time back to Start Time
+        self._paused_at: float | None = None   # when the song was paused (time.monotonic)
         self.equalizer = equalizer.Settings()
         self._eq = eq_output.EqualizerOutput(self._player, self)
 
@@ -241,7 +248,13 @@ class Player(QObject):
             self._end_fade()                     # a song fading out stops too
             self._player.pause()
         elif self._current is not None:
+            paused_at, self._paused_at = self._paused_at, None
             self._player.play()
+            if paused_at is not None and time.monotonic() - paused_at >= LONG_PAUSE_SECONDS:
+                position = self._player.position()
+                log.info("resuming %r after a long pause: the audio starts afresh at %d ms",
+                         self._current.get("name"), position)
+                self._jump(position)
 
     def next(self):
         track = self._current
@@ -430,6 +443,10 @@ class Player(QObject):
 
     def _on_playback_state(self, state) -> None:
         playing = state == QMediaPlayer.PlaybackState.PlayingState
+        if state == QMediaPlayer.PlaybackState.PausedState:
+            self._paused_at = time.monotonic()
+        elif playing:
+            self._paused_at = None
         self._eq.pause(not playing)
         if state == QMediaPlayer.PlaybackState.StoppedState:
             self._eq.flush()

@@ -41,12 +41,12 @@ def _mount_of(path: str) -> str:
 def explain(location: str | None, kind: str, message: str = "") -> str:
     """What to tell you about a file that wasn't moved to the Trash."""
     if kind == MISSING:
-        return (f"It couldn't be found at “{location or 'no location'}”. It may have been moved, "
-                "renamed or deleted already, or its drive isn't connected.")
+        return (f"It could not be found at “{location or 'no location'}”. It may have been moved, "
+                "renamed, or deleted already, or its drive is not connected.")
     if kind == NO_TRASH:
-        return (f"The drive it's on (“{_mount_of(location)}”) has no Trash LuxTunes can use, "
+        return (f"The drive it is on (“{_mount_of(location)}”) has no Trash LuxTunes can use, "
                 "so the file was left where it is.")
-    return f"It couldn't be moved to the Trash: {message or 'unknown error'}."
+    return f"It could not be moved to the Trash: {message or 'unknown error'}."
 
 
 def move_to_trash(location: str | None) -> tuple[str, str] | None:
@@ -61,7 +61,7 @@ def move_to_trash(location: str | None) -> tuple[str, str] | None:
     try:
         done = subprocess.run(["gio", "trash", path], capture_output=True, text=True, timeout=30)
     except FileNotFoundError:
-        return FAILED, "the “gio” command isn't installed"
+        return FAILED, "the “gio” command is not installed"
     except (OSError, subprocess.SubprocessError) as error:
         return FAILED, str(error)
     if done.returncode == 0:
@@ -137,14 +137,14 @@ def _recycle(path: str) -> tuple[str, str] | None:
         return None
     if not os.path.exists(path):
         return MISSING, ""
-    return FAILED, f"Windows couldn't move it (error {result:#x})"
+    return FAILED, f"Windows could not move it (error {result:#x})"
 
 
 def delete_permanently(location: str | None) -> str | None:
     """Delete a file for good (only after you've said so). None if it worked."""
     path = find_file(location)
     if path is None:
-        return "it couldn't be found"
+        return "it could not be found"
     try:
         os.remove(path)
     except OSError as error:

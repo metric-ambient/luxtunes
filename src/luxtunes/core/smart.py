@@ -586,7 +586,7 @@ def describe(playlist: SmartPlaylist) -> str:
             inner = (" or " if rule.match_any else " and ").join(rule_text(r) for r in rule.rules)
             return f"({inner})"
         if not rule.known:
-            return "(a rule LuxTunes doesn't know)"
+            return "(a rule LuxTunes does not know)"
         f = FIELDS[rule.field]
         op = dict(OPERATORS[f.kind]).get(rule.op, "?")
         if f.kind == DATE and rule.op in (IN_LAST, NOT_IN_LAST):

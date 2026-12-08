@@ -148,7 +148,7 @@ class ValueEditor(QWidget):
                 box.addItem(name, persistent_id)
             index = box.findData((value or "").upper())
             if index < 0 and value:
-                box.addItem("(a playlist that's gone)", value)
+                box.addItem("(a playlist that is gone)", value)
                 index = box.count() - 1
             box.setCurrentIndex(max(0, index))
         return box
@@ -218,7 +218,7 @@ class RuleRow(QWidget):
         self.more.clicked.connect(lambda: group.add_group_after(self))
 
         if not self.rule.known:                     # kept exactly as it was imported
-            self.field.addItem("(a rule LuxTunes doesn't know)")
+            self.field.addItem("(a rule LuxTunes does not know)")
             self.field.setEnabled(False)
             self.op.setEnabled(False)
             note = QLabel("kept as it is")

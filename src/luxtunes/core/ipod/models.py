@@ -35,9 +35,8 @@ class Family:
 
 
 TOUCH = ("iPod touch, iPhone, and iPad keep their music in a different way that "
-         "LuxTunes doesn't support.")
-HASH_AB_NOTE = ("New in LuxTunes: LuxTunes keeps a copy of this iPod's song list before each "
-                "sync, in case it needs to be put back.")
+         "LuxTunes does not support.")
+HASH_AB_NOTE = ""
 
 FAMILIES = {
     "first": Family("iPod (1st generation)", alac=False),
@@ -82,7 +81,7 @@ FAMILIES = {
     "touch": Family("iPod touch", video=True, photos=True, artwork=True, unsupported=TOUCH),
     "iphone": Family("iPhone", video=True, photos=True, artwork=True, unsupported=TOUCH),
     "ipad": Family("iPad", video=True, photos=True, artwork=True, unsupported=TOUCH),
-    "mobile": Family("iTunes phone", unsupported="This phone isn't supported."),
+    "mobile": Family("iTunes phone", unsupported="This phone is not supported."),
     # Not known: assume it can do everything (as LuxTunes always did).
     "unknown": Family("iPod", video=True, photos=True, artwork=True),
 }

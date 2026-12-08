@@ -176,7 +176,7 @@ class Copier:
             self._process.stdin.flush()
         except OSError as error:
             self._end()
-            raise OSError(f"couldn't start copying ({error})") from error
+            raise OSError(f"could not start copying ({error})") from error
         while True:
             if stop is not None and stop.is_set():
                 log.info("copy of %s stopped after %d of %d bytes%s", target, wrote, size,

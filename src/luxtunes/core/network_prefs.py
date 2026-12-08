@@ -42,8 +42,8 @@ LOCAL = {"wifi_sync", "tv_streaming"}       # on your own network only, never th
 
 # What each one sends, and to whom (shown when you turn it on).
 SENDS = {
-    "updates": "LuxTunes asks GitHub for its latest version each time it starts. Nothing about "
-               "you or your library is sent, and an update is never installed without asking.",
+    "updates": "Checks GitHub for a new version when LuxTunes starts.\n"
+               "You choose whether to install it.",
     "track_info": "The names, artists, and albums of the songs you choose are sent to "
                   "MusicBrainz, and covers come from the Cover Art Archive.",
     "lyrics": "The names, artists, albums, and lengths of the songs you choose are sent to "
@@ -55,18 +55,10 @@ SENDS = {
                 "see your IP address, as they would for any podcast app.",
     "podcasts_startup": "Each time LuxTunes starts, it checks your podcasts for new episodes "
                         "and downloads them.",
-    "wifi_sync": "A phone paired by cable (tick “Sync this phone over Wi-Fi” on its Summary) "
-                 "can then sync over Wi-Fi from the LuxTunes app. While this is on and LuxTunes "
-                 "is open, LuxTunes listens on your local network, only on the network where "
-                 "its phones were paired, and answers nothing but a paired phone. The "
-                 "connection is encrypted, stays on your own network, and never reaches the "
-                 "internet.",
-    "tv_streaming": "A TV paired with a one-time code (Pair a TV…) can then play your library "
-                    "from the LuxTunes TV app, and send back what it played. While this is on "
-                    "and LuxTunes is open, LuxTunes listens on your local network, only on the "
-                    "network where its TVs were paired, and answers nothing but a paired TV. "
-                    "Phones cannot stream. The connection is encrypted, stays on your own "
-                    "network, and never reaches the internet.",
+    "wifi_sync": "Lets a phone paired by cable sync over Wi-Fi from the LuxTunes app\n"
+                 "while LuxTunes is open.",
+    "tv_streaming": "Lets a TV paired with Pair a TV… play your library from the\n"
+                    "LuxTunes TV app while LuxTunes is open.",
 }
 
 

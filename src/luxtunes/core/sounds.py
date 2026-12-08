@@ -93,7 +93,7 @@ def play_now(timeout: float = 10) -> tuple[bool, list[str]]:
     players = [(shutil.which(p), p, args) for p, args in PLAYERS]
     players = [(path, name, args) for path, name, args in players if path]
     if not players:
-        return False, ["No sound player is installed (pw-play, paplay, canberra-gtk-play "
+        return False, ["No sound player is installed (pw-play, paplay, canberra-gtk-play, "
                        "or ffplay)."]
     for sound in sounds:
         for path, name, args in players:
@@ -104,7 +104,7 @@ def play_now(timeout: float = 10) -> tuple[bool, list[str]]:
                 steps.append(f"{name} {sound}: still playing after {timeout:g} s, stopped.")
                 continue
             except OSError as error:
-                steps.append(f"{name} {sound}: couldn't start ({error}).")
+                steps.append(f"{name} {sound}: could not start ({error}).")
                 continue
             if done.returncode == 0:
                 steps.append(f"Played {sound} with {name}.")

@@ -318,9 +318,9 @@ class ITunesDB:
     def parse(cls, data: bytes) -> ITunesDB:
         data = memoryview(bytes(data))
         if len(data) < 0x20 or bytes(data[0:4]) != b"mhbd":
-            raise Corrupt("this isn't an iTunesDB (no mhbd header)")
+            raise Corrupt("this is not an iTunesDB (no mhbd header)")
         if rd32(data, 0x0C) > 2:
-            raise Corrupt("this iTunesDB is written in a way LuxTunes can't read")
+            raise Corrupt("this iTunesDB is written in a way LuxTunes cannot read")
         hlen = rd32(data, 4)
         if hlen < 0x68 or hlen > len(data):
             raise Corrupt("the iTunesDB header has a bad length")

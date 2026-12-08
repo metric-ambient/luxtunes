@@ -157,20 +157,19 @@ def parse_feed(data: bytes, url: str) -> Feed:
     head = data[:4096].lower()
     # (A web page first: it starts with <!DOCTYPE html>, and saying it's a web page helps more.)
     if b"<html" in head:
-        raise FeedError("that's a web page, not a podcast feed (look for an “RSS” "
+        raise FeedError("that is a web page, not a podcast feed (look for an “RSS” "
                         "link on the podcast's site)")
     if b"<!doctype" in head or b"<!entity" in data[:65536].lower():
-        raise FeedError("the feed declares a DOCTYPE, which podcast feeds don't need; "
-                        "LuxTunes doesn't read those, to be safe")
+        raise FeedError("LuxTunes cannot read this feed")
     try:
         root = ElementTree.fromstring(data)
     except ElementTree.ParseError as error:
-        raise FeedError(f"the feed couldn't be read ({error})") from None
+        raise FeedError(f"the feed could not be read ({error})") from None
     if root.tag == f"{ATOM}feed":
         return _parse_atom(root, url)
     channel = root.find("channel")
     if channel is None:
-        raise FeedError("that address isn't a podcast feed")
+        raise FeedError("that address is not a podcast feed")
     image = channel.find(f"{ITUNES}image")
     feed = Feed(url=url, title=_text(channel, "title") or "Untitled Podcast",
                 author=_text(channel, f"{ITUNES}author", "managingEditor"),
@@ -249,7 +248,7 @@ def normalize_url(text: str) -> str:
         raise FeedError("LuxTunes only uses secure (https://) addresses. Most podcasts have "
                         "one: try the same address starting with https://.")
     if not net.secure(text):
-        raise FeedError("that isn't a web address")
+        raise FeedError("that is not a web address")
     return text
 
 

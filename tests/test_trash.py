@@ -29,7 +29,7 @@ def test_trash_reasons(tmp_path, monkeypatch):
     _gio(monkeypatch, 1, f"gio: file://{song}: Permission denied")
     assert trash.move_to_trash(str(song)) == (trash.FAILED, "Permission denied")
     assert "Permission denied" in trash.explain(str(song), trash.FAILED, "Permission denied")
-    assert "couldn't be found at" in trash.explain("/nowhere/x.avi", trash.MISSING)
+    assert "could not be found at" in trash.explain("/nowhere/x.avi", trash.MISSING)
     assert "has no Trash LuxTunes can use" in trash.explain(str(song), trash.NO_TRASH)
 
 
@@ -37,7 +37,7 @@ def test_delete_permanently(tmp_path):
     song = tmp_path / "song.avi"
     song.write_bytes(b"x")
     assert trash.delete_permanently(str(song)) is None and not song.exists()
-    assert trash.delete_permanently(str(song)) == "it couldn't be found"
+    assert trash.delete_permanently(str(song)) == "it could not be found"
 
 
 def test_windows_uses_the_recycle_bin_but_never_deletes_for_good(tmp_path, monkeypatch):

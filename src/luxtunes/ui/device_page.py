@@ -826,11 +826,10 @@ class DevicePage(QWidget):
         self._show_model_note()
         device_word = "phone" if android else "iPod"
         tip = (f"Songs above this rate (and lossless ones) are converted on their way to the "
-               f"{device_word}. The files in your library are never changed.")
+               f"{device_word}.")
         if not android:
-            tip = ("Songs above this rate are converted to it on their way to the iPod, and "
-                   "WAV and AIFF songs as chosen below. The files in your library are never "
-                   "changed.")
+            tip = ("Songs above this rate are converted to it on their way to the iPod,\n"
+                   "and WAV and AIFF songs as chosen below.")
         self.convert.setToolTip(tip)
         self.convert_kbps.setToolTip(tip)
         # Older iPods (1st/2nd generation, shuffle 1st/2nd) don't play Apple Lossless.
@@ -838,7 +837,7 @@ class DevicePage(QWidget):
         item = self.lossless_format.model().item(1)
         if item is not None:
             item.setEnabled(alac_ok)
-            item.setToolTip("" if alac_ok else "This iPod doesn't play Apple Lossless.")
+            item.setToolTip("" if alac_ok else "This iPod does not play Apple Lossless.")
         if not alac_ok and self.lossless_format.currentIndex() == 1:
             self.lossless_format.setCurrentIndex(0)
 
@@ -986,9 +985,7 @@ class DevicePage(QWidget):
         unsupported = bool(getattr(self.ipod, "unsupported", "")) and not self.is_android
         stopping = syncing and getattr(self, "_stopping", False)
         self.sync_button.setText("Stopping…" if stopping else "Stop Sync" if syncing else "Sync")
-        stop_tip = ("Stop now (what's copied so far stays, and the next sync carries on)"
-                    if self.is_android else
-                    "Stop after the song being copied (what's copied so far stays)")
+        stop_tip = "Stop now" if self.is_android else "Stop after the song being copied"
         self.sync_button.setToolTip(stop_tip if syncing else "")
         formatting = self.ipod is not None and \
             getattr(self, "_formatting_key", None) == self.ipod.key
@@ -1131,9 +1128,7 @@ class DevicePage(QWidget):
         for button in (self.format_button, self.restore_button):
             button.setMinimumWidth(170)
         grid.addWidget(self.format_button, 0, 0)
-        self.format_note = QLabel("Erases the songs, videos, podcasts, playlists, artwork, photos, "
-                                  "and play counts, and leaves an empty song list. Rockbox, games, "
-                                  "and your own files stay.")
+        self.format_note = QLabel("Erases the iPod's songs, videos, playlists, and photos.")
         grid.addWidget(self.format_note, 0, 1)
         grid.addWidget(self.restore_button, 1, 0)
         grid.addWidget(QLabel("Puts Apple's iPod software back on, from a firmware file you "
@@ -1157,8 +1152,7 @@ class DevicePage(QWidget):
         convert_row.addWidget(self.convert_kbps)
         convert_row.addWidget(QLabel("AAC"))
         convert_row.addStretch(1)
-        tip = ("Songs above this rate (and lossless ones) are converted on their way to the "
-               "iPod. The files in your library are never changed.")
+        tip = "Songs above this rate (and lossless ones) are converted on their way to the iPod."
         for widget in (self.convert, self.convert_kbps):
             widget.setToolTip(tip)
         self.convert.toggled.connect(self._changed)
@@ -1170,15 +1164,15 @@ class DevicePage(QWidget):
         self.lossless_format.addItem("AAC", "aac")
         self.lossless_format.addItem("Apple Lossless", "alac")
         self.lossless_format.setToolTip(
-            "AAC: the rate above (256 kbps when that box is off), small files. Apple "
-            "Lossless: full quality, about 4–5 times bigger. High-resolution files become "
-            "16-bit, 44.1 or 48 kHz, which the iPod plays. Your library's files are never changed.")
+            "AAC: the rate above (256 kbps when that box is off), small files.\n"
+            "Apple Lossless: full quality, about 4–5 times bigger.\n"
+            "High-resolution files become 16-bit, 44.1 or 48 kHz, which the iPod plays.")
         self.lossless_format.currentIndexChanged.connect(self._changed)
         lossless_row.addWidget(self.lossless_label)
         lossless_row.addWidget(self.lossless_format)
         lossless_row.addStretch(1)
-        self.convert_note = QLabel("Songs the iPod can't play as they are (FLAC, Ogg, Opus) are "
-                                   "converted while they sync; your library keeps the originals.")
+        self.convert_note = QLabel("Songs the iPod cannot play as they are (FLAC, Ogg, Opus) are "
+                                   "converted while they sync.")
         self.convert_note.setObjectName("deviceNote")
         self.convert_note.setWordWrap(True)
         self.manual = QCheckBox("Manually manage music and videos")
@@ -1188,16 +1182,12 @@ class DevicePage(QWidget):
         # iPods that also run Rockbox (shown only for those).
         self.rockbox = QCheckBox("Make songs and playlists work in Rockbox too")
         self.rockbox.setToolTip(
-            "This iPod also runs Rockbox, which reads song details and covers from the song files "
-            "rather than from Apple's song list. At each sync, LuxTunes also writes your playlists "
-            "into the iPod's Playlists folder, gives the iPod's copies of your songs their details "
-            "and a cover Rockbox can show, and reads plays from Rockbox's scrobbler log. The files "
-            "in your library are never changed.")
+            "Also makes songs and playlists work in Rockbox,\n"
+            "and adds Rockbox plays to your library.")
         # Phones only (an iPod's database is always kept to the selection).
         self.delete_unselected = QCheckBox("Delete media not in this selection")
         self.delete_unselected.setToolTip(
-            "At each sync, songs and videos you no longer sync are taken off the phone. "
-            "Only the LuxTunes folder on the phone is ever cleaned; nothing else is touched.")
+            "Removes songs and videos you no longer sync from the phone.")
         inner.addWidget(self.only_checked)
         inner.addLayout(convert_row)
         inner.addLayout(lossless_row)
@@ -1286,7 +1276,7 @@ class DevicePage(QWidget):
         text = ""
         if not self.is_android and ipod is not None:
             if getattr(ipod, "unsupported", ""):
-                text = f"LuxTunes can't sync this iPod. {ipod.unsupported}"
+                text = f"LuxTunes cannot sync this iPod. {ipod.unsupported}"
             else:
                 missing = []
                 if not getattr(ipod, "supports_video", True):
@@ -1295,8 +1285,8 @@ class DevicePage(QWidget):
                     missing.append("photos")
                 parts = []
                 if missing:
-                    parts.append(f"This iPod doesn't play {' or '.join(missing)}, so "
-                                 f"{'they aren' if len(missing) > 1 else 'those aren'}'t "
+                    parts.append(f"This iPod does not play {' or '.join(missing)}, so "
+                                 f"{'they are' if len(missing) > 1 else 'those are'} not "
                                  "synced to it.")
                 identity = getattr(ipod, "identity", None)
                 if identity is not None and identity.family.note:
@@ -2224,7 +2214,7 @@ class DevicePage(QWidget):
             return
         if self._space is None:                 # still measuring the iPod
             self.capacity_bar.set_parts(self._capacity(), [])
-            self.warning.setText("Measuring what's on the iPod…")
+            self.warning.setText("Measuring what is on the iPod…")
             self.warning.show()
             return
         space = self._space
@@ -2261,7 +2251,7 @@ class DevicePage(QWidget):
                                  "selected.")
             self.warning.show()
         elif plan.missing:
-            self.warning.setText(f"{len(plan.missing):,} selected item(s) can't be found on this "
+            self.warning.setText(f"{len(plan.missing):,} selected item(s) cannot be found on this "
                                  "computer and will be skipped.")
             self.warning.show()
         else:

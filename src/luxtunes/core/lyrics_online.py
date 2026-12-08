@@ -79,7 +79,7 @@ def _ask(get, path: str, params: dict):
             return None
         raise LyricsError(f"LRCLIB answered {error.code}.") from error
     except (urllib.error.URLError, OSError, ValueError) as error:
-        raise Offline(f"Couldn't reach LRCLIB ({getattr(error, 'reason', error)}).") from error
+        raise Offline(f"Could not reach LRCLIB ({getattr(error, 'reason', error)}).") from error
 
 
 def find(track: dict, *, approved: bool, get=net.get) -> Found | None:

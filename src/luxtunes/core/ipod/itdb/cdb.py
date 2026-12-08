@@ -16,7 +16,7 @@ MAX_INFLATED = 1 << 30
 
 def _header_len(data: bytes) -> int:
     if len(data) < 12 or data[0:4] != b"mhbd":
-        raise Corrupt("this isn't an iTunesCDB (no mhbd header)")
+        raise Corrupt("this is not an iTunesCDB (no mhbd header)")
     hlen = rd32(data, 4)
     if not MIN_HEADER <= hlen <= len(data):
         raise Corrupt("the iTunesCDB header has a bad length")
@@ -35,7 +35,7 @@ def decompress(data: bytes) -> bytes:
     try:
         body = inflater.decompress(data[hlen:end], MAX_INFLATED)
     except zlib.error as error:
-        raise Corrupt(f"the iTunesCDB couldn't be unpacked: {error}") from error
+        raise Corrupt(f"the iTunesCDB could not be unpacked: {error}") from error
     if inflater.unconsumed_tail:
         raise Corrupt("the iTunesCDB unpacks too big")
     out = bytearray(data[:hlen]) + body

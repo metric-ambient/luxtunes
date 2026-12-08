@@ -561,7 +561,7 @@ def write(itunes: Path, db: ITunesDB, sign, nano=None, post_process: list[str] =
     from luxtunes.core.ipod.itdb.database import TEMP_SUFFIX
     itlp = itunes / ITLP
     if itlp.exists() and not itlp.is_dir():
-        raise OSError(f"{ITLP} isn't a folder")
+        raise OSError(f"{ITLP} is not a folder")
     itlp.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="luxtunes-itlp-") as scratch:
         build(db, Path(scratch), sign, nano, post_process)

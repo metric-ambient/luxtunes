@@ -609,7 +609,7 @@ def test_ipods_the_engine_cant_write_say_so(window, monkeypatch):
     # A model the engine couldn't write (none today) would say why.
     monkeypatch.setattr(database, "supports", lambda family_key, signature: False)
     assert window._cant_sync_ipod_here(ipod("future", "iPod of the future")) == \
-        "LuxTunes can't sync the iPod of the future yet."
+        "LuxTunes cannot sync the iPod of the future yet."
 
 
 def test_format_and_restore_on_the_ipods_summary(window, tmp_path):
@@ -2175,7 +2175,7 @@ def test_the_ipod_page_shows_only_what_the_model_can_do(window, tmp_path):
     assert page.hidden_tabs() == {"Movies", "TV Shows"}
     assert page.picture.family == "nano_1" and page.picture.shape["body"][2] < 60   # a slim nano
     page.picture.grab()                                                            # draws
-    assert page.model_note.text().startswith("This iPod doesn't play videos")
+    assert page.model_note.text().startswith("This iPod does not play videos")
     assert page.sync_button.isEnabled()
     page.set_syncing(ipod.key)                                   # while it syncs: Stop Sync
     assert page.sync_button.text() == "Stop Sync" and page.sync_button.isEnabled()
@@ -2187,7 +2187,7 @@ def test_the_ipod_page_shows_only_what_the_model_can_do(window, tmp_path):
     assert page.sync_button.text() == "Sync" and page.sync_button.isEnabled()
     ipod.identity = models.Identity("touch", models.FAMILIES["touch"])   # can't be synced
     page.set_device(window.conn, ipod, page.record)
-    assert not page.sync_button.isEnabled() and "can't sync" in page.model_note.text()
+    assert not page.sync_button.isEnabled() and "cannot sync" in page.model_note.text()
     del window._ipods[ipod.key]
 
 
@@ -2368,7 +2368,7 @@ def test_trash_failures_say_why(window, monkeypatch, tmp_path):
         (trash.MISSING, "") if "gone" in location else (trash.NO_TRASH, "Trashing not supported")))
     window._delete_tracks(tracks)
     report = shown[-1]
-    assert "couldn't be found at" in report and "gone.avi" in report
+    assert "could not be found at" in report and "gone.avi" in report
     assert "has no Trash LuxTunes can use" in report
     for t in tracks:
         assert library.load_track(window.conn, t["id"]) is None
@@ -2455,7 +2455,7 @@ def test_edit_menu_cut_copy_paste_and_undo(window, monkeypatch, tmp_path):
 
     # A song can't go into TV Shows (not a video): it says why.
     window._put_songs(("library", "tvshow"), [library.load_track(conn, song["id"])], move=True)
-    assert warnings and "isn't a video file" in warnings[-1]
+    assert warnings and "is not a video file" in warnings[-1]
 
     # Deleting from the library (keeping the file) can be undone.
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
@@ -2571,10 +2571,10 @@ def test_popout_lyrics_and_playback_preferences(window, monkeypatch):
     assert not dialog.crossfade.isChecked() and not dialog.sound_check.isChecked()   # off
     dialog.crossfade.setChecked(True)
     dialog.crossfade_seconds.setValue(15)
-    dialog.gapless.setChecked(True)
+    assert not hasattr(dialog, "gapless")                 # always gapless, unless crossfading
     dialog._save()
     look = appearance(window.settings)
-    assert look["crossfade"] and look["crossfade_seconds"] == 15 and look["gapless"]
+    assert look["crossfade"] and look["crossfade_seconds"] == 15
     window._apply_appearance()
     assert window.player.crossfade_seconds == 15 and window.player.gapless
 
@@ -2928,10 +2928,10 @@ def test_songs_on_an_ipod_from_another_computer_can_be_added(window, tmp_path, m
     from luxtunes.core import organize
     organize.set_media_folder(window.conn, tmp_path / "Media")       # never your real folder
     try:
-        # Plugged in: offered; "Don't Ask Again" is remembered for this iPod.
+        # Plugged in: offered; "Do Not Ask Again" is remembered for this iPod.
         monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
         monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
-            b for b in self.buttons() if b.text() == "Don't Ask Again"))
+            b for b in self.buttons() if b.text() == "Do Not Ask Again"))
         window._on_ipod_songs_found(ipod.key, [song], 0, asked=False)
         assert get_setting(window.conn, window._ipod_offer_key(ipod.key)) == "1"
 
@@ -3891,3 +3891,25 @@ def test_dragging_one_song_in_album_view_shows_just_its_row(window):
     assert size.width() <= table.viewport().width() - album_cell.width()
     assert 0 <= hot.x() < size.width() and 0 <= hot.y() < size.height()
     window._set_view_mode("list")
+
+
+def test_playing_again_after_a_long_pause_restarts_the_audio(window, monkeypatch):
+    """After a long pause the sound system may have put the audio to sleep:
+    pressing play then also jumps to the same place, which starts it afresh.
+    A short pause just resumes."""
+    import time
+    from luxtunes.ui import player as player_module
+    player = window.player
+    jumps, plays = [], []
+    monkeypatch.setattr(type(player), "is_playing", property(lambda self: False))
+    monkeypatch.setattr(player, "_current", {"id": 1, "name": "Harbor Lights"})
+    monkeypatch.setattr(player._player, "play", lambda: plays.append(True))
+    monkeypatch.setattr(player._player, "position", lambda: 61_000)
+    monkeypatch.setattr(player, "_jump", jumps.append)
+    player._paused_at = time.monotonic() - 5                      # a short pause
+    player.toggle()
+    assert plays == [True] and jumps == []
+    player._paused_at = time.monotonic() - player_module.LONG_PAUSE_SECONDS - 1
+    player.toggle()                                               # a long one
+    assert plays == [True, True] and jumps == [61_000]
+    assert player._paused_at is None

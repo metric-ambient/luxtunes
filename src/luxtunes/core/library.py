@@ -333,7 +333,7 @@ def clean_field_value(key: str, value):
             return None
         number = int(text)          # ValueError if not a whole number
         if number < 0:
-            raise ValueError(f"{key} can't be negative")
+            raise ValueError(f"{key} cannot be negative")
         return number
     if key == "lyrics":
         return str(value).replace("\r\n", "\n") if value else None   # keep line breaks
@@ -341,7 +341,7 @@ def clean_field_value(key: str, value):
         return names.clean(text)
     if key in EDITABLE_TEXT_FIELDS:
         return text or None
-    raise KeyError(f"{key} can't be edited")
+    raise KeyError(f"{key} cannot be edited")
 
 
 SORTABLE_FIELDS = ("name", "artist", "album_artist", "album", "composer")

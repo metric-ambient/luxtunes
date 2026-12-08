@@ -140,7 +140,7 @@ class _SecureRedirects(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not secure(newurl):
-            raise urllib.error.URLError(f"redirected to an address that isn't secure ({newurl})")
+            raise urllib.error.URLError(f"redirected to an address that is not secure ({newurl})")
         _tell(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 

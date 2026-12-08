@@ -92,12 +92,8 @@ class NetworkDevicePage(QWidget):
         column.addWidget(frame)
         how = QLabel(
             "To pair a phone, plug it in, tick “Sync this phone over Wi-Fi” on its Summary, and "
-            "sync it by cable. LuxTunes and the app then swap certificates, so only that phone "
-            "can connect, and only to this computer. Sync it by cable again if this computer's "
-            "network address changes.\n\n"
-            "While Wi-Fi sync is on and LuxTunes is open, LuxTunes listens on your local network, "
-            "and only on the network where its phones were paired. It does not answer anything "
-            "but a paired phone, and the connection is encrypted and never reaches the internet.")
+            "sync it by cable. Sync it by cable again if this computer's network address "
+            "changes.")
         how.setWordWrap(True)
         how.setObjectName("hintNote")
         column.addWidget(how)

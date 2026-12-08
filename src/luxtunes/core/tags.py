@@ -90,7 +90,7 @@ def _open(path: str):
     try:
         audio = mutagen.File(path)
     except Exception as error:   # mutagen raises many kinds of errors
-        raise TagError(f"can't read the file: {error}") from error
+        raise TagError(f"cannot read the file: {error}") from error
     if audio is None:
         raise TagError("not a supported audio file")
     return audio
@@ -186,13 +186,13 @@ def write_tags(path: str, fields: dict, lyrics=UNCHANGED, artworks=UNCHANGED) ->
         elif isinstance(audio, FLAC) or type(audio).__name__.startswith("Ogg"):
             _write_vorbis(audio, fields, lyrics, artworks)
         else:
-            raise TagError(f"writing tags to {type(audio).__name__} files isn't supported yet")
+            raise TagError(f"writing tags to {type(audio).__name__} files is not supported yet")
     except TagError:
         raise
     except PermissionError as error:
         raise TagError("the file is read-only") from error
     except Exception as error:
-        raise TagError(f"couldn't write the tags: {error}") from error
+        raise TagError(f"could not write the tags: {error}") from error
 
 
 def _write_id3_file(path, fields, lyrics, artworks):

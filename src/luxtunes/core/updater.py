@@ -203,7 +203,7 @@ def latest_release(*, approved: bool) -> Release:
                               "Try again in an hour.") from error
         raise UpdateError(f"GitHub answered {error.code}.") from error
     except (urllib.error.URLError, OSError, ValueError) as error:
-        raise UpdateError(f"Couldn't reach GitHub ({getattr(error, 'reason', error)}).") from error
+        raise UpdateError(f"Could not reach GitHub ({getattr(error, 'reason', error)}).") from error
     assets = [Asset(a["name"], a.get("browser_download_url") or a["url"], int(a.get("size") or 0),
                     str(a.get("digest") or ""))
               for a in data.get("assets") or [] if a.get("name")]
@@ -220,7 +220,7 @@ def latest_release(*, approved: bool) -> Release:
 def _expected_sha256(asset: Asset) -> str:
     algorithm, _, value = (asset.digest or "").partition(":")
     if algorithm.lower() != "sha256" or len(value) != 64:
-        raise UpdateError("GitHub didn't give a checksum for this download, so LuxTunes can't "
+        raise UpdateError("GitHub did not give a checksum for this download, so LuxTunes cannot "
                           f"check it. Download the new version from {RELEASES_PAGE} instead.")
     return value.lower()
 
@@ -243,15 +243,15 @@ def _fetch(asset: Asset, target: Path, progress=None) -> None:
                 if progress is not None:
                     progress(done, asset.size)
     except (urllib.error.URLError, OSError) as error:
-        raise UpdateError(f"The download didn't finish ({getattr(error, 'reason', error)}).") from error
+        raise UpdateError(f"The download did not finish ({getattr(error, 'reason', error)}).") from error
     if not hmac.compare_digest(digest.hexdigest(), expected):
-        raise UpdateError("The download doesn't match the checksum GitHub published for it, "
-                          "so it wasn't installed. Try again later.")
+        raise UpdateError("The download does not match the checksum GitHub published for it, "
+                          "so it was not installed. Try again later.")
 
 
 def _checked_name(asset: Asset | None, prefix: str) -> Asset:
     if asset is None:
-        raise UpdateError("This release doesn't have the download this copy needs yet. "
+        raise UpdateError("This release does not have the download this copy needs yet. "
                           "Try again in a few minutes.")
     if "/" in asset.name or not asset.name.startswith(prefix):
         raise UpdateError(f"Unexpected file in the release: {asset.name}")
@@ -272,7 +272,7 @@ def download_setup(release: Release, *, approved: bool, progress=None) -> Path:
     _fetch(asset, target, progress)
     with open(target, "rb") as f:
         if f.read(2) != b"MZ":
-            raise UpdateError("The downloaded file isn't a Windows installer.")
+            raise UpdateError("The downloaded file is not a Windows installer.")
     _downloaded_setup = target
     return target
 
@@ -286,10 +286,10 @@ def download(release: Release, folder: Path, *, approved: bool, progress=None) -
     target = Path(folder) / asset.name
     _fetch(asset, target, progress)
     if not zipfile.is_zipfile(target):
-        raise UpdateError("The downloaded file isn't a LuxTunes package.")
+        raise UpdateError("The downloaded file is not a LuxTunes package.")
     with zipfile.ZipFile(target) as wheel:
         if not any(n.startswith("luxtunes/") for n in wheel.namelist()):
-            raise UpdateError("The downloaded file isn't a LuxTunes package.")
+            raise UpdateError("The downloaded file is not a LuxTunes package.")
     return target
 
 
@@ -303,10 +303,10 @@ def install(wheel: Path) -> None:
                                  "--disable-pip-version-check", str(wheel)],
                                 capture_output=True, text=True, timeout=1800)
     except (OSError, subprocess.SubprocessError) as error:
-        raise UpdateError(f"Installing didn't work: {error}") from error
+        raise UpdateError(f"Installing did not work: {error}") from error
     if result.returncode != 0:
         lines = [l for l in (result.stderr or result.stdout).splitlines() if l.strip()]
-        raise UpdateError("Installing didn't work:\n" + "\n".join(lines[-6:]))
+        raise UpdateError("Installing did not work:\n" + "\n".join(lines[-6:]))
 
 
 # ---- AppImage updates --------------------------------------------------------------
@@ -333,7 +333,7 @@ def replace_appimage(release: Release, current: Path, *, approved: bool, progres
     asset = _checked_name(release.asset("appimage"), "LuxTunes")
     folder = current.parent
     if not os.access(folder, os.W_OK):
-        raise UpdateError(f"LuxTunes can't write to {folder}, so it can't update itself there. "
+        raise UpdateError(f"LuxTunes cannot write to {folder}, so it cannot update itself there. "
                           f"Download the new version from {RELEASES_PAGE} instead.")
     fd, temp = tempfile.mkstemp(prefix=".LuxTunes-update-", suffix=".AppImage", dir=folder)
     os.close(fd)
@@ -341,7 +341,7 @@ def replace_appimage(release: Release, current: Path, *, approved: bool, progres
     try:
         _fetch(asset, temp, progress)
         if not looks_like_appimage(temp):
-            raise UpdateError("The downloaded file isn't a LuxTunes AppImage.")
+            raise UpdateError("The downloaded file is not a LuxTunes AppImage.")
         temp.chmod(0o755)
         os.replace(temp, current)
     finally:
@@ -362,10 +362,10 @@ def unpacked_mac_app(folder: Path) -> Path:
         with open(app / "Contents" / "Info.plist", "rb") as handle:
             info = plistlib.load(handle)
     except (OSError, ValueError) as error:
-        raise UpdateError("The download isn't a LuxTunes app.") from error
+        raise UpdateError("The download is not a LuxTunes app.") from error
     if info.get("CFBundleIdentifier") != MAC_BUNDLE_ID \
             or not (app / "Contents" / "MacOS" / "LuxTunes").is_file():
-        raise UpdateError("The download isn't a LuxTunes app.")
+        raise UpdateError("The download is not a LuxTunes app.")
     return app
 
 
@@ -381,7 +381,7 @@ def replace_mac_app(release: Release, current: Path, *, approved: bool, progress
     asset = _checked_name(release.asset("mac"), "LuxTunes-macOS-")
     folder = current.parent
     if not os.access(folder, os.W_OK):
-        raise UpdateError(f"LuxTunes can't write to {folder}, so it can't update itself there. "
+        raise UpdateError(f"LuxTunes cannot write to {folder}, so it cannot update itself there. "
                           f"Download the new version from {RELEASES_PAGE} instead.")
     work = Path(tempfile.mkdtemp(prefix=".LuxTunes-update-", dir=folder))
     download = work / asset.name
@@ -394,7 +394,7 @@ def replace_mac_app(release: Release, current: Path, *, approved: bool, progress
             subprocess.run(["/usr/bin/ditto", "-x", "-k", str(download), str(unpacked)],
                            check=True, capture_output=True, timeout=600)
         except (OSError, subprocess.SubprocessError) as error:
-            raise UpdateError(f"The download couldn't be unpacked ({error}).") from error
+            raise UpdateError(f"The download could not be unpacked ({error}).") from error
         new = unpacked_mac_app(unpacked)
         old = Path(tempfile.mkdtemp(prefix="LuxTunes-old-")) / "LuxTunes.app"
         try:
@@ -406,7 +406,7 @@ def replace_mac_app(release: Release, current: Path, *, approved: bool, progress
             os.rename(new, current)
         except OSError as error:
             os.rename(old, current)
-            raise UpdateError(f"The new version couldn't be put in place ({error}).") from error
+            raise UpdateError(f"The new version could not be put in place ({error}).") from error
     finally:
         shutil.rmtree(work / "new", ignore_errors=True)
         download.unlink(missing_ok=True)

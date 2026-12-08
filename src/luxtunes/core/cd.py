@@ -255,7 +255,7 @@ def read_toc(device: str) -> Toc:
             with cd_windows.Drive(device) as drive:
                 return toc_from_entries(drive.toc_entries())
         except OSError as error:
-            raise CdError(f"Can't read the CD's track list: {error.strerror}") from error
+            raise CdError(f"Cannot read the CD's track list: {error.strerror}") from error
     if MAC:
         from luxtunes.core import cd_mac
         folder = cd_mac.folder_of(device)
@@ -264,11 +264,11 @@ def read_toc(device: str) -> Toc:
         try:
             return toc_from_entries(cd_mac.toc_entries(folder))
         except OSError as error:
-            raise CdError(f"Can't read the CD's track list: {error.strerror or error}") from error
+            raise CdError(f"Cannot read the CD's track list: {error.strerror or error}") from error
     try:
         fd = _open(device)
     except OSError as error:
-        raise CdError(f"Can't open {device}: {error.strerror}") from error
+        raise CdError(f"Cannot open {device}: {error.strerror}") from error
     try:
         header = bytearray(2)
         fcntl.ioctl(fd, CDROMREADTOCHDR, header)
@@ -280,7 +280,7 @@ def read_toc(device: str) -> Toc:
             _, adr_ctrl, _, lba, _ = TOC_ENTRY.unpack(buf)
             entries.append((number, lba, bool((adr_ctrl >> 4) & CDROM_DATA_TRACK)))
     except OSError as error:
-        raise CdError(f"Can't read the CD's track list: {error.strerror}") from error
+        raise CdError(f"Cannot read the CD's track list: {error.strerror}") from error
     finally:
         os.close(fd)
     return toc_from_entries(entries)
@@ -435,7 +435,7 @@ def musicbrainz_json(get, url: str, sleep=time.sleep) -> dict:
                     from error
             raise CdError(f"MusicBrainz answered {error.code}.") from error
         except (urllib.error.URLError, OSError, ValueError) as error:
-            raise Offline(f"Couldn't reach MusicBrainz ({getattr(error, 'reason', error)}).") from error
+            raise Offline(f"Could not reach MusicBrainz ({getattr(error, 'reason', error)}).") from error
     return {}
 
 
@@ -694,19 +694,19 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
         if WINDOWS:
             from luxtunes.core import cd_windows
             if start is None:
-                raise CdError(f"Couldn't find where track {track.number} starts.")
+                raise CdError(f"Could not find where track {track.number} starts.")
             try:
                 rip = cd_windows.Rip(device, start - LEAD_IN, track.sectors,
                                      settings.error_correction)
             except OSError as error:
-                raise CdError(f"Couldn't read track {track.number}: "
+                raise CdError(f"Could not read track {track.number}: "
                               f"{error.strerror or error}") from error
         elif MAC:
             from luxtunes.core import cd_mac
             try:
                 rip = cd_mac.Rip(device, track.number)
             except OSError as error:
-                raise CdError(f"Couldn't read track {track.number}: "
+                raise CdError(f"Could not read track {track.number}: "
                               f"{error.strerror or error}") from error
         else:
             rip = subprocess.Popen(rip_command(device, track.number, settings.error_correction),
@@ -733,7 +733,7 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
                     pass
                 why = _error_text(enc_err) or f"FFmpeg stopped ({error.strerror or error})"
                 log.error("FFmpeg stopped while encoding track %d: %s", track.number, why)
-                raise CdError(f"Couldn't encode track {track.number}: {why}") from error
+                raise CdError(f"Could not encode track {track.number}: {why}") from error
 
         done, started, last_report = 0, time.monotonic(), 0.0
         try:
@@ -785,9 +785,9 @@ def rip_and_encode(device: str, track: CdTrack, settings: encoders.ImportSetting
         if rip.returncode != 0 or done < total * 0.98:
             message = (getattr(rip, "error", "") or _error_text(rip_err)
                        or "the drive stopped reading")
-            raise CdError(f"Couldn't read track {track.number}: {message}")
+            raise CdError(f"Could not read track {track.number}: {message}")
         if enc.returncode != 0:
-            raise CdError(f"Couldn't encode track {track.number}: {_error_text(enc_err) or 'FFmpeg failed'}")
+            raise CdError(f"Could not encode track {track.number}: {_error_text(enc_err) or 'FFmpeg failed'}")
         if progress is not None:
             progress(Progress(1.0, 0.0, (done / max(time.monotonic() - started, 1e-6)) / BYTES_PER_SECOND))
 

@@ -154,8 +154,8 @@ class Database:
         self._art_index: dict[str, int] = {}
         self._images: dict[int, artwork.Image] = {}
         if self.signature != models.NO_SIGNATURE and self.guid is None and not read_only:
-            raise IPodDatabaseError("The iPod's FireWire ID couldn't be read, so its song list "
-                                    "can't be signed.")
+            raise IPodDatabaseError("The iPod's FireWire ID could not be read, so its song list "
+                                    "cannot be signed.")
         self.hash_info = None
         if self.signature == models.HASH72 and not read_only:
             self.hash_info = self._hash_info()
@@ -171,7 +171,7 @@ class Database:
             try:
                 data = path.read_bytes() if path.exists() else b""
             except OSError as error:
-                raise IPodDatabaseError(f"The iPod's song list couldn't be read: {error}") \
+                raise IPodDatabaseError(f"The iPod's song list could not be read: {error}") \
                     from error
             if data:
                 break
@@ -184,7 +184,7 @@ class Database:
                 data = cdb.decompress(data)
             return ITunesDB.parse(data)
         except Corrupt as error:
-            raise IPodDatabaseError(f"The iPod's song list couldn't be read ({error}). "
+            raise IPodDatabaseError(f"The iPod's song list could not be read ({error}). "
                                     "Restoring the iPod with iTunes or Finder fixes "
                                     "that (it erases the iPod).") from error
 
@@ -355,7 +355,7 @@ class Database:
                 target.unlink(missing_ok=True)
                 raise
         except OSError as error:
-            raise IPodDatabaseError(f"couldn't copy the song to the iPod: {error}") from error
+            raise IPodDatabaseError(f"could not copy the song to the iPod: {error}") from error
         relative = target.relative_to(self.root)
         track.ipod_path = ":" + ":".join(relative.parts)
         track.filetype_marker = int.from_bytes(
@@ -528,7 +528,7 @@ class Database:
         try:
             self._write()
         except OSError as error:
-            raise IPodDatabaseError(f"couldn't save the iPod's database: {error}") from error
+            raise IPodDatabaseError(f"could not save the iPod's database: {error}") from error
 
     def _write(self) -> None:
         self.itunes.mkdir(parents=True, exist_ok=True)
@@ -558,7 +558,7 @@ class Database:
         check = ITunesDB.parse(cdb.decompress(data) if self.sqlite else data)
         if len(check.tracks) != len(self.db.tracks) or \
                 len(check.playlists) != len(self.db.playlists):
-            raise IPodDatabaseError("the new song list didn't read back the same, so the old "
+            raise IPodDatabaseError("the new song list did not read back the same, so the old "
                                     "one was kept")
         if self.sqlite:                                 # what these nanos read their songs from
             from luxtunes.core.ipod.itdb import sqlitedb
@@ -574,7 +574,7 @@ class Database:
         if not ok:
             if before is not None:
                 write_atomic(path, before)
-            raise IPodDatabaseError("the iPod didn't keep the new song list (it read back "
+            raise IPodDatabaseError("the iPod did not keep the new song list (it read back "
                                     "differently), so the old one was put back")
         if self.sqlite:
             plain = self.itunes / "iTunesDB"

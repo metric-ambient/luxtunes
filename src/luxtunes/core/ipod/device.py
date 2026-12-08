@@ -357,11 +357,11 @@ def unmounted_ipod_partitions(lsblk_output: str | None = None) -> list[str]:
 def mount(device: str) -> tuple[str | None, str | None]:
     """Mount a partition like the file manager would. Returns (mountpoint, error)."""
     if not shutil.which("udisksctl"):
-        return None, "udisksctl isn't installed"
+        return None, "udisksctl is not installed"
     result = subprocess.run(["udisksctl", "mount", "--no-user-interaction", "-b", device],
                             capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
-        return None, (result.stderr or result.stdout).strip() or "couldn't mount the iPod"
+        return None, (result.stderr or result.stdout).strip() or "could not mount the iPod"
     match = re.search(r" at (.+?)\.?$", result.stdout.strip())
     return (match.group(1) if match else None), None
 
@@ -510,7 +510,7 @@ def eject(ipod: IPod) -> str | None:
     for command in commands:
         result = subprocess.run(command, capture_output=True, text=True, timeout=60)
         if result.returncode != 0:
-            return (result.stderr or result.stdout).strip() or "couldn't eject the iPod"
+            return (result.stderr or result.stdout).strip() or "could not eject the iPod"
     if ipod.device and shutil.which("udisksctl"):
         # Best effort: the iPod's screen changes from "Do not disconnect".
         subprocess.run(["udisksctl", "power-off", "-b", ipod.device],

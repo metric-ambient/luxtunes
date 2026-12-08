@@ -58,7 +58,7 @@ THIRD_PARTY = [
     ("ZenPod", "LuxTunes' iPod engine is ported from it: song lists, artwork, photos, "
      "and the shuffle's song list", "GNU GPL v3 or later",
      "https://github.com/ishiichan-dayo/ZenPod"),
-    ("libgpod", "the iPod database formats LuxTunes' iPod engine follows (its code isn't "
+    ("libgpod", "the iPod database formats LuxTunes' iPod engine follows (its code is not "
      "included)", "GNU LGPL v2 or later", "https://sourceforge.net/projects/gtkpod/"),
     ("hashab by Dylan Staley", "signing the iPod nano 6th and 7th generation's song list "
      "(translated into Python in LuxTunes)", "The Unlicense (public domain)", "https://github.com/dstaley/hashab"),

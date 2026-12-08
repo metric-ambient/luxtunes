@@ -259,7 +259,7 @@ def _playlist(entry, problems: list[str]) -> PlaylistChange | None:
             smart.decode(info, criteria)
         except (smart.SmartFormatError, struct.error, ValueError):
             problems.append(f"Smart playlist “{label}” from the phone skipped: its rules "
-                            "couldn't be read.")
+                            "could not be read.")
             return None
         change.smart_info, change.smart_criteria = info, criteria
     else:
@@ -290,11 +290,11 @@ def _radio_mix(entry, problems: list[str]) -> MixChange | None:
     if kind is not None or seed is not None:
         if kind not in radio.KINDS or not ID.match(str(seed or "")):
             problems.append(f"Radio Mix “{label}” from the phone skipped: what it starts from "
-                            "wasn't understood.")
+                            "was not understood.")
             return None
         change.kind, change.seed = kind, str(seed).upper()
     elif action == "create":
-        problems.append(f"Radio Mix “{label}” from the phone skipped: it doesn't say what it "
+        problems.append(f"Radio Mix “{label}” from the phone skipped: it does not say what it "
                         "starts from.")
         return None
     discover = entry.get("discover")
@@ -420,7 +420,7 @@ def _equalizer(entry, problems: list[str]):
         settings.preset = chosen if settings.find(chosen) else equalizer.MANUAL
         return settings
     except (TypeError, ValueError, KeyError) as error:
-        problems.append(f"The equalizer from the phone couldn't be read ({error}); "
+        problems.append(f"The equalizer from the phone could not be read ({error}); "
                         "LuxTunes' equalizer was left as it is.")
         return None
 
@@ -450,7 +450,7 @@ def read(root: Path) -> PhoneChanges:
     except OSError:
         return result
     except ValueError:
-        result.problems.append("The phone's changes.json couldn't be read; it was left as it is.")
+        result.problems.append("The phone's changes.json could not be read; it was left as it is.")
         result.text = None                        # never empty a file we couldn't read
         return result
     if not isinstance(data, dict):
@@ -482,7 +482,7 @@ def read(root: Path) -> PhoneChanges:
                                        days(settings.get("remove_played_days")))
             result.raw_podcast_settings = settings
         except ValueError:
-            result.problems.append("The phone's Podcast Settings couldn't be read; they were "
+            result.problems.append("The phone's Podcast Settings could not be read; they were "
                                    "left as they are here.")
     if "equalizer" in data:
         result.equalizer = _equalizer(data["equalizer"], result.problems)
@@ -590,7 +590,7 @@ def apply_folders(conn: sqlite3.Connection, changes: PhoneChanges,
                     conn.execute("UPDATE playlists SET name = ? WHERE id = ?", (name, folder_id))
         parent = _folder_id(conn, change.parent)
         if not library.move_playlist(conn, folder_id, parent):   # never into itself
-            problems.append(f"The folder “{name}” couldn't go where the phone put it; it "
+            problems.append(f"The folder “{name}” could not go where the phone put it; it "
                             "stays where it was.")
         done.append(name)
     return done
@@ -685,7 +685,7 @@ def apply_playlists(conn: sqlite3.Connection, changes: PhoneChanges, sent: set[s
         elif row is not None and change.action != "create" and \
                 (change.id not in sent or not editable(row)):
             problems.append(f"The phone tried to change “{row['name']}”, which LuxTunes "
-                            "didn't send it; left as it is.")
+                            "did not send it; left as it is.")
             continue
         if change.action == "delete":
             if row is None:

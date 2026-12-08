@@ -247,8 +247,8 @@ class AppearanceWindow(QDialog):
         layout.addLayout(colors)
 
         self.auto = QCheckBox("Auto Accent: take the accent from the playing song's album art")
-        self.auto.setToolTip("When the art has no color that stands out on the background, your "
-                             "own accent color is used. Works in all three styles.")
+        self.auto.setToolTip("If the art has no color that stands out, your own accent color "
+                             "is used.")
         self.auto.toggled.connect(self._auto_toggled)
         layout.addWidget(self.auto)
 

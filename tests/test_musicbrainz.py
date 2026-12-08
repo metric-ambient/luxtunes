@@ -117,7 +117,7 @@ def test_offline_stops_early(monkeypatch):
     monkeypatch.setattr(musicbrainz, "REQUEST_GAP", 0)
     tracks = [song(1, "A", album="One"), song(2, "B", album="Two")]
     result = musicbrainz.lookup_songs(tracks, approved=True)
-    assert len(result.problems) == 1 and "Couldn't reach MusicBrainz" in result.problems[0]
+    assert len(result.problems) == 1 and "Could not reach MusicBrainz" in result.problems[0]
 
 
 def test_a_busy_musicbrainz_is_asked_again():

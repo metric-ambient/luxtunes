@@ -41,11 +41,11 @@ def can_go(track: dict, kind: str) -> str:
         return SAME
     name = track.get("name") or "Untitled"
     if kind in VIDEO_SECTIONS and not is_video_file(track):
-        return (f"“{name}” isn't a video file, so it can't go in {SECTION_NAMES[kind]}. "
+        return (f"“{name}” is not a video file, so it cannot go in {SECTION_NAMES[kind]}. "
                 "Only movies and TV shows go there.")
     # Music also keeps music videos; Podcasts and Audiobooks take no videos.
     if kind in ("podcast", "audiobook") and is_video_file(track):
-        return (f"“{name}” is a video file, so it can't go in {SECTION_NAMES[kind]}. "
+        return (f"“{name}” is a video file, so it cannot go in {SECTION_NAMES[kind]}. "
                 "Videos go in Movies or TV Shows (or Music, for music videos).")
     return OK
 

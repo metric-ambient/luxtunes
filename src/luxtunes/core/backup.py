@@ -54,7 +54,7 @@ def check(path: Path) -> int:
         finally:
             other.close()
     except sqlite3.Error:
-        raise RestoreError("That file isn't a LuxTunes library.") from None
+        raise RestoreError("That file is not a LuxTunes library.") from None
     if version > SCHEMA_VERSION:
         raise RestoreError("That library is from a newer LuxTunes. Update LuxTunes first.")
     return songs
@@ -69,7 +69,7 @@ def restore(conn: sqlite3.Connection, path: Path, today: date | None = None) -> 
     check(path)
     folder = folder_for(conn)
     if folder is None:
-        raise RestoreError("This library isn't stored in a file.")
+        raise RestoreError("This library is not stored in a file.")
     folder.mkdir(parents=True, exist_ok=True)
     make_private(folder)
     stamp = (today or date.today()).isoformat()

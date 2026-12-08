@@ -232,7 +232,7 @@ def eject(phone: Phone) -> str | None:
     result = subprocess.run(["gio", "mount", "-u", phone.uri], capture_output=True, text=True,
                             timeout=60)
     if result.returncode != 0:
-        return (result.stderr or result.stdout).strip() or "couldn't let go of the phone"
+        return (result.stderr or result.stdout).strip() or "could not let go of the phone"
     return None
 
 
@@ -305,5 +305,5 @@ def mount(uri: str) -> str | None:
     except (OSError, subprocess.SubprocessError) as error:
         return str(error)
     if result.returncode != 0:
-        return (result.stderr or result.stdout).strip() or "couldn't open the phone"
+        return (result.stderr or result.stdout).strip() or "could not open the phone"
     return None

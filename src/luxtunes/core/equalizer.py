@@ -147,7 +147,7 @@ class Settings:
         if preset is None:
             raise KeyError(old)
         if clash is not None and clash is not preset:
-            raise ValueError(f"There's already a preset called “{clash.name}”.")
+            raise ValueError(f"There is already a preset called “{clash.name}”.")
         self.presets[self.presets.index(preset)] = preset.renamed(new)
         self.presets.sort(key=lambda p: p.name.casefold())
         if self.preset.casefold() == old.casefold():
@@ -210,7 +210,7 @@ def clean_name(name: str) -> str:
     if not name:
         raise ValueError("A preset needs a name.")
     if name.casefold() in (MANUAL.casefold(), "none"):
-        raise ValueError(f"“{name}” can't be used as a preset name.")
+        raise ValueError(f"“{name}” cannot be used as a preset name.")
     return name
 
 

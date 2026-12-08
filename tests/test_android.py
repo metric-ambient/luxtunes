@@ -870,7 +870,7 @@ def test_details_edited_on_the_phone_are_saved_like_get_info(tmp_path):
                              (_pid(conn, "Caramel"),)).fetchone()
     assert tuple(caramel) == ("Caramel", "Someone", None)    # the bad values were skipped
     assert len(report.edited) == 3 and len(report.problems) == 3, report.problems
-    assert any("isn't in your library" in p for p in report.problems)
+    assert any("is not in your library" in p for p in report.problems)
     with _db(root) as out:
         assert out.execute("SELECT album FROM tracks WHERE id = ?", (rovers,)).fetchone() == \
             ("Blue (Remastered)",)
@@ -1216,8 +1216,8 @@ def test_a_library_database_that_cant_be_copied_is_a_problem_not_a_crash(tmp_pat
         raise OSError("the copying helper ended unexpectedly (exit code 2)")
     monkeypatch.setattr(copier.Copier, "copy", broken)
     report = run(conn, phone)                       # no exception
-    assert any("library database couldn't be written" in p for p in report.problems)
-    assert any("couldn't copy" in p.lower() or "ended unexpectedly" in p for p in report.problems)
+    assert any("library database could not be written" in p for p in report.problems)
+    assert any("could not copy" in p.lower() or "ended unexpectedly" in p for p in report.problems)
 
 
 def test_a_dropped_connection_stops_the_sync_at_once(tmp_path, monkeypatch):
@@ -1250,7 +1250,7 @@ def test_a_record_that_cant_be_saved_at_the_end_is_a_problem_not_a_crash(tmp_pat
         raise OSError(errno.EIO, "Input/output error")
     monkeypatch.setattr(sync, "_save_manifest", fails)
     report = run(conn, phone)                       # no exception
-    assert any("sync record couldn't be saved" in p for p in report.problems)
+    assert any("sync record could not be saved" in p for p in report.problems)
 
 
 def card_phone(tmp_path):

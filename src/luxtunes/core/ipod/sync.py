@@ -242,7 +242,7 @@ def _convert_for_ipod(path: str, kbps, folder: str, report: SyncReport,
     if ffmpeg is None:
         if not any("FFmpeg" in p for p in report.problems):
             report.problems.append("Converting songs needs FFmpeg (sudo apt install ffmpeg); "
-                                   "those songs weren't copied.")
+                                   "those songs were not copied.")
         return None
     target = os.path.join(folder, f"{song.get('id') or 'song'}.m4a")
     try:
@@ -251,11 +251,11 @@ def _convert_for_ipod(path: str, kbps, folder: str, report: SyncReport,
                    convert.ipod_audio_command(ffmpeg, path, target, kbps))
         result = subprocess.run(command, capture_output=True, text=True, timeout=1800)
     except (OSError, subprocess.SubprocessError) as error:
-        report.problems.append(f"{song.get('name')}: couldn't convert ({error})")
+        report.problems.append(f"{song.get('name')}: could not convert ({error})")
         return None
     if result.returncode != 0 or not os.path.exists(target):
         last = (result.stderr.strip().splitlines() or ["FFmpeg failed"])[-1]
-        report.problems.append(f"{song.get('name')}: couldn't convert ({last})")
+        report.problems.append(f"{song.get('name')}: could not convert ({last})")
         return None
     return target
 
@@ -493,7 +493,7 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                 "The iPod can only be read, not written to. Eject it, unplug it, and plug it "
                 "in again; if that does not help, check it with Disk Utility (First Aid).")
         raise IPodDatabaseError(
-            "The iPod can only be read, not written to. iPods formatted for Mac can't be "
+            "The iPod can only be read, not written to. iPods formatted for Mac cannot be "
             "written to on Linux or Windows; restoring it with the Windows format fixes "
             "that (it erases the iPod).")
 
@@ -504,7 +504,7 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
     tell("Reading the iPod…")
     from luxtunes.core.ipod.itdb import database
     if not database.supports(ipod.identity.family_key, ipod.identity.family.signature):
-        raise IPodDatabaseError(f"LuxTunes can't sync the {ipod.identity.name} yet.")
+        raise IPodDatabaseError(f"LuxTunes cannot sync the {ipod.identity.name} yet.")
     log.info("syncing %s", ipod.identity.name)
     with open_database(ipod) as db:
         settings = record.settings

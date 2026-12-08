@@ -86,7 +86,6 @@ keeps it off them. Click again to undo.</li>
 <li>Under the mix: <b>Save Mix</b>; <b>Refresh</b> (a new mix); <b>Discover</b>
 (favors songs you rarely play); and <b>Likes &amp; Dislikes…</b>, which lists every song
 you've liked or disliked.</li>
-<li>All of this happens on your computer. Nothing goes online.</li>
 </ul>"""),
 
     ("Mini Player and Pop-Out Player", "Smaller ways to see what's playing", """
@@ -128,12 +127,11 @@ off.</li>
 <li>At the end the music fades out and pauses.</li>
 </ul>"""),
 
-    ("Crossfade, gapless, and Sound Check", "Edit → Preferences… → Playback", """
+    ("Crossfade and Sound Check", "Edit → Preferences… → Playback", """
 <ul>
+<li>Songs play one after another with no gap between them.</li>
 <li><b>Crossfade songs</b> (1 to 15 seconds): the next song fades in as the current one
-fades out.</li>
-<li><b>Gapless playback</b>: the next song starts the moment the current one ends, for live
-albums and mixes.</li>
+fades out instead.</li>
 <li><b>Sound Check</b> plays songs at about the same volume. The first time, LuxTunes checks
 your songs in the background.</li>
 <li>None of these apply to movies and TV shows, or while Repeat One is on.</li>
@@ -223,10 +221,10 @@ audiobooks, how much space it takes.</li>
 <ul>
 <li>With <b>Keep LuxTunes Media folder organized</b> on (Preferences → Advanced; it's on at
 first), what you add is copied into the media folder and filed as Artist / Album / Song,
-following your edits. Turn on <b>Move original files on import</b> to move them there
-instead of copying.</li>
+following your edits. Turn on <b>Move files instead of copying them</b> to move them
+there.</li>
 <li>Turn it off to use a folder just as it is, such as a shared drive. Songs you add then
-stay where they are, and LuxTunes never renames or moves them.</li>
+stay where they are.</li>
 <li><b>Moved the folder to another drive?</b> Change its location in Preferences →
 Advanced, and LuxTunes finds the songs there.</li>
 <li><b>File → Library → Organize Library…</b> tidies everything at once.</li>
@@ -257,7 +255,7 @@ videos, <b>Create iPod Version</b>.</li>
 the Trash and puts the new version in its place, with its plays, rating, and
 playlists.</li>
 <li><b>No need to convert for an iPod:</b> songs it can't play (FLAC, Ogg, Opus) are
-converted as they sync, and only the iPod's copy changes. Phones play FLAC as it is.</li>
+converted as they sync. Phones play FLAC as it is.</li>
 <li><b>Videos are not converted as they sync.</b> An iPod plays videos up to 640×480. If you
 tick a larger one on the iPod's Movies or TV Shows tab, LuxTunes says so and marks it with a
 yellow !. Make an iPod version of it, and tick that instead.</li>
@@ -313,16 +311,15 @@ appears in <b>Devices</b>.</li>
 using it, quit Image Capture, Photos, and Android File Transfer, then unplug the phone and
 plug it in again.</li>
 <li>Choose internal storage or an SD card and what to sync, then click <b>Sync</b>.
-Everything goes in one <i>LuxTunes</i> folder that any music player can use, and LuxTunes
-never touches anything outside it.</li>
+Everything goes in one <i>LuxTunes</i> folder that any music player can use.</li>
 <li>With the LuxTunes app for Android on the phone, plays, ratings, playlists, places in
 podcasts and audiobooks, and the equalizer come back at the next sync. Songs you add on the
 phone are copied into your library.</li>
 <li><b>Over Wi-Fi:</b> tick <i>Sync phones over Wi-Fi</i> in Preferences → Network. Then tick
 <b>Sync this phone over Wi-Fi</b> on the phone's Summary and sync once by cable to pair it.
 After that, while LuxTunes is open, use the app's <b>Wi-Fi Sync</b> screen: <b>Sync Now</b>
-syncs from the phone, and <b>Connect Only</b> lets you sync from LuxTunes. The connection is
-encrypted and stays on your home network. <b>Devices → Network Device</b> lists paired
+syncs from the phone, and <b>Connect Only</b> lets you sync from LuxTunes. <b>Devices →
+Network Device</b> lists paired
 phones, and if your computer has a firewall, it shows how to let them in.</li>
 <li>While it syncs, <b>Sync</b> becomes <b>Stop Sync</b>. What's already copied stays, and the
 next sync carries on.</li>
@@ -394,16 +391,42 @@ settings, kept the same by syncing.</li>
 <li>An episode you delete isn't downloaded again.</li>
 </ul>"""),
 
-    ("Updates and privacy", "Nothing goes online unless you allow it", """
+    ("Updates", "Getting new versions of LuxTunes", """
 <ul>
-<li>LuxTunes only goes online when you agree: CD names, Get Track Info Online…, Get Lyrics
-Online…, podcasts, and updates. The bottom right says whenever it connects.</li>
-<li><b>Preferences → Network</b> lets each of those go ahead without asking (all off at
-first). Turning one on tells you what it sends, and to whom. For podcasts, this is in
-<b>Podcast Settings</b>.</li>
-<li>LuxTunes accepts no connections, except from your paired phones (with Wi-Fi sync turned
-on) and your paired TVs (with TV streaming turned on).</li>
-<li><b>Help → Check for Updates…</b> looks for a new version and offers to install it.
-Downloads are checked against GitHub's checksums first.</li>
+<li><b>Help → Check for Updates…</b> looks for a new version and offers to install it.</li>
+<li>To check each time LuxTunes starts, tick <i>Check for updates when LuxTunes starts</i> in
+Preferences → Network. It still asks before installing.</li>
+</ul>"""),
+
+    ("Network and privacy", "What LuxTunes sends, and what it accepts", """
+<p>LuxTunes has no account and sends no usage data.</p>
+<p><b>Going online</b></p>
+<ul>
+<li>LuxTunes goes online only for CD track names, Get Track Info Online…, Get Lyrics
+Online…, podcasts, and updates. Each one asks first, unless you allow it in Preferences →
+Network (for podcasts, in Podcast Settings). The bottom right shows each connection.</li>
+<li>What is sent: the names, artists, albums, and lengths of the songs you look up (to
+MusicBrainz, the Cover Art Archive, and LRCLIB), a CD's track lengths (to MusicBrainz), and a
+version check (to GitHub). Podcast sites see your IP address, as with any podcast app.</li>
+<li>Every connection is encrypted (HTTPS), goes only to those services (or to a podcast's own
+site), and closes when the request is done.</li>
+<li>Updates are checked against the checksum GitHub publishes before they are
+installed.</li>
+</ul>
+<p><b>On your home network</b></p>
+<ul>
+<li>LuxTunes accepts connections only for Wi-Fi sync and TV streaming. Both are off at first,
+and each works only while it is turned on and LuxTunes is open.</li>
+<li>It listens on this computer's local network address only, on its own port (by default
+52740 for phones and 52790 for TVs, plus 52791 while Pair a TV… is open), and only while
+this computer is on the network where the device was paired. Connections from outside your
+local network are refused.</li>
+<li>Only devices you paired can connect: a phone by syncing it once by cable, a TV with a
+one-time code that works for 5 minutes. Each side checks the other's certificate, and
+everything sent is encrypted (TLS 1.3).</li>
+<li>Phones and TVs connect straight to this computer, with no server in between, so your
+music and library stay on your own network.</li>
+<li>Turn the option off to stop a device connecting. A TV can also be forgotten in
+Preferences → Network.</li>
 </ul>"""),
 ]

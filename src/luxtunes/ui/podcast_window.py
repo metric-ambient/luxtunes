@@ -88,11 +88,10 @@ class PodcastWindow(QDialog):
         self.refresh_button.clicked.connect(self._refresh_one)
         self.download_button = QPushButton("Download")
         self.download_all_button = QPushButton("Download All")
-        self.download_all_button.setToolTip("Download every episode of this podcast that isn't "
+        self.download_all_button.setToolTip("Download every episode of this podcast that is not "
                                             "in your library")
         self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.setToolTip("Stop checking or downloading. Episodes already "
-                                      "downloaded stay in your library.")
+        self.cancel_button.setToolTip(CANCEL_TIP)
         self.status = QLabel()
         self.status.setObjectName("deviceNote")
         self.download_button.clicked.connect(self._download)
@@ -151,7 +150,7 @@ class PodcastWindow(QDialog):
         lines = [f"<b>{_html(info['title'] or '')}</b>"
                  + (f" — {_html(info['author'])}" if info["author"] else "")]
         if info["last_error"]:
-            lines.append(f"Last refresh didn't work: {_html(info['last_error'])}")
+            lines.append(f"Last refresh did not work: {_html(info['last_error'])}")
         elif info["last_checked"]:
             lines.append(f"Checked {_date(info['last_checked'])}")
         self.about.setText("<br>".join(lines))
@@ -234,7 +233,7 @@ class PodcastWindow(QDialog):
             f"Download {count:,} episode{'s' if count != 1 else ''} of "
             f"“{info.get('title') or 'this podcast'}”?\n\n"
             + (f"They take about {formatting.format_size(size)} of space on this computer."
-               if size else "The podcast doesn't say how large they are."),
+               if size else "The podcast does not say how large they are."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if answer == QMessageBox.StandardButton.Yes:
@@ -311,7 +310,7 @@ class PodcastBar(QWidget):
 
 
 REFRESH_TIP = "Check every podcast for new episodes and download them"
-CANCEL_TIP = "Stop checking or downloading. Episodes already downloaded stay in your library."
+CANCEL_TIP = "Stop checking or downloading."
 
 
 def _html(text: str) -> str:
@@ -380,15 +379,10 @@ class PodcastSettingsDialog(QDialog):
         grid.setColumnStretch(2, 1)
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
-        note = QLabel("Unplayed episodes count from when they were downloaded, played ones "
-                      "(played to the end) from when they were last played. An episode you are "
-                      "partway through stays. Removed episodes leave your library and this "
-                      "computer, and are still listed in All Episodes…, where you can download them "
-                      "again; their plays and place come back with them.")
-        note.setWordWrap(True)
-        note.setObjectName("deviceNote")
-        # A set width, so the note's height is known and none of it is cut off.
-        note.setFixedWidth(480)
+        tip = ("An episode you are partway through is never removed.\n"
+               "You can download removed episodes again from All Episodes….")
+        for widget in (self.unplayed_box, self.unplayed_days, self.played_box, self.played_days):
+            widget.setToolTip(tip)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -401,7 +395,6 @@ class PodcastSettingsDialog(QDialog):
         layout.addSpacing(8)
         layout.addWidget(_heading("Removing old episodes"))
         layout.addLayout(grid)
-        layout.addWidget(note)
         layout.addSpacing(4)
         layout.addWidget(buttons)
         layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize)

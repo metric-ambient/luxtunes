@@ -72,7 +72,7 @@ def format_ipod(ipod, progress=None) -> FormatReport:
     root = Path(ipod.mountpoint)
     control = root / "iPod_Control"
     if not control.is_dir():
-        raise IPodDatabaseError("This doesn't look like an iPod (it has no iPod_Control folder).")
+        raise IPodDatabaseError("This does not look like an iPod (it has no iPod_Control folder).")
     report = FormatReport()
 
     # 1. The empty song list first: once it's there, the iPod lists nothing,
@@ -135,7 +135,7 @@ def _open_song_list(ipod, guid: str):
         return database.Database(ipod.mountpoint, family.family_key, guid,
                                  family.family.signature)
     except IPodDatabaseError as error:
-        if "couldn't be read" not in str(error):
+        if "could not be read" not in str(error):
             raise
         hash_info = Path(ipod.mountpoint) / "iPod_Control" / "Device" / "HashInfo"
         if family.family.signature == models.HASH72 and not hash_info.exists():

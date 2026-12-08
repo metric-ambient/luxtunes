@@ -60,7 +60,7 @@ class TrackHeaderView(QHeaderView):
             self._marker_x = None
             title = str(self.model().headerData(self._press_section, Qt.Orientation.Horizontal) or "").strip()
             tip = (f"Release to hide “{title}”" if self.can_hide(self._press_section)
-                   else f"“{title}” can't be hidden")
+                   else f"“{title}” cannot be hidden")
             QToolTip.showText(event.globalPosition().toPoint(), tip, self)
         else:
             QToolTip.hideText()

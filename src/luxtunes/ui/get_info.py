@@ -505,8 +505,8 @@ class InfoDialog(QDialog):
             self.edits[key] = PillBox(key, library.field_values(self.conn, key))
         self.edits["artists"].setPlaceholderText("Only for a song by several artists")
         self.edits["artists"].setToolTip(
-            "Each artist of a song by several, e.g. Lümen and Grayfield for “Lümen & Grayfield”.\n"
-            "The song is then listed under each of them when browsing by artist.")
+            "Each artist of a song by several artists.\n"
+            "The song appears under each of them.")
         self.edits["featured_artist"].setToolTip(
             "Shown after the song's name: “Song (ft. Ann, Bo)”.")
         self.artists_note = QLabel()
