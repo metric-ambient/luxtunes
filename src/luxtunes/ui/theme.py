@@ -97,6 +97,12 @@ def mix(a: str, b: str, t: float) -> str:
                   round(ca.blue() + (cb.blue() - ca.blue()) * t)).name()
 
 
+def rgba(color: str, alpha: float) -> str:
+    """The color at this opacity (0..1), for the style sheet."""
+    c = QColor(color)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {round(alpha * 255)})"
+
+
 def luminance(color: str) -> float:
     """Relative luminance (0 black … 1 white), as contrast ratios use."""
     c = QColor(color)
@@ -195,6 +201,10 @@ def build_colors(style: str, background: str, text: str, accent: str) -> dict:
         "bottom_bar": mix(background, text, 0.11 if light else 0.18),
         "track": mix(frame, text, 0.3),
         "panel_bg": panel,
+        # Preferences' option boxes: the page, a shade toward the text color,
+        # with a clear edge (see-through, so they suit whatever is behind them).
+        "group_bg": rgba(text, 0.05 if light else 0.06),
+        "group_border": rgba(text, 0.22 if light else 0.25),
         "warning": "#B3261E" if light else "#FFD54F",
         "art_header": frame,
         "art_bg": content,
@@ -477,6 +487,20 @@ QWidget#capacityPanel {
     border-top: 1px solid $border;
 }
 QLabel#hintNote { color: $text_dim; }      /* tips under options: the text, dimmed */
+QGroupBox#prefsGroup {
+    background: $group_bg;
+    border: 1px solid $group_border;
+    border-radius: 6px;
+    margin-top: 1.4em;
+    padding: 4px 4px 2px 4px;
+}
+QGroupBox#prefsGroup::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 8px;
+    padding: 0px 4px;
+    color: $text;
+}
 QLabel#capacityWarning { color: $warning; font-weight: bold; }
 QWidget#cdBar {
     background: $bottom_bar;

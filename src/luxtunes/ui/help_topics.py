@@ -236,7 +236,7 @@ library file (<i>library.db</i>) over. Then choose <b>File → Library → Impor
 Library…</b> and pick the library file.</li>
 </ul>"""),
 
-    ("Importing CDs", "Rip a CD into your library", """
+    ("CDs", "Import CDs, and burn playlists to CDs", """
 <ul>
 <li>Insert a CD: it appears in <b>Devices</b>. What happens next is set in Preferences →
 General (<i>Ask to Import CD</i>, for example).</li>
@@ -244,6 +244,9 @@ General (<i>Ask to Import CD</i>, for example).</li>
 Network allows it).</li>
 <li>Choose the format (MP3, AAC, Apple Lossless, AIFF, or WAV) with <b>Import
 Settings…</b> in Preferences.</li>
+<li><b>Burning (Linux):</b> right-click a playlist and choose <b>Burn Playlist to Disc</b>
+to make an audio CD of its checked songs, with a 2-second gap between them. Put a blank CD-R
+in the drive first. It needs cdrskin (<code>sudo apt install cdrskin</code>).</li>
 </ul>"""),
 
     ("Converting files", "MP3, AAC, and iPod versions", """
@@ -375,7 +378,8 @@ All</b> goes back.</li>
 <li>In the bar under the Podcasts list: <b>Subscribe…</b>, <b>Refresh</b>, <b>All
 Episodes…</b>, and <b>Settings…</b>. The same four are in <b>File → Podcasts</b>.</li>
 <li>A number on the <b>Podcasts</b> tab says how many new episodes were downloaded since you
-last opened it. It goes away when you open the tab.</li>
+last opened it. It goes away when you open the tab, and the new episodes have a dot by
+their name until you go to another screen.</li>
 <li><b>Subscribe…</b>: paste the podcast's feed address (the "RSS" link on its website). No
 account is needed. Its newest episode is downloaded.</li>
 <li><b>Refresh</b> checks every podcast for new episodes and downloads them. While it works,

@@ -122,6 +122,12 @@ def _system_name() -> str:
         return platform.platform()
 
 
+def _burner() -> str:
+    from luxtunes.core import burn
+    path = burn.burner_path()
+    return os.path.basename(path) if path else "not installed (sudo apt install cdrskin)"
+
+
 def system_info(conn: sqlite3.Connection | None) -> list[tuple[str, str]]:
     import PySide6
     database = ""
@@ -138,7 +144,8 @@ def system_info(conn: sqlite3.Connection | None) -> list[tuple[str, str]]:
         ("SQLite", sqlite3.sqlite_version),
         ("FFmpeg", _ffmpeg_version()),
         *([("cdparanoia", "installed" if shutil.which("cdparanoia") else
-            "not installed (sudo apt install cdparanoia)")]
+            "not installed (sudo apt install cdparanoia)"),
+            ("CD burner", _burner())]
           if sys.platform.startswith("linux") else []),
         ("System", _system_name()),
         ("Desktop", os.environ.get("XDG_CURRENT_DESKTOP", "unknown")

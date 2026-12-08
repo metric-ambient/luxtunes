@@ -2572,6 +2572,14 @@ def test_popout_lyrics_and_playback_preferences(window, monkeypatch):
     dialog.crossfade.setChecked(True)
     dialog.crossfade_seconds.setValue(15)
     assert not hasattr(dialog, "gapless")                 # always gapless, unless crossfading
+    from PySide6.QtWidgets import QGroupBox, QLabel
+    groups = {box.title() for box in dialog.findChildren(QGroupBox)
+              if box.objectName() == "prefsGroup"}
+    assert {"Sound", "While Playing", "LuxTunes Media folder location", "Adding Files",
+            "Converting"} <= groups
+    hints = {label.text() for label in dialog.findChildren(QLabel)
+             if label.objectName() == "hintNote"}
+    assert "Plays songs at about the same volume." in hints
     dialog._save()
     look = appearance(window.settings)
     assert look["crossfade"] and look["crossfade_seconds"] == 15
@@ -3821,11 +3829,13 @@ def test_pairing_a_tv_and_streaming(window, monkeypatch, tmp_path):
 
 def test_new_podcast_episodes_show_on_the_podcasts_tab(window, monkeypatch):
     """Episodes downloaded while another screen is on show put a number on the
-    Podcasts tab; opening the tab takes it away."""
+    Podcasts tab; opening the tab takes it away and puts a dot by each new
+    episode, until another screen is shown."""
     from luxtunes.core import podcasts
     from luxtunes.ui.main_window import NEW_EPISODES_KEY, SOURCE_MUSIC, SOURCE_PODCASTS
 
-    monkeypatch.setattr(podcasts, "add_downloaded", lambda *a, **k: None)
+    monkeypatch.setattr(podcasts, "add_downloaded",
+                        lambda conn, episode_id, *a, **k: 100 + episode_id)   # its track id
     tab = window.library_tabs[SOURCE_PODCASTS]
     window._podcast_report = {"added": 0, "problems": []}
     window.show_source(SOURCE_MUSIC)
@@ -3836,8 +3846,15 @@ def test_new_podcast_episodes_show_on_the_podcasts_tab(window, monkeypatch):
     assert "2 new" in tab.toolTip()
     window.show_source(SOURCE_PODCASTS)
     assert tab.count == 0 and window.settings.value(NEW_EPISODES_KEY, 0, type=int) == 0
+    assert window.model.new_ids == {101, 102}
     window._on_episode_downloaded(4, "/podcasts/three.mp3", None, "")   # seen as it comes
-    assert tab.count == 0
+    assert tab.count == 0 and window.model.new_ids == {101, 102, 104}
+    window.show_source(SOURCE_PODCASTS)                 # shown again: the dots stay
+    assert window.model.new_ids == {101, 102, 104}
+    window.show_source(SOURCE_MUSIC)                    # another screen: gone
+    assert window.model.new_ids == set()
+    window.show_source(SOURCE_PODCASTS)
+    assert window.model.new_ids == set()
 
 
 def test_the_position_bar_jumps_only_when_let_go(window, monkeypatch):
@@ -3913,3 +3930,36 @@ def test_playing_again_after_a_long_pause_restarts_the_audio(window, monkeypatch
     player.toggle()                                               # a long one
     assert plays == [True, True] and jumps == [61_000]
     assert player._paused_at is None
+
+
+def test_burn_playlist_to_disc(window, monkeypatch):
+    """Burn Playlist to Disc: it says what is missing; while burning, the
+    drive is left out of the device check and closing waits; the end is told."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from luxtunes.core import burn, cd, convert, library
+
+    playlist_id = library.create_playlist(window.conn, "Road Trip")
+    window.reload_library()
+    playlist = window._playlist_by_id(playlist_id)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: shown.append(a[2])))
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda *a, **k: shown.append(a[2])))
+    monkeypatch.setattr(burn, "burner_path", lambda: None)
+    monkeypatch.setattr(convert, "ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    window._burn_playlist(playlist)
+    assert "cdrskin" in shown[-1] and "sudo apt install cdrskin" in shown[-1]
+
+    monkeypatch.setattr(burn, "burner_path", lambda: "/usr/bin/cdrskin")
+    monkeypatch.setattr(cd, "drives", lambda: ["/dev/sr0"])
+    window._burn_playlist(playlist)                     # an empty playlist
+    assert "no songs that can be burned" in shown[-1]
+    assert window._burn_worker is None
+
+    window._burn_device = "/dev/sr0"                    # as while burning
+    assert window._probe_state()["busy_drives"] == {"/dev/sr0"}
+    window.activity.start_task("burn", "Burning “Road Trip”", "Preparing the songs…", "Stop")
+    window._burn_done("Road Trip", "", False)
+    assert window._burn_device is None and window._probe_state()["busy_drives"] == set()
+    assert window.activity.tasks["burn"]["detail"] == "“Road Trip” is burned."

@@ -38,10 +38,13 @@ class Snapshot:
     new_ipods: dict = field(default_factory=dict)      # mountpoint -> IPod (None: unreadable)
 
 
-def cds(known_discs: set[str]) -> dict:
-    """Each drive's state; a disc not seen before has its table of contents read."""
+def cds(known_discs: set[str], busy_drives: set[str] = frozenset()) -> dict:
+    """Each drive's state; a disc not seen before has its table of contents read.
+    Busy drives (burning a CD) are left alone and left out."""
     found = {}
     for device in cd.drives():
+        if device in busy_drives:
+            continue
         present = cd.audio_disc_present(device)
         drive = CdDrive(present, present or os.access(device, os.R_OK))
         if present and f"cd:{device}" not in known_discs:
@@ -84,9 +87,10 @@ def ipods(seen_as_ipods: set[str], known_mountpoints: set[str]) -> tuple[dict, s
 
 
 def everything(known_discs: set[str], seen_as_ipods: set[str], known_mountpoints: set[str],
-               phone_names: set[str], phones_waiting: bool) -> Snapshot:
+               phone_names: set[str], phones_waiting: bool,
+               busy_drives: set[str] = frozenset()) -> Snapshot:
     snap = Snapshot()
-    snap.cds = cds(known_discs)
+    snap.cds = cds(known_discs, busy_drives)
     snap.apple_usb, snap.ipod_partitions = ipod_candidates()
     snap.phones_waiting, snap.phone_names, snap.phones = phones(phone_names, phones_waiting)
     snap.mounted, snap.ipod_mounts, snap.new_ipods = ipods(seen_as_ipods, known_mountpoints)

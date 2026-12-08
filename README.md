@@ -84,8 +84,8 @@ Made for Linux Mint, and it runs on most recent Linux systems.
 - **Tidy files:** everything you add is copied (or moved) into one LuxTunes Media folder,
   filed as Artist / Album / Song, and follows your edits.
 - **Cut, copy, paste, and Undo**, including moving songs between library sections.
-- **Import CDs** as MP3, AAC, Apple Lossless, AIFF, or WAV. Make MP3 and AAC versions of
-  songs, and iPod-ready copies of videos.
+- **Import CDs** as MP3, AAC, Apple Lossless, AIFF, or WAV, and **burn playlists** to audio
+  CDs (Linux). Make MP3 and AAC versions of songs, and iPod-ready copies of videos.
 - **Find duplicates and missing files**, and a **weekly backup** of your library (the last
   four weeks are kept).
 
@@ -171,7 +171,7 @@ Preferences → Advanced to use your music where it already is). **Help → LuxT
 short guides to everything.
 
 FFmpeg (for movies, conversions, and Sound Check) comes with the AppImage. To import CDs,
-install `cdparanoia` from Software Manager.
+install `cdparanoia` from Software Manager, and to burn them, `cdrskin`.
 
 **Updating:** Help → Check for Updates…. LuxTunes asks before it goes online, downloads
 the new version, and uses it the next time you open LuxTunes. To have it check by itself
@@ -239,7 +239,7 @@ music.
 | Equalizer | [NumPy](https://numpy.org/) |
 | iPod | LuxTunes' own engine (`core/ipod/itdb/`, ported from [ZenPod](https://github.com/ishiichan-dayo/ZenPod)) |
 | iPod nano 6th/7th generation signature | a Python translation of [hashab](https://github.com/dstaley/hashab) by Dylan Staley |
-| CDs | cdparanoia and FFmpeg; names from [MusicBrainz](https://musicbrainz.org/) |
+| CDs | cdparanoia and FFmpeg; names from [MusicBrainz](https://musicbrainz.org/); burning with cdrskin (or wodim) |
 | Lyrics | [LRCLIB](https://lrclib.net/), only when you ask |
 | Android phones on a Mac | [libmtp](https://github.com/libmtp/libmtp), through `core/android/mtp.py` |
 | Android app | [luxtunes-mobile](https://github.com/metric-ambient/luxtunes-mobile), a separate project |
@@ -332,6 +332,7 @@ On a Mac, the library and its weekly backups are in `~/Music/LuxTunes`, beside y
 | | Linux | Windows | Mac |
 |---|---|---|---|
 | Importing CDs | needs `cdparanoia` | built in | built in (macOS reads the CD; the error correction setting does not apply) |
+| Burning audio CDs | needs `cdrskin` | not yet | not yet |
 | Android phones by cable | through the desktop's phone support (gvfs) | built in | built in (quit Image Capture, Photos, and Android File Transfer first) |
 | iPods formatted for Mac | read only | not readable | read and synced |
 | iPods formatted for Windows | read and synced | read and synced | read and synced |

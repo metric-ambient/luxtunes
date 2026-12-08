@@ -36,6 +36,7 @@ SHAPES = {
     "folder_plus": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
                    '<path d="M12 10.5v5M9.5 13h5"/>',
     "up": '<path d="M6 15l6-6 6 6"/>',
+    "new_dot": '<circle cx="12" cy="12" r="4.5"/>',
     # Filled, as Material icons (what the LuxTunes app uses for playback).
     "skip_previous": '<path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>',
     "skip_next": '<path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>',
@@ -83,7 +84,7 @@ SHAPES = {
 
 FILLED = {"skip_previous", "skip_next", "play", "pause", "stop", "bedtime",
           "fast_rewind", "fast_forward",
-          "movie", "tv_filled", "mic", "queue_music", "bolt"}
+          "movie", "tv_filled", "mic", "queue_music", "bolt", "new_dot"}
 DOT_ROOM = 8                 # below a toggle's glyph: where its "on" dot goes
 LABEL_ROOM = 11              # below the sleep timer's moon: the time left
 

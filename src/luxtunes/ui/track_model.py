@@ -168,9 +168,11 @@ class TrackTableModel(QAbstractTableModel):
         self._sort_order = Qt.SortOrder.AscendingOrder
         self._now_playing_id: int | None = None
         self._missing_ids: set[int] = set()   # songs we tried to play but couldn't find
+        self._new_ids: set[int] = set()       # new podcast episodes: a dot by the name
         self._group_albums = False            # Album List: an album's songs stay together
         self._speaker_icon = None
         self._missing_icon = None
+        self._new_icon = None
 
     # ---- Loading -----------------------------------------------------------
 
@@ -268,6 +270,21 @@ class TrackTableModel(QAbstractTableModel):
         # The sorted column's title gained/lost its arrow padding.
         self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(COLUMNS) - 1)
 
+    def set_new_ids(self, track_ids) -> None:
+        """Mark these songs as new (a dot by the name); an empty set clears it."""
+        track_ids = set(track_ids)
+        if track_ids == self._new_ids:
+            return
+        self._new_ids = track_ids
+        if self._rows:
+            column = NAME_COLUMN
+            self.dataChanged.emit(self.index(0, column), self.index(len(self._rows) - 1, column),
+                                  [Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.ToolTipRole])
+
+    @property
+    def new_ids(self) -> set[int]:
+        return set(self._new_ids)
+
     # ---- Reading -----------------------------------------------------------
 
     def rowCount(self, parent=QModelIndex()):
@@ -344,9 +361,23 @@ class TrackTableModel(QAbstractTableModel):
                 if self._missing_icon is None:
                     self._missing_icon = line_icons.icon("warning", MISSING_COLOR, 14)
                 return self._missing_icon
+            if track["id"] in self._new_ids:      # a new podcast episode: a dot in the accent
+                color = theme.now_playing_color().name()
+                on_selection = theme.current.get("highlight_text", "#FFFFFF")
+                if self._new_icon is None or self._new_icon[0] != (color, on_selection):
+                    from PySide6.QtGui import QIcon
+                    dot = QIcon()
+                    dot.addPixmap(line_icons.icon("new_dot", color, 14).pixmap(14, 14),
+                                  QIcon.Mode.Normal)
+                    dot.addPixmap(line_icons.icon("new_dot", on_selection, 14).pixmap(14, 14),
+                                  QIcon.Mode.Selected)
+                    self._new_icon = ((color, on_selection), dot)
+                return self._new_icon[1]
         if role == _TOOLTIP and column.key == "name" and track.get("_problem"):
             location = track.get("location") or "no location"
             return f"{track['_problem']}\n{location}"      # Display Missing: what's wrong
+        if role == _TOOLTIP and column.key == "name" and track["id"] in self._new_ids:
+            return "New episode"
         return None
 
     @staticmethod

@@ -79,6 +79,22 @@ def appearance(settings: QSettings) -> dict:
     return out
 
 
+def _hint(text: str) -> QLabel:
+    """A short line of explanation under an option, in the dimmed text color."""
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setContentsMargins(24, 0, 0, 4)
+    label.setObjectName("hintNote")         # (theme.py)
+    return label
+
+
+def _group(title: str) -> QGroupBox:
+    """A titled box around related options, drawn a step apart from the page."""
+    box = QGroupBox(title)
+    box.setObjectName("prefsGroup")         # (theme.py)
+    return box
+
+
 def _line() -> QFrame:
     line = QFrame()
     line.setFrameShape(QFrame.Shape.HLine)
@@ -262,33 +278,33 @@ class PreferencesDialog(QDialog):
         fade_row.addWidget(QLabel("15 s"))
         fade_row.addSpacing(10)
         fade_row.addWidget(seconds)
-        self.crossfade.setToolTip("The next song fades in as the current one fades out.\n"
-                                  "When this is off, songs play one after another with no gap.")
+        self.crossfade.setToolTip("When this is off, songs play one after another with no gap.")
         self.sound_check = QCheckBox("Sound Check")
         self.sound_check.setChecked(look["sound_check"])
-        self.sound_check.setToolTip("Plays songs at about the same volume.\n"
-                                    "Songs without volume information are measured in the "
+        self.sound_check.setToolTip("Songs without volume information are measured in the "
                                     "background.")
         self.follow_search = QCheckBox("Playback follows search")
         self.follow_search.setChecked(look["follow_search"])
-        self.follow_search.setToolTip("When this is on, searching the playing list changes "
-                                      "what plays next.")
         self.follow_lyrics = QCheckBox("Highlight lyrics as they are sung")
         self.follow_lyrics.setChecked(look["follow_lyrics"])
-        self.follow_lyrics.setToolTip("For songs with timed lyrics, in the Pop-Out Player.")
         self.mini_on_top = QCheckBox("Keep the Mini Player on top of other windows")
         self.mini_on_top.setChecked(look["mini_on_top"])
 
-        # Two groups; each option's explanation is in its tooltip.
-        sound = QGroupBox("Sound")
+        sound = _group("Sound")
         sound_layout = QVBoxLayout(sound)
         sound_layout.addWidget(self.crossfade)
+        sound_layout.addWidget(_hint("The next song fades in as the current one fades out."))
         sound_layout.addLayout(fade_row)
+        sound_layout.addSpacing(6)
         sound_layout.addWidget(self.sound_check)
-        playing = QGroupBox("While Playing")
+        sound_layout.addWidget(_hint("Plays songs at about the same volume."))
+        playing = _group("While Playing")
         playing_layout = QVBoxLayout(playing)
-        for widget in (self.follow_search, self.follow_lyrics, self.mini_on_top):
-            playing_layout.addWidget(widget)
+        playing_layout.addWidget(self.follow_search)
+        playing_layout.addWidget(_hint("Searching the playing list changes what plays next."))
+        playing_layout.addWidget(self.follow_lyrics)
+        playing_layout.addWidget(_hint("For songs with timed lyrics, in the Pop-Out Player."))
+        playing_layout.addWidget(self.mini_on_top)
         layout = QVBoxLayout(page)
         layout.addWidget(sound)
         layout.addWidget(playing)
@@ -297,7 +313,7 @@ class PreferencesDialog(QDialog):
 
     def _advanced_tab(self) -> QWidget:
         page = QWidget()
-        box = QGroupBox("LuxTunes Media folder location")
+        box = _group("LuxTunes Media folder location")
         self.folder_label = QLabel(self._folder)
         self.folder_label.setWordWrap(True)
         self.folder_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -310,8 +326,6 @@ class PreferencesDialog(QDialog):
 
         self.keep_organized = QCheckBox("Keep LuxTunes Media folder organized")
         self.keep_organized.setChecked(organize.is_enabled(self.conn))
-        self.keep_organized.setToolTip("Copies files you add into the LuxTunes Media folder,\n"
-                                       "sorted by artist and album.")
 
         self.move_files = QCheckBox("Move files instead of copying them")
         self.move_files.setChecked(add_files.move_when_adding(self.conn))
@@ -320,13 +334,23 @@ class PreferencesDialog(QDialog):
 
         self.delete_original = QCheckBox("Delete original after conversion")
         self.delete_original.setChecked(convert.delete_original(self.conn))
-        self.delete_original.setToolTip("Moves the original file to the Trash.")
+
+        adding = _group("Adding Files")
+        adding_layout = QVBoxLayout(adding)
+        adding_layout.addWidget(self.keep_organized)
+        adding_layout.addWidget(_hint("Copies files you add into the LuxTunes Media folder, "
+                                      "sorted by artist and album."))
+        adding_layout.addWidget(self.move_files)
+        converting = _group("Converting")
+        converting_layout = QVBoxLayout(converting)
+        converting_layout.addWidget(self.delete_original)
+        converting_layout.addWidget(_hint("Moves the original file to the Trash after it is "
+                                          "converted."))
 
         layout = QVBoxLayout(page)
         layout.addWidget(box)
-        layout.addWidget(self.keep_organized)
-        layout.addWidget(self.move_files)
-        layout.addWidget(self.delete_original)
+        layout.addWidget(adding)
+        layout.addWidget(converting)
         layout.addStretch(1)
         return page
 

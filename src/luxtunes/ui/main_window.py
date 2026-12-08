@@ -144,6 +144,7 @@ VIDEO_KINDS = ("movie", "tvshow")
 log = logging.getLogger(__name__)
 
 NEW_EPISODES_KEY = "podcasts/new_episodes"   # the number on the Podcasts tab
+NEW_EPISODE_IDS_KEY = "podcasts/new_episode_ids"   # those episodes' track ids, "12,15"
 
 # Bump if COLUMNS changes, so column layouts saved for another order are ignored.
 HEADER_LAYOUT_VERSION = 3  # 2: all columns added; 3: Album List columns
@@ -260,6 +261,8 @@ class MainWindow(QMainWindow):
         self._quiet_tag_ids: set[int] = set()    # retried at startup: problems in the status bar
         self._tag_worker = None
         self._loudness_worker = None             # Sound Check measuring songs
+        self._burn_worker = None                 # Burn Playlist to Disc
+        self._burn_device = None                 # the drive it burns in (left alone meanwhile)
         self._comments_worker = None             # reading files' comments in, once
         # Edit → Cut / Copy / Paste: the songs on LuxTunes' own clipboard.
         self._song_clipboard: dict | None = None
@@ -1288,7 +1291,11 @@ class MainWindow(QMainWindow):
         self.podcast_bar.setVisible(source == SOURCE_PODCASTS)
         if source == SOURCE_PODCASTS:
             self.podcast_bar.update_state(self.conn)
+            if not again:                            # the new episodes get a dot until
+                self.model.set_new_ids(self._take_new_episodes())   # another screen is shown
             self._set_new_episodes(0)                # seen: the number on the tab goes
+        else:
+            self.model.set_new_ids(())
         if source[0] == "device":
             self._show_device(source[1])
             self._update_play_button()
@@ -3233,9 +3240,11 @@ class MainWindow(QMainWindow):
                 menu.addAction("Edit Smart Playlist", lambda: self._edit_smart_playlist(playlist["id"]))
             menu.addSeparator()
             menu.addAction("Export…", lambda: self._export_playlist(playlist))
-            burn = menu.addAction("Burn Playlist to Disc")
-            burn.setEnabled(False)                     # LuxTunes can't burn discs
-            burn.setToolTip("LuxTunes cannot burn discs yet.")
+            from luxtunes.core import burn as burning
+            burn = menu.addAction("Burn Playlist to Disc", lambda: self._burn_playlist(playlist))
+            burn.setEnabled(burning.supported() and self._burn_worker is None)
+            if not burning.supported():
+                burn.setToolTip("Burning discs works on Linux only.")
             order = menu.addAction("Copy To Play Order", lambda: self._copy_to_play_order(playlist))
             # Only useful for the playlist on show, sorted by a column other than its own order.
             order.setEnabled(self._current_source == source and self.model.sorted_by_column)
@@ -3245,6 +3254,88 @@ class MainWindow(QMainWindow):
         else:
             return False
         return True
+
+    # ======================================================================
+    # Burn Playlist to Disc (Linux)
+    # ======================================================================
+
+    def _burn_playlist(self, playlist: dict):
+        from luxtunes.core import burn
+        from luxtunes.ui.burn_worker import BurnWorker
+        title = "Burn Playlist to Disc"
+        if self._burn_worker is not None:
+            return
+        missing = [name for name, found in (("cdrskin", burn.burner_path()),
+                                            ("ffmpeg", convert.ffmpeg_path())) if not found]
+        if missing:
+            QMessageBox.warning(
+                self, title,
+                "Burning discs needs " + " and ".join(missing) + ", which "
+                + ("is not" if len(missing) == 1 else "are not") + " installed.\n\n"
+                "Install from a terminal with:\n    sudo apt install " + " ".join(missing))
+            return
+        drives = cd.drives()
+        if not drives:
+            QMessageBox.information(self, title, "No CD drive was found.")
+            return
+        device = drives[0]
+        if self._import_key == f"cd:{device}":
+            QMessageBox.information(self, title, "A CD is being imported. Wait for it to "
+                                    "finish, then burn the playlist.")
+            return
+        tracks = library.load_tracks(self.conn, playlist_id=playlist["id"])
+        plan = burn.plan(tracks)
+        if not plan.tracks:
+            QMessageBox.information(self, title, "This playlist has no songs that can be "
+                                    "burned (unchecked songs, videos, and missing files "
+                                    "are left out).")
+            return
+
+        def songs(n):
+            return f"{n:,} song{'s' if n != 1 else ''}"
+        minutes = max(1, round(plan.seconds / 60))
+        text = (f"Burn “{playlist['name']}” to an audio CD?\n\n"
+                f"{songs(len(plan.tracks))}, {minutes} minutes.")
+        if plan.left_out:
+            text += f" {songs(plan.left_out)} more do not fit on one CD and are left out."
+        if plan.skipped:
+            text += (f" {songs(plan.skipped)} cannot be burned (unchecked songs, videos, and "
+                     "missing files).")
+        text += "\n\nPut a blank CD-R in the drive first."
+        box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
+        go = box.addButton("Burn", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(go)
+        box.exec()
+        if box.clickedButton() is not go:
+            return
+        worker = BurnWorker(plan.tracks, plan.seconds, burn.burner_path(), device, self)
+        self._burn_worker, self._burn_device = worker, device
+        name = playlist["name"]
+        worker.preparing.connect(lambda done, total, song: self.activity.update_count(
+            "burn", f"Preparing “{song}”", done, total))
+        worker.writing.connect(lambda: self.activity.set_stopping("burn", "Writing the CD…"))
+        worker.written.connect(lambda fraction: self._burn_progress(fraction))
+        worker.done.connect(lambda problem, stopped: self._burn_done(name, problem, stopped))
+        worker.finished.connect(worker.deleteLater)
+        self.activity.start_task("burn", f"Burning “{name}”", "Preparing the songs…",
+                                 "Stop burning")
+        worker.start()
+
+    def _burn_progress(self, fraction: float):
+        task = self.activity.tasks.get("burn")
+        if task is not None and not task["stoppable"]:          # writing
+            self.activity.update_task("burn", None, f"Writing the CD… {fraction:.0%}", fraction)
+
+    def _burn_done(self, name: str, problem: str, stopped: bool):
+        self._burn_worker = self._burn_device = None
+        if stopped:
+            self.activity.finish_task("burn", "Burning stopped.")
+        elif problem:
+            self.activity.finish_task("burn", "The CD could not be burned.")
+            QMessageBox.warning(self, "Burn Playlist to Disc", problem)
+        else:
+            self.activity.finish_task("burn", f"“{name}” is burned.", 10)
 
     def _open_playlist_window(self, playlist: dict):
         tracks = library.load_tracks(self.conn, playlist_id=playlist["id"])
@@ -4287,7 +4378,8 @@ class MainWindow(QMainWindow):
         return {"known_discs": set(self._discs), "seen_as_ipods": set(self._ipod_mounts),
                 "known_mountpoints": {ipod.mountpoint for ipod in self._ipods.values()},
                 "phone_names": set(self._phone_names),
-                "phones_waiting": any(not p.storages for p in self._phones.values())}
+                "phones_waiting": any(not p.storages for p in self._phones.values()),
+                "busy_drives": {self._burn_device} if self._burn_device else set()}
 
     def _device_tick(self):
         """Every 2 seconds: look for devices on another thread, then act on what
@@ -4717,7 +4809,10 @@ class MainWindow(QMainWindow):
 
     def _stop_task(self, key: str):
         """A task's ✕: stops it."""
-        if key == "import":
+        if key == "burn" and self._burn_worker is not None:
+            self.activity.set_stopping("burn", "Stopping…")
+            self._burn_worker.stop()
+        elif key == "import":
             self._stop_import()
         elif key == "sync":
             self._stop_sync()
@@ -5262,7 +5357,8 @@ class MainWindow(QMainWindow):
         each drive), then look up a new disc's names in the background. With a
         snapshot, use what the background check found."""
         from luxtunes.core import device_probe
-        drives = device_probe.cds(set(self._discs)) if snapshot is None else snapshot.cds
+        busy = {self._burn_device} if self._burn_device else set()
+        drives = device_probe.cds(set(self._discs), busy) if snapshot is None else snapshot.cds
         changed = False
         for device, drive in drives.items():
             key = f"cd:{device}"
@@ -6892,13 +6988,27 @@ class MainWindow(QMainWindow):
             self._podcast_report["problems"].append(problem)
             return
         try:
-            podcasts.add_downloaded(self.conn, episode_id, path, cover)
+            track_id = podcasts.add_downloaded(self.conn, episode_id, path, cover)
             self._podcast_report["added"] += 1
             if self._current_source != SOURCE_PODCASTS:
                 self._set_new_episodes(self.library_tabs[SOURCE_PODCASTS].count + 1)
+                self._remember_new_episode(track_id)
+            else:                                    # on show: its dot straight away
+                self.model.set_new_ids(self.model.new_ids | {track_id})
         except Exception as error:          # the file stays; it can be added by hand
             log.warning("couldn't add the episode %s: %s", path, error)
             self._podcast_report["problems"].append(f"{os.path.basename(path)}: {error}")
+
+    def _remember_new_episode(self, track_id: int):
+        """An episode downloaded while Podcasts isn't on show: dotted when it is."""
+        ids = self.settings.value(NEW_EPISODE_IDS_KEY, "", type=str)
+        self.settings.setValue(NEW_EPISODE_IDS_KEY, f"{ids},{track_id}" if ids else str(track_id))
+
+    def _take_new_episodes(self) -> set[int]:
+        """The episodes downloaded since Podcasts was last shown (forgotten now)."""
+        ids = self.settings.value(NEW_EPISODE_IDS_KEY, "", type=str)
+        self.settings.remove(NEW_EPISODE_IDS_KEY)
+        return {int(part) for part in ids.split(",") if part.strip().isdigit()}
 
     def _set_new_episodes(self, count: int):
         """The number on the Podcasts tab: episodes downloaded since it was last opened."""
@@ -7275,6 +7385,11 @@ class MainWindow(QMainWindow):
         self._set_view_mode(self._remembered_view("music"), remember=False)
 
     def closeEvent(self, event):
+        if self._burn_worker is not None:
+            event.ignore()                      # a half-written CD is spoiled
+            QMessageBox.information(self, "Burning", "A CD is being burned. "
+                                    "LuxTunes can close once that is finished.")
+            return
         if self._format_worker is not None:
             event.ignore()                      # half-formatted is worse than either
             QMessageBox.information(self, "Formatting", "An iPod is being formatted. "
