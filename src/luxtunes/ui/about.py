@@ -39,7 +39,7 @@ from luxtunes.core import organize
 RESOURCES = Path(__file__).resolve().parent.parent / "resources"
 # Shown under the version in the About tab.
 COPYRIGHT = "Copyright © 2026 metric-ambient. Written entirely by Claude Opus 5.5."
-DESCRIPTION = "A native Linux music manager for your library, your CDs, and your iPod Classic."
+DESCRIPTION = "A native Linux music manager for your library, your CDs, your iPod, and your phone."
 
 # (name, what LuxTunes uses it for, license, link)
 THIRD_PARTY = [
@@ -49,12 +49,25 @@ THIRD_PARTY = [
      "https://doc.qt.io/qtforpython-6/licenses.html"),
     ("Mutagen", "reading and writing tags in music files", "GNU GPL v2 or later",
      "https://github.com/quodlibet/mutagen"),
-    ("FFmpeg", "playing video, Create MP3 Version, and encoding imported CDs (used as a separate "
-     "program)",
+    ("NumPy", "the equalizer", "BSD 3-Clause", "https://numpy.org/doc/stable/license.html"),
+    ("cryptography", "the encrypted connections of Wi-Fi sync and TV streaming",
+     "Apache 2.0 or BSD 3-Clause", "https://github.com/pyca/cryptography"),
+    ("FFmpeg", "converting files (MP3, AAC, and iPod versions, and while syncing), encoding "
+     "imported CDs, preparing CDs to burn, and Sound Check (used as a separate program)",
      "GNU LGPL v2.1 or later; GPL v2 or later for some builds", "https://ffmpeg.org/legal.html"),
     ("LAME", "the MP3 encoder inside FFmpeg", "GNU LGPL v2 or later", "https://lame.sourceforge.io/"),
-    ("cdparanoia", "reading audio CDs (used as a separate program)", "GNU GPL v2 or later",
-     "https://www.xiph.org/paranoia/"),
+    ("cdparanoia", "reading audio CDs on Linux (used as a separate program)",
+     "GNU GPL v2 or later", "https://www.xiph.org/paranoia/"),
+    ("cdrskin (libburn) or wodim", "burning audio CDs on Linux (used as a separate program)",
+     "GNU GPL v2 or later (cdrskin); GNU GPL v2 (wodim)", "https://dev.lovelyhq.com/libburnia"),
+    ("libmtp and libusb", "Android phones by cable on a Mac", "GNU LGPL v2.1 or later",
+     "https://github.com/libmtp/libmtp"),
+    ("comtypes", "Android phones by cable on Windows", "MIT",
+     "https://github.com/enthought/comtypes"),
+    ("PyObjC", "media keys and the Trash on a Mac", "MIT",
+     "https://github.com/ronaldoussoren/pyobjc"),
+    ("truststore", "checking secure connections with the system's certificates on Windows "
+     "and Mac", "MIT", "https://github.com/sethmlarson/truststore"),
     ("ZenPod", "LuxTunes' iPod engine is ported from it: song lists, artwork, photos, "
      "and the shuffle's song list", "GNU GPL v3 or later",
      "https://github.com/ishiichan-dayo/ZenPod"),
@@ -64,10 +77,15 @@ THIRD_PARTY = [
      "(translated into Python in LuxTunes)", "The Unlicense (public domain)", "https://github.com/dstaley/hashab"),
     ("RHash (EDON-R)", "a hash inside hashab, by Aleksey Kravchenko", "BSD Zero Clause",
      "https://github.com/rhash/RHash"),
-    ("MusicBrainz", "CD track names (an online database)", "Data: CC0 (public domain)",
+    ("MusicBrainz", "CD track names and Get Track Info Online… (an online database), and "
+     "the genre list", "Data: CC0 (public domain)",
      "https://musicbrainz.org/doc/About/Data_License"),
-    ("Cover Art Archive", "CD covers (an online archive)", "Each cover belongs to its owner",
-     "https://coverartarchive.org/"),
+    ("Wikidata", "the genre list and how genres are related (for Radio Mix)",
+     "Data: CC0 (public domain)", "https://www.wikidata.org/wiki/Wikidata:Licensing"),
+    ("Cover Art Archive", "album covers for CDs and Get Track Info Online… (an online archive)",
+     "Each cover belongs to its owner", "https://coverartarchive.org/"),
+    ("LRCLIB", "Get Lyrics Online… (an online lyrics database)",
+     "Each song's lyrics belong to their owners", "https://lrclib.net/"),
     ("SQLite", "the library database", "Public domain", "https://www.sqlite.org/copyright.html"),
     ("Python", "the language LuxTunes is written in", "Python Software Foundation License",
      "https://docs.python.org/3/license.html"),
@@ -96,7 +114,7 @@ def _ffmpeg_version() -> str:
     from luxtunes.core.paths import find_program
     path = find_program("ffmpeg")
     if path is None:
-        return "not installed (needed for Create MP3 Version)"
+        return "not installed (needed for converting files, CDs, and Sound Check)"
     try:
         first = subprocess.run([path, "-version"], capture_output=True, text=True,
                                timeout=3).stdout.splitlines()[0]
@@ -141,6 +159,7 @@ def system_info(conn: sqlite3.Connection | None) -> list[tuple[str, str]]:
         ("Qt", qVersion()),
         ("PySide6", getattr(PySide6, "__version__", "unknown")),
         ("Mutagen", _version_of("mutagen")),
+        ("NumPy", _version_of("numpy")),
         ("SQLite", sqlite3.sqlite_version),
         ("FFmpeg", _ffmpeg_version()),
         *([("cdparanoia", "installed" if shutil.which("cdparanoia") else
@@ -200,8 +219,9 @@ class AboutDialog(QDialog):
             "<p>LuxTunes is free software: you can redistribute it and/or modify it under the "
             "terms of the GNU General Public License, version 3 or (at your option) any later "
             "version. It comes with <b>absolutely no warranty</b>.</p>"
-            "<p style='color: gray'>iPod is a trademark of Apple Inc. LuxTunes is an "
-            "independent project and is not affiliated with or endorsed by Apple.</p>")
+            "<p style='color: gray'>iPod is a trademark of Apple Inc. Android is a trademark "
+            "of Google LLC. LuxTunes is an independent project and is not affiliated with or "
+            "endorsed by Apple or Google.</p>")
         text.setWordWrap(True)
         text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
