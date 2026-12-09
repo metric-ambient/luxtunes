@@ -60,6 +60,7 @@ APPEARANCE = {
     "mini_on_top": True,            # the Mini Player stays above other windows
     "follow_lyrics": True,          # Pop-Out Player: highlight the line being sung
     "follow_search": False,         # a search changes what plays next (in the list it started from)
+    "skip_sponsors": True,          # podcasts: skip sponsor segments (core/podcast_skips.py)
 }
 
 
@@ -289,6 +290,10 @@ class PreferencesDialog(QDialog):
         self.follow_lyrics.setChecked(look["follow_lyrics"])
         self.mini_on_top = QCheckBox("Keep the Mini Player on top of other windows")
         self.mini_on_top.setChecked(look["mini_on_top"])
+        self.skip_sponsors = QCheckBox("Skip sponsored podcast segments")
+        self.skip_sponsors.setChecked(look["skip_sponsors"])
+        self.skip_sponsors.setToolTip("Skipped parts are shaded on the position bar.\n"
+                                      "Click inside one to hear it.")
 
         sound = _group("Sound")
         sound_layout = QVBoxLayout(sound)
@@ -305,6 +310,9 @@ class PreferencesDialog(QDialog):
         playing_layout.addWidget(self.follow_lyrics)
         playing_layout.addWidget(_hint("For songs with timed lyrics, in the Pop-Out Player."))
         playing_layout.addWidget(self.mini_on_top)
+        playing_layout.addWidget(self.skip_sponsors)
+        playing_layout.addWidget(_hint("Skips chapters marked as ads, and ads that repeat "
+                                       "across your episodes."))
         layout = QVBoxLayout(page)
         layout.addWidget(sound)
         layout.addWidget(playing)
@@ -479,4 +487,5 @@ class PreferencesDialog(QDialog):
         s.setValue("prefs/show_list_checkboxes", self.list_checkboxes.isChecked())
         s.setValue("prefs/group_compilations", self.group_compilations.isChecked())
         s.setValue("prefs/follow_search", self.follow_search.isChecked())
+        s.setValue("prefs/skip_sponsors", self.skip_sponsors.isChecked())
         self.accept()

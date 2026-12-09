@@ -391,15 +391,22 @@ their name until you go to another screen.</li>
 account is needed. Its newest episode is downloaded.</li>
 <li><b>Refresh</b> checks every podcast for new episodes and downloads them. While it works,
 it becomes <b>Cancel</b>.</li>
-<li><b>All Episodes…</b> lists every episode each podcast offers. Select older ones and click
-<b>Download</b>, or <b>Download All</b>. <b>Refresh</b> there checks just the podcast shown.
-Right-click a podcast to unsubscribe (your downloaded episodes stay).</li>
+<li><b>All Episodes…</b> lists every episode each podcast offers. Click the download circle in
+front of an episode to download it, or <b>Download All</b>. <b>Refresh</b> there checks just the
+podcast shown, and <b>Unsubscribe…</b> stops its new episodes (your downloaded episodes stay).
+Right-click a podcast for <b>Copy RSS Link</b>, <b>Download All</b>, and
+<b>Unsubscribe…</b>.</li>
 <li><b>Settings…</b>: refresh without asking or when LuxTunes starts, and remove old
 episodes to save space (unplayed ones after 30 days, played ones after 7, say). Both are off
 at first. Episodes you're partway through always stay, and a removed episode can be
 downloaded again with its plays and place. The LuxTunes app on your phone has the same
 settings, kept the same by syncing.</li>
 <li>An episode you delete isn't downloaded again.</li>
+<li><b>Sponsor segments</b> are skipped as episodes play: chapters the podcast marks as ads,
+and ads that repeat across your episodes (the same audio in another episode, or on another
+show). LuxTunes finds them on your computer after episodes download. Skipped parts are shaded
+on the position bar; click inside one to hear it. A show's own theme, which repeats at the
+start or end of its episodes, is kept. Turn this off in Preferences → Playback.</li>
 </ul>"""),
 
     ("Updates", "Getting new versions of LuxTunes", """

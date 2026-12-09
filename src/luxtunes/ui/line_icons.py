@@ -37,6 +37,7 @@ SHAPES = {
                    '<path d="M12 10.5v5M9.5 13h5"/>',
     "up": '<path d="M6 15l6-6 6 6"/>',
     "new_dot": '<circle cx="12" cy="12" r="4.5"/>',
+    "download_circle": '<circle cx="12" cy="12" r="9.5"/><path d="M12 7v9M8 12.5l4 4 4-4"/>',
     # Filled, as Material icons (what the LuxTunes app uses for playback).
     "skip_previous": '<path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>',
     "skip_next": '<path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>',

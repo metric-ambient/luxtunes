@@ -908,14 +908,25 @@ def test_network_preferences_and_podcasts_window(window, monkeypatch):
     app.processEvents()
     pods = window._podcast_window
     assert pods.feed_list.count() == 1 and pods.episode_list.topLevelItemCount() == 2
-    assert not pods.download_button.isEnabled()
-    pods.episode_list.topLevelItem(0).setSelected(True)
-    assert pods.download_button.isEnabled()
+    first = pods.episode_list.topLevelItem(0)
+    assert not first.icon(0).isNull() and pods.episode_list.headerItem().text(1) == "Episode"
+    assert pods.unsubscribe_button.isEnabled()
+    assert [a.text() for a in pods.feed_menu().actions() if a.text()] == [
+        "Copy RSS Link", "Download All", "Unsubscribe…"]
+    pods._copy_link()
+    assert QApplication.clipboard().text() == "https://example.org/feed.xml"
     started = []
     monkeypatch.setattr(window, "_download_podcast_episodes", started.append)
     monkeypatch.setattr(window, "_approve_podcasts", lambda question: True)
-    pods._download()
+    pods._clicked(first, 1)                                  # not on the circle: nothing
+    assert started == []
+    pods._clicked(first, 0)                                  # the circle: that episode
     assert started == [[podcasts.episodes(conn, feed_id)[0]["id"]]]
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(
+        lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.Cancel))
+    pods.unsubscribe_button.click()                          # asks first; Cancel keeps it
+    assert asked and pods.feed_list.count() == 1
     pods.close()
     # The Podcasts section has the same three buttons along its bottom.
     from luxtunes.ui.widgets import SOURCE_MUSIC, SOURCE_PODCASTS
@@ -3991,3 +4002,36 @@ def test_the_ipod_details_helper_is_offered_once(window, monkeypatch):
     assert len(asked) == 1
     window.device_page.details_requested.emit()          # Get Details…: asked again
     assert len(asked) == 2
+
+
+def test_sponsor_segments_are_skipped_once(window, monkeypatch):
+    """A podcast episode's sponsor segment is jumped past once; one you go
+    into yourself plays; music and the setting turned off skip nothing."""
+    from luxtunes.ui.preferences import PreferencesDialog, appearance
+
+    player = window.player
+    jumps, said = [], []
+    monkeypatch.setattr(player, "_jump", lambda ms: jumps.append(ms))
+    player.segment_skipped.connect(lambda track, start, end: said.append((start, end)))
+    player.skips_for = lambda track: [(10_000, 40_000), (90_000, 120_000)]
+    player.skip_sponsors = True
+    player._current = {"id": 777, "media_kind": "podcast", "name": "Episode"}
+    assert player.segments() == [(10_000, 40_000), (90_000, 120_000)]
+    assert player._skip_segment(12_000) and jumps == [40_000] and said == [(10_000, 40_000)]
+    assert not player._skip_segment(15_000)                  # once per play
+    player.seek(95_000)                                      # gone into on purpose
+    assert not player._skip_segment(96_000)
+    player._current = {"id": 778, "media_kind": "music", "name": "Song"}
+    assert player.segments() == [] and not player._skip_segment(12_000)
+    player._current = {"id": 779, "media_kind": "podcast", "name": "Other"}
+    player.skip_sponsors = False
+    assert not player._skip_segment(12_000)
+    player._current = None
+
+    dialog = PreferencesDialog(window.conn, window, window.settings)
+    assert dialog.skip_sponsors.isChecked()                  # on at first
+    dialog.skip_sponsors.setChecked(False)
+    dialog._save()
+    assert appearance(window.settings)["skip_sponsors"] is False
+    window._apply_appearance()
+    assert window.player.skip_sponsors is False

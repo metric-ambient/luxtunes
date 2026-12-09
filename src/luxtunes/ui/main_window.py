@@ -261,6 +261,7 @@ class MainWindow(QMainWindow):
         self._quiet_tag_ids: set[int] = set()    # retried at startup: problems in the status bar
         self._tag_worker = None
         self._loudness_worker = None             # Sound Check measuring songs
+        self._skip_worker = None                 # finding sponsor segments in podcasts
         self._burn_worker = None                 # Burn Playlist to Disc
         self._burn_device = None                 # the drive it burns in (left alone meanwhile)
         self._comments_worker = None             # reading files' comments in, once
@@ -1166,6 +1167,9 @@ class MainWindow(QMainWindow):
 
         self.player.track_started.connect(self._on_track_started)
         self.player.track_started.connect(lambda *_: self._top_up_radio())
+        from luxtunes.core import podcast_skips
+        self.player.skips_for = lambda track: podcast_skips.segments(self.conn, track["id"])
+        self.player.segment_skipped.connect(self._on_segment_skipped)
         self.opinion_delegate.clicked.connect(self._on_radio_opinion)
         self.radio_bar.save_clicked.connect(self._save_radio)
         self.radio_bar.refresh_clicked.connect(lambda: self._refresh_radio())
@@ -2914,6 +2918,46 @@ class MainWindow(QMainWindow):
             self._art_window.set_follow(look["follow_lyrics"])
         if look["sound_check"]:
             QTimer.singleShot(3000, self._measure_loudness)   # after the window is up
+        self.player.skip_sponsors = look["skip_sponsors"]
+        self.player.forget_segments()
+        if look["skip_sponsors"]:
+            QTimer.singleShot(5000, self._find_sponsor_segments)
+
+    def _find_sponsor_segments(self):
+        """Skip sponsored podcast segments: look through new episodes, in the
+        background (core/podcast_skips.py)."""
+        from luxtunes.core import podcast_skips
+        if self._skip_worker is not None or self._closing \
+                or not appearance(self.settings)["skip_sponsors"]:
+            return
+        if not podcast_skips.needs_work(self.conn):
+            return
+        db_path = self.conn.execute("PRAGMA database_list").fetchone()[2]
+        if not db_path:
+            return
+        from luxtunes.ui.skip_worker import SkipWorker
+        worker = SkipWorker(db_path, self)
+        self._skip_worker = worker
+        worker.progress.connect(lambda done, total: self.activity.update_count(
+            "skips", "Looking at episodes", done, total))
+        worker.done.connect(self._on_sponsor_segments_found)
+        worker.finished.connect(worker.deleteLater)
+        self.activity.start_task("skips", "Podcast sponsor segments", "Looking at episodes…",
+                                 "Stop (carries on next time)")
+        worker.start()
+
+    def _on_sponsor_segments_found(self, count: int, stopped: bool):
+        self._skip_worker = None
+        self.player.forget_segments()
+        if stopped:
+            self._task_finished("skips", "Stopped looking for sponsor segments; it carries on "
+                                "next time.")
+        else:
+            self._task_finished("skips", f"Podcast sponsor segments: {count:,} found.")
+
+    def _on_segment_skipped(self, track: dict, start: int, end: int):
+        self.statusBar().showMessage(
+            f"Skipped a sponsor segment ({formatting.format_duration(end - start)}).", 5000)
 
     def _measure_loudness(self):
         """Sound Check: give songs without a loudness correction one, in the background."""
@@ -3415,6 +3459,7 @@ class MainWindow(QMainWindow):
             return
         self.seek_slider.setMaximum(max(0, duration))
         self.seek_slider.setValue(position)
+        self.seek_slider.set_marks(self.player.segments())
         self.elapsed_label.setText(formatting.format_duration(position))
         self.remaining_label.setText("-" + formatting.format_duration(max(0, duration - position)))
 
@@ -4821,6 +4866,9 @@ class MainWindow(QMainWindow):
             self._stop_sync()
         elif key in ("add", "device_add"):
             self._stop_adding()
+        elif key == "skips" and self._skip_worker is not None:
+            self.activity.set_stopping("skips", "Stopping…")
+            self._skip_worker.stop()
         elif key == "loudness" and self._loudness_worker is not None:
             self.activity.set_stopping("loudness", "Stopping…")
             self._loudness_worker.stop()
@@ -7107,6 +7155,7 @@ class MainWindow(QMainWindow):
         if worker is not None:
             worker.deleteLater()
         self._podcasts_finished()
+        QTimer.singleShot(2000, self._find_sponsor_segments)      # the new episodes too
 
     def _podcast_status(self, text: str):
         self.statusBar().showMessage(text)
@@ -7561,6 +7610,9 @@ class MainWindow(QMainWindow):
         if self._loudness_worker is not None:
             self._loudness_worker.stop()
             self._loudness_worker.wait(15_000)   # finishes the song it's measuring
+        if self._skip_worker is not None:
+            self._skip_worker.stop()
+            self._skip_worker.wait(60_000)       # finishes the episode it's reading
         if self._comments_worker is not None:
             self._comments_worker.stop()
             self._comments_worker.wait(5000)

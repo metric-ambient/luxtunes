@@ -1,8 +1,10 @@
 """All Episodes: the podcasts you subscribe to and every episode their feeds
-list, to download older ones by hand (or all of a podcast's at once), or
-unsubscribe (right-click a podcast). Played episodes are greyed, with how far
-into one you are. Also Podcast Settings (refreshing, and when old episodes
-go) and the Podcasts section's buttons.
+list. An episode not in the library has a download circle in front of it:
+click it to download that episode (or Download All for all of a podcast's).
+Unsubscribe… is beside Refresh; a podcast's right-click menu has Copy RSS
+Link, Download All, and Unsubscribe…. Played episodes are greyed. Also
+Podcast Settings (refreshing, and when old episodes go) and the Podcasts
+section's buttons.
 
 This window never goes online itself: its buttons ask the main window, which
 asks you first (unless Podcast Settings allows refreshing without asking).
@@ -16,6 +18,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -58,19 +61,22 @@ class PodcastWindow(QDialog):
 
         self.feed_list = QListWidget()
         self.feed_list.currentRowChanged.connect(lambda _: self._show_episodes())
-        self.feed_list.setToolTip("Right-click a podcast to unsubscribe from it")
+        self.feed_list.setToolTip("Right-click a podcast for Copy RSS Link, Download All,\n"
+                                  "and Unsubscribe…")
         self.feed_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.feed_list.customContextMenuRequested.connect(self._feed_menu)
         self.about = QLabel()
         self.about.setWordWrap(True)
         self.about.setObjectName("deviceNote")
         self.episode_list = QTreeWidget()
-        self.episode_list.setHeaderLabels(["Episode", "Released", "Length", ""])
+        # Column 0: the download circle, for an episode not in the library.
+        self.episode_list.setHeaderLabels(["", "Episode", "Released", "Length"])
         self.episode_list.setRootIsDecorated(False)
         self.episode_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.episode_list.itemSelectionChanged.connect(self._update_buttons)
-        self.episode_list.itemDoubleClicked.connect(lambda *_: self._download())
-        self.episode_list.setColumnWidth(0, 360)
+        self.episode_list.itemClicked.connect(self._clicked)
+        self.episode_list.itemDoubleClicked.connect(lambda item, _: self._download_episode(item))
+        self.episode_list.setColumnWidth(0, 30)
+        self.episode_list.setColumnWidth(1, 360)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -86,7 +92,9 @@ class PodcastWindow(QDialog):
         self.refresh_button.setToolTip("Check this podcast for new episodes and download them "
                                        "(Refresh in the Podcasts section checks them all)")
         self.refresh_button.clicked.connect(self._refresh_one)
-        self.download_button = QPushButton("Download")
+        self.unsubscribe_button = QPushButton("Unsubscribe…")
+        self.unsubscribe_button.setToolTip("Stop getting new episodes of this podcast")
+        self.unsubscribe_button.clicked.connect(self._unsubscribe)
         self.download_all_button = QPushButton("Download All")
         self.download_all_button.setToolTip("Download every episode of this podcast that is not "
                                             "in your library")
@@ -94,18 +102,17 @@ class PodcastWindow(QDialog):
         self.cancel_button.setToolTip(CANCEL_TIP)
         self.status = QLabel()
         self.status.setObjectName("deviceNote")
-        self.download_button.clicked.connect(self._download)
         self.download_all_button.clicked.connect(self._download_all)
         self.cancel_button.clicked.connect(lambda: self.window.cancel_podcasts())
-        # Refresh (bottom left) checks just the podcast shown; Subscribe… and
-        # Refresh for all of them are at the top of the Podcasts section (and in
-        # File → Podcasts); Unsubscribe is on a podcast's right-click menu.
+        # Refresh and Unsubscribe… (bottom left) are for the podcast shown;
+        # Subscribe… and Refresh for all of them are in the Podcasts section's
+        # bar (and in File → Podcasts).
         buttons = QHBoxLayout()
         buttons.addWidget(self.refresh_button)
+        buttons.addWidget(self.unsubscribe_button)
         buttons.addWidget(self.status, 1)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.download_all_button)
-        buttons.addWidget(self.download_button)
 
         layout = QVBoxLayout(self)
         layout.addWidget(splitter, 1)
@@ -161,13 +168,15 @@ class PodcastWindow(QDialog):
             done = formatting.progress_text({"bookmarkable": 1, "bookmark_time": e["position"],
                                              "total_time": e["total"], "play_count": e["plays"],
                                              "media_kind": "podcast"})
-            state = "In Library" if e["track_id"] else "Removed" if e["removed"] else ""
-            state = " · ".join(part for part in (state, done) if part)
-            row = QTreeWidgetItem([e["title"] or "Untitled Episode", _date(e["published"]),
-                                   length, state])
+            row = QTreeWidgetItem(["", e["title"] or "Untitled Episode", _date(e["published"]),
+                                   length])
             row.setData(0, Qt.ItemDataRole.UserRole, e["id"])
             row.setData(0, Qt.ItemDataRole.UserRole + 1, bool(e["track_id"]))
-            row.setToolTip(0, (e["description"] or "")[:600])
+            if not e["track_id"]:
+                row.setIcon(0, self._download_icon())
+                row.setToolTip(0, "Download this episode" + (" again" if e["removed"] else ""))
+            about = (e["description"] or "")[:600]
+            row.setToolTip(1, "\n\n".join(part for part in (done, about) if part))
             if e["plays"]:                     # played: greyed
                 for column in range(4):
                     row.setForeground(column, dim)
@@ -180,13 +189,19 @@ class PodcastWindow(QDialog):
         self.cancel_button.setVisible(busy)
         self._update_buttons()
 
+    def _download_icon(self):
+        if getattr(self, "_icon", None) is None:
+            from luxtunes.ui import line_icons
+            color = self.palette().color(self.palette().ColorRole.Highlight).name()
+            self._icon = line_icons.icon("download_circle", color, 18)
+        return self._icon
+
     def _update_buttons(self):
         busy = self.window.podcasts_busy()
-        wanted = [i for i in self.episode_list.selectedItems()
-                  if not i.data(0, Qt.ItemDataRole.UserRole + 1)]
-        self.download_button.setEnabled(bool(wanted) and not busy)
+        shown = self._current_feed() is not None
         self.download_all_button.setEnabled(bool(self._not_downloaded()) and not busy)
-        self.refresh_button.setEnabled(self._current_feed() is not None and not busy)
+        self.refresh_button.setEnabled(shown and not busy)
+        self.unsubscribe_button.setEnabled(shown and not busy)
 
     def _refresh_one(self):
         """Refresh: only the podcast shown."""
@@ -195,23 +210,41 @@ class PodcastWindow(QDialog):
             self.window.refresh_podcasts(feed_ids=[feed_id])
 
     def _feed_menu(self, pos):
-        """Right-clicking a podcast: Unsubscribe…"""
+        """Right-clicking a podcast: Copy RSS Link, Download All, Unsubscribe…"""
         item = self.feed_list.itemAt(pos)
         if item is None:
             return
         self.feed_list.setCurrentItem(item)
-        menu = QMenu(self)
-        menu.addAction("Unsubscribe…", self._unsubscribe).setEnabled(
-            not self.window.podcasts_busy())
+        menu = self.feed_menu()
         menu.exec(self.feed_list.viewport().mapToGlobal(pos))
+
+    def feed_menu(self) -> QMenu:
+        busy = self.window.podcasts_busy()
+        menu = QMenu(self)
+        menu.addAction("Copy RSS Link", self._copy_link)
+        menu.addAction("Download All", self._download_all).setEnabled(
+            bool(self._not_downloaded()) and not busy)
+        menu.addSeparator()
+        menu.addAction("Unsubscribe…", self._unsubscribe).setEnabled(not busy)
+        return menu
+
+    def _copy_link(self):
+        info = podcasts.feed(self.conn, self._current_feed()) if self._current_feed() else None
+        if info is not None:
+            QApplication.clipboard().setText(info["url"])
 
     # ---- Doing -------------------------------------------------------------------------------
 
-    def _download(self):
-        ids = [i.data(0, Qt.ItemDataRole.UserRole) for i in self.episode_list.selectedItems()
-               if not i.data(0, Qt.ItemDataRole.UserRole + 1)]
-        if ids and not self.window.podcasts_busy():
-            self.window.download_episodes(ids)
+    def _clicked(self, item, column: int):
+        """A click on an episode's download circle downloads it."""
+        if column == 0:
+            self._download_episode(item)
+
+    def _download_episode(self, item):
+        if item is None or item.data(0, Qt.ItemDataRole.UserRole + 1):
+            return                                    # in the library already
+        if not self.window.podcasts_busy():
+            self.window.download_episodes([item.data(0, Qt.ItemDataRole.UserRole)])
 
     def _not_downloaded(self) -> list[int]:
         """The shown podcast's episodes that aren't in the library."""

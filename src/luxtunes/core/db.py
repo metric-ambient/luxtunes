@@ -23,7 +23,7 @@ from pathlib import Path
 from luxtunes.core.paths import data_home
 
 # Bump this when the schema changes, and add a step to _migrate().
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_info (
@@ -367,8 +367,26 @@ def _migrate(conn: sqlite3.Connection) -> None:
         # goes back to those songs.
         if "state" not in {r[1] for r in conn.execute("PRAGMA table_info(radio_mixes)")}:
             conn.execute("ALTER TABLE radio_mixes ADD COLUMN state TEXT")
+    if version < 19:
+        # Sponsor segments found in podcast episodes (core/podcast_skips.py):
+        # where each one starts and ends, and how it was found ("chapter" or
+        # "repeat"); and which episodes have been looked at.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS podcast_skips (
+                track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                start_ms  INTEGER NOT NULL,
+                end_ms    INTEGER NOT NULL,
+                source    TEXT NOT NULL
+            )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS podcast_skips_track ON podcast_skips(track_id)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS podcast_analysis (
+                track_id  INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                version   INTEGER NOT NULL,
+                file_size INTEGER
+            )""")
     # Future schema changes go here:
-    # if version < 19:
+    # if version < 20:
     #     conn.execute("ALTER TABLE tracks ADD COLUMN ...")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

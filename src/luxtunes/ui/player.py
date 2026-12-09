@@ -73,6 +73,7 @@ class Player(QObject):
     relocated = Signal(dict, str)      # found the file under different capitalization
     queue_changed = Signal()           # Up Next changed
     bookmark_changed = Signal(dict, int)  # "Remember playback position": where it stopped (ms)
+    segment_skipped = Signal(dict, int, int)   # a sponsor segment skipped: track, start, end (ms)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -113,6 +114,13 @@ class Player(QObject):
         self._ended = False             # the current song reached its end (or Stop Time)
         self._looping_back = False      # Repeat One jumped from Stop Time back to Start Time
         self._paused_at: float | None = None   # when the song was paused (time.monotonic)
+        # Sponsor segments in podcast episodes (core/podcast_skips.py): skipped
+        # once each, unless you go into one yourself.
+        self.skip_sponsors = False
+        self.skips_for = None                   # track -> [(start ms, end ms)], set by the window
+        self._skips: list[tuple[int, int]] = []
+        self._skips_track_id = None
+        self._skips_done: set = set()           # skipped, or gone into on purpose, this play
         self.equalizer = equalizer.Settings()
         self._eq = eq_output.EqualizerOutput(self._player, self)
 
@@ -274,7 +282,41 @@ class Player(QObject):
             self._start_at(self._pos - 1, step=-1)
 
     def seek(self, ms: int):
+        for segment in self.segments():
+            if segment[0] <= ms < segment[1]:
+                self._skips_done.add(segment)       # gone into on purpose: it plays
         self._jump(ms)
+
+    def segments(self) -> list[tuple[int, int]]:
+        """The current episode's sponsor segments (ms), when they are skipped."""
+        track = self._current
+        if (not self.skip_sponsors or track is None or self.skips_for is None
+                or track.get("media_kind") != "podcast"):
+            return []
+        if self._skips_track_id != track.get("id"):
+            self._skips_track_id = track.get("id")
+            self._skips_done = set()
+            try:
+                self._skips = list(self.skips_for(track))
+            except Exception as error:            # a library problem never stops playback
+                log.warning("couldn't read the sponsor segments: %s", error)
+                self._skips = []
+        return self._skips
+
+    def forget_segments(self) -> None:
+        """The segments changed (found again): read them again for this episode."""
+        self._skips_track_id = None
+
+    def _skip_segment(self, position: int) -> bool:
+        """At a sponsor segment not skipped yet this play: jump past it."""
+        for segment in self.segments():
+            start, end = segment
+            if start <= position < end - 500 and segment not in self._skips_done:
+                self._skips_done.add(segment)
+                self._jump(end)
+                self.segment_skipped.emit(self._current, start, end)
+                return True
+        return False
 
     def set_video_output(self, widget) -> None:
         """Where movies and TV shows draw their picture (the video window)."""
@@ -544,6 +586,8 @@ class Player(QObject):
         self._last_position = position
         if position > LOOP_DETECT_MS:
             self._repeat_retries = 0      # it's playing fine again
+        if self._skip_segment(position):
+            return
         self._maybe_prepare_next(position, duration)
         self._check_fade_start(position)
         self.position_changed.emit(position, duration)

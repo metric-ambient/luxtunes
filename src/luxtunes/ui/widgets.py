@@ -132,6 +132,41 @@ class JumpSlider(QSlider):
     clicked_to."""
 
     clicked_to = Signal(int)
+    _marks: tuple = ()
+
+    def set_marks(self, marks) -> None:
+        """Stretches (start, end, in the slider's values) shaded along the
+        groove: a podcast episode's sponsor segments."""
+        marks = tuple(marks)
+        if marks != self._marks:
+            self._marks = marks
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._marks or self.maximum() <= self.minimum():
+            return
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        style = self.style()
+        groove = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderGroove, self)
+        handle = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, self)
+        span = max(1, groove.width() - handle.width())
+        left = groove.x() + handle.width() / 2
+        total = self.maximum() - self.minimum()
+        color = QColor(self.palette().color(QPalette.ColorRole.Highlight))
+        color.setAlpha(110)
+        height = max(4, groove.height() // 2 + 2)
+        top = groove.center().y() - height / 2 + 1
+        painter = QPainter(self)
+        for start, end in self._marks:
+            x0 = left + span * (max(start, self.minimum()) - self.minimum()) / total
+            x1 = left + span * (min(end, self.maximum()) - self.minimum()) / total
+            if x1 > x0:
+                painter.fillRect(QRectF(x0, top, max(2.0, x1 - x0), height), color)
+        painter.end()
 
     def mouseReleaseEvent(self, event):
         held = self.isSliderDown()
