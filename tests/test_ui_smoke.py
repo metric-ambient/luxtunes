@@ -1766,6 +1766,11 @@ def test_podcasts_and_audiobooks(window):
     assert window.grid.tab_keys() == ["albums", "artists", "genres", "composers"]
     window.show_source(SOURCE_AUDIOBOOKS)
     assert window.grid.grouping == "authors"                 # the tab you picked last
+    from luxtunes.ui.widgets import SOURCE_MOVIES, SOURCE_TV_SHOWS
+    window.show_source(SOURCE_MOVIES)
+    assert window.grid.tab_keys() == ["movies", "movie_genres"]
+    window.show_source(SOURCE_TV_SHOWS)
+    assert window.grid.tab_keys() == ["shows", "tv_genres"]
     window._set_view_mode("list")
 
 

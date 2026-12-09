@@ -61,8 +61,8 @@ class AlbumCellDelegate(QStyledItemDelegate):
         bold.setBold(True)
         line = option.fontMetrics.height() + 2
 
-        album = track.get("album") or "Unknown Album"
-        artist = albums.album_subtitle(track)
+        album = albums.group_title(track)
+        artist = albums.group_subtitle(track)
         painter.setFont(bold)
         painter.setPen(palette.color(QPalette.ColorRole.Text))
         painter.drawText(QRect(text_x, rect.y() + PAD, width, line),

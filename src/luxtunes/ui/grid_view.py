@@ -138,11 +138,14 @@ class GridView(QWidget):
     TAB_TITLES = {"albums": "Albums", "artists": "Artists", "genres": "Genres",
                   "composers": "Composers", "books": "Books", "authors": "Authors",
                   "book_categories": "Categories", "podcasts": "Podcasts",
-                  "podcast_categories": "Categories", "unplayed": "Unplayed"}
+                  "podcast_categories": "Categories", "unplayed": "Unplayed",
+                  "movies": "Movies", "movie_genres": "Genres", "shows": "Shows",
+                  "tv_genres": "Genres"}
     # For the status bar: "3 albums", "2 categories"...
     NOUNS = {"albums": "album", "artists": "artist", "genres": "genre", "composers": "composer",
              "books": "book", "authors": "author", "book_categories": "category",
-             "podcasts": "podcast", "podcast_categories": "category", "unplayed": "podcast"}
+             "podcasts": "podcast", "podcast_categories": "category", "unplayed": "podcast",
+             "movies": "movie", "movie_genres": "genre", "shows": "show", "tv_genres": "genre"}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -209,8 +212,9 @@ class GridView(QWidget):
         return list(self._tab_buttons)
 
     def set_section(self, kind: str):
-        """Show the tabs for a library section: "podcast" and "audiobook" have
-        their own; everything else gets Albums / Artists / Genres / Composers."""
+        """Show the tabs for a library section: podcasts, audiobooks, movies,
+        and TV shows have their own; music gets Albums / Artists / Genres /
+        Composers."""
         section = kind if kind in GRID_TABS else "music"
         if section == self._section:
             return

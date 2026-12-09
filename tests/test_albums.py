@@ -122,3 +122,48 @@ def test_featured_on_and_the_name_shown():
     assert formatting.display_value({"name": "Solo"}, "name") == "Solo"
     assert formatting.featured_names(" a ;b;; c ;A") == ["a", "b", "c"]
     assert formatting.featured_names("Tyler, the Creator; Bo") == ["Tyler, the Creator", "Bo"]
+
+
+def movie(id_, name, director, year, genre="Drama"):
+    return {"id": id_, "persistent_id": f"M{id_}", "name": name, "artist": director,
+            "year": year, "genre": genre, "media_kind": "movie"}
+
+
+def episode(id_, name, show, season, number, genre="Comedy"):
+    return {"id": id_, "persistent_id": f"E{id_}", "name": name, "show": show, "season": season,
+            "episode_number": number, "genre": genre, "media_kind": "tvshow"}
+
+
+def test_movies_are_named_by_title_not_album():
+    """Movies have no album: each is a tile, Carousel cover and Album List
+    cell of its own, under its own name and year (two by one director too)."""
+    films = [movie(1, "Polar Night", "S. Holm", 2024, "Documentary"),
+             movie(2, "Paper Boats", "J. Halloway", 2019, "Kids & Family"),
+             movie(3, "Northern Lights", "S. Holm", 2021, "Documentary")]
+    tiles = albums.grid_groups(films, "movies")
+    assert [(g["title"], g["subtitle"]) for g in tiles] == [
+        ("Northern Lights", "2021"), ("Paper Boats", "2019"), ("Polar Night", "2024")]
+    assert [a["title"] for a in albums.albums_in_order(films)] == [
+        "Polar Night", "Paper Boats", "Northern Lights"]
+    assert albums.album_key(films[0]) != albums.album_key(films[2])
+    genres = albums.grid_groups(films, "movie_genres")
+    assert [(g["title"], g["subtitle"]) for g in genres] == [("Documentary", "2 movies"),
+                                                            ("Kids & Family", "1 movie")]
+
+
+def test_tv_episodes_group_by_show_and_season():
+    shows = [episode(1, "Pilot", "Harbor Town", 1, 1), episode(2, "Second", "Harbor Town", 1, 2),
+             episode(3, "Back Again", "Harbor Town", 2, 1),
+             episode(4, "Day One", "Late Shift", 1, 1, genre="Drama")]
+    tiles = albums.grid_groups(shows, "shows")
+    assert [(g["title"], g["subtitle"]) for g in tiles] == [("Harbor Town", "2 seasons"),
+                                                           ("Late Shift", "1 episode")]
+    assert [t["name"] for t in tiles[0]["tracks"]] == ["Pilot", "Second", "Back Again"]
+    carousel = albums.albums_in_order(shows)
+    assert [(a["title"], a["subtitle"]) for a in carousel] == [
+        ("Harbor Town", "Season 1"), ("Harbor Town", "Season 2"), ("Late Shift", "Season 1")]
+    genres = albums.grid_groups(shows, "tv_genres")
+    assert [(g["title"], g["subtitle"]) for g in genres] == [("Comedy", "1 show"),
+                                                            ("Drama", "1 show")]
+    assert albums.GRID_TABS["movie"] == ("movies", "movie_genres")
+    assert albums.GRID_TABS["tvshow"] == ("shows", "tv_genres")
