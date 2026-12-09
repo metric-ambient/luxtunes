@@ -9,7 +9,38 @@ from luxtunes.core.ipod import device, ipod_info, models
 from test_ipod_core import make_ipod
 
 DETAILS = {"SerialNumber": "8K1234ABCDE", "FireWireGUID": "000A2700211A5C80",
-           "VisibleBuildID": 0x02058000, "UpdaterFamilyID": 35, "FamilyID": 35}
+           "VisibleBuildID": "2.0.4", "UpdaterFamilyID": 35, "FamilyID": 11}
+
+# Shaped like an iPod classic's own description: not a strict property list
+# (its image arrays hold <key> elements).
+CLASSIC_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>AudioCodecs</key>
+<dict><key>MP3</key><dict><key>Stereo</key><true/></dict></dict>
+<key>BuildID</key>
+<string>9.0.4</string>
+<key>FamilyID</key>
+<integer>11</integer>
+<key>FireWireGUID</key>
+<string>000A2700211A5C80</string>
+<key>ImageSpecifications</key>
+<array>
+<key>1067</key>
+<dict><key>FormatId</key><integer>1067</integer></dict>
+</array>
+<key>SerialNumber</key>
+<string>8K1234ABCDE</string>
+<key>UpdaterFamilyID</key>
+<integer>35</integer>
+<key>VisibleBuildID</key>
+<string>2.0.4</string>
+<key>PodcastsSupported</key>
+<true/>
+</dict>
+</plist>
+"""
 
 
 def helper_namespace():
@@ -41,6 +72,16 @@ def test_the_rule_runs_the_helper_for_apple_disks_only():
     assert f'RUN+="{ipod_info.HELPER_PATH} %N $env{{ID_SERIAL_SHORT}}"' in ipod_info.RULE
 
 
+def test_an_ipod_classics_own_description_is_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(ipod_info, "PUBLISHED", tmp_path)
+    monkeypatch.setattr(ipod_info, "LINUX", True)
+    (tmp_path / "000A2700211A5C80.xml").write_bytes(CLASSIC_XML)
+    details = ipod_info.published("000A2700211A5C80")
+    assert details["SerialNumber"] == "8K1234ABCDE" and details["VisibleBuildID"] == "2.0.4"
+    assert details["UpdaterFamilyID"] == 35 and details["PodcastsSupported"] is True
+    assert "AudioCodecs" not in details and "ImageSpecifications" not in details
+
+
 def test_published_details(tmp_path, monkeypatch):
     monkeypatch.setattr(ipod_info, "PUBLISHED", tmp_path)
     monkeypatch.setattr(ipod_info, "LINUX", True)
@@ -63,7 +104,7 @@ def test_an_ipod_reads_its_details_from_the_helper(tmp_path, monkeypatch):
     monkeypatch.setattr(ipod_info, "published",
                         lambda guid: DETAILS if guid.upper() == "000A2700211A5C80" else {})
     [ipod] = device.find_ipods(mounts)
-    assert ipod.serial == "8K1234ABCDE" and ipod.software_version == "2.0.5"
+    assert ipod.serial == "8K1234ABCDE" and ipod.software_version == "2.0.4"
     assert ipod.model_name == "iPod classic (7th generation)" and ipod.identity.capacity_gb == 160
     assert ipod.key == "000A2700211A5C80"
 

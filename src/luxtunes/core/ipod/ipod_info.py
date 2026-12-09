@@ -212,10 +212,49 @@ def published(guid: str) -> dict:
         return {}
     path = PUBLISHED / f"{guid.upper()}.xml"
     try:
-        details = plistlib.loads(path.read_bytes())
-    except Exception:            # not there, or not a property list
+        data = path.read_bytes()
+    except OSError:
         return {}
+    try:
+        details = plistlib.loads(data)
+    except Exception:            # not a strict property list (see top_level)
+        details = top_level(data)
     return details if isinstance(details, dict) else {}
+
+
+def top_level(data: bytes) -> dict:
+    """The plain values (text, numbers, yes/no) at the top of an iPod's
+    description, read as XML. An iPod classic's own description is not a
+    strict property list (some of its arrays hold <key> elements, which
+    plistlib refuses), but the details LuxTunes needs are plain values in its
+    top-level dictionary."""
+    import xml.etree.ElementTree as ElementTree
+    start = data.find(b"<plist")
+    if start < 0:
+        return {}
+    try:
+        root = ElementTree.fromstring(data[start:])
+    except ElementTree.ParseError:
+        return {}
+    top = root.find("dict")
+    if top is None:
+        return {}
+    details: dict = {}
+    children = list(top)
+    for key, value in zip(children, children[1:]):
+        if key.tag != "key" or value.tag == "key":
+            continue
+        name = (key.text or "").strip()
+        if value.tag == "string":
+            details[name] = value.text or ""
+        elif value.tag == "integer":
+            try:
+                details[name] = int((value.text or "").strip())
+            except ValueError:
+                pass
+        elif value.tag in ("true", "false"):
+            details[name] = value.tag == "true"
+    return details
 
 
 class SetupError(Exception):

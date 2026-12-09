@@ -258,10 +258,11 @@ def read_sysinfo(device_folder: Path) -> dict:
 
 
 def _software_version(info: dict) -> str:
-    """'visibleBuildID: 0x02048000 (2.0.4)' -> '2.0.4'."""
+    """'visibleBuildID: 0x02048000 (2.0.4)' -> '2.0.4' (an iPod's own
+    description says just '2.0.4')."""
     for key in ("visibleBuildID", "VisibleBuildID", "buildID", "BuildID"):
         value = info.get(key, "")
-        match = re.search(r"\(([\d.]+)\)", value)
+        match = re.search(r"\(([\d.]+)\)", value) or re.fullmatch(r"\s*(\d+(?:\.\d+)+)\s*", value)
         if match:
             return match.group(1)
         if value.lower().startswith("0x") and len(value) >= 8:
