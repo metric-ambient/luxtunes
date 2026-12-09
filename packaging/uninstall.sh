@@ -19,4 +19,12 @@ if [ -x "$APP/bin/python" ]; then          # only ever the folder install.sh mad
     rm -rf "$APP"
 fi
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" || true
+# The optional iPod details helper (set up from LuxTunes, with the administrator's password).
+if [ -e /etc/udev/rules.d/90-luxtunes-ipod.rules ] || [ -e /usr/local/libexec/luxtunes ]; then
+    echo "Removing the iPod details helper (asks for your password)..."
+    sudo rm -f /etc/udev/rules.d/90-luxtunes-ipod.rules /usr/local/libexec/luxtunes/luxtunes-ipod-info
+    sudo rmdir /usr/local/libexec/luxtunes 2>/dev/null || true
+    sudo rm -rf /run/luxtunes-ipods
+    sudo udevadm control --reload || true
+fi
 echo "LuxTunes is uninstalled. Your library and settings were kept."

@@ -219,6 +219,25 @@ MODEL_NUMBERS = {
 }
 
 
+# The iPod's own UpdaterFamilyID -> its generation, where a family name covers
+# several (an iPod known only by its USB product: "iPod classic").
+UPDATER_FAMILIES = {24: "classic_1", 33: "classic_2", 35: "classic_3", 38: "classic_3",
+                    3: "mini_1", 6: "mini_1", 7: "mini_2", 13: "video_1", 25: "video_2"}
+
+
+def family_from_updater(family_key: str, updater_family) -> str | None:
+    """The exact generation, when only the family is known and the iPod's
+    UpdaterFamilyID says which one it is; None otherwise."""
+    try:
+        exact = UPDATER_FAMILIES.get(int(str(updater_family).split()[0], 0))
+    except (TypeError, ValueError, IndexError):
+        return None
+    if exact and family_key in ("classic", "mini", "video", "unknown") \
+            and (family_key == "unknown" or exact.startswith(family_key)):
+        return exact
+    return None
+
+
 def identify(model_number: str = "", usb_product: str = "") -> Identity:
     """What this iPod is, from its model number and/or USB product ID."""
     number = (model_number or "").upper()[-4:]

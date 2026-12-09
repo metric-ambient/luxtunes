@@ -299,6 +299,13 @@ if it had just been restored. Your library doesn't change.</li>
 <li><b>Restore from Firmware…</b> puts Apple's iPod software back on older iPods (up to the
 5.5th generation, the iPod photo, mini, and nano 1st generation). It shows where to download
 the firmware and checks the file before using it.</li>
+<li><b>iPod details (Linux):</b> an iPod classic or nano gives its serial number, software
+version, and exact generation only when asked over USB, which needs your administrator
+password. LuxTunes offers, the first time such an iPod is plugged in, to set up a small
+helper for this, once. It only reads these details when an iPod is plugged in. It is
+optional; without it, LuxTunes may not know an iPod's generation, and Restore from Firmware
+may recommend the wrong firmware. To set it up later, click <b>Get Details…</b> on the
+iPod's Summary. Removing LuxTunes removes it too.</li>
 <li><b>Rockbox on the iPod too?</b> One sync serves both. With <b>Make songs and playlists
 work in Rockbox too</b> on, LuxTunes also copies your playlists and the songs' details for
 Rockbox, and adds Rockbox plays to your library (with its Last.fm scrobbler plugin on).

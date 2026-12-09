@@ -335,6 +335,7 @@ On a Mac, the library and its weekly backups are in `~/Music/LuxTunes`, beside y
 | Burning audio CDs | needs `cdrskin` | not yet | not yet |
 | Android phones by cable | through the desktop's phone support (gvfs) | built in | built in (quit Image Capture, Photos, and Android File Transfer first) |
 | iPods formatted for Mac | read only | not readable | read and synced |
+| An iPod's serial number, software version, and exact generation | with the optional iPod details helper (set up once, with your password) | not yet | not yet |
 | iPods formatted for Windows | read and synced | read and synced | read and synced |
 | LuxTunes' own title bar, with the menus in it | yes (can be turned off) | no | no (the menus are in the Mac's menu bar) |
 | Installing and updating | AppImage; updates itself | installer; updates itself | app in Applications; updates itself |

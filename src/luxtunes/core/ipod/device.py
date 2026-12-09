@@ -169,7 +169,6 @@ def find_ipods(mounts_file: str = "/proc/mounts") -> list[IPod]:
 def read_ipod(mountpoint: str, device: str = "", filesystem: str = "") -> IPod:
     ipod = IPod(mountpoint=mountpoint, device=device, filesystem=filesystem)
     info = read_sysinfo(ipod.control / "Device")
-    ipod.sysinfo = info
     ipod.usb_product, usb_serial = usb_details(device)
     ipod.model_number = info.get("ModelNumStr", "")
     try:
@@ -181,7 +180,23 @@ def read_ipod(mountpoint: str, device: str = "", filesystem: str = "") -> IPod:
         # size). Without the USB product (it isn't always readable), the
         # stand-in still says "a classic", which is enough to sync it.
         ipod.model_number = ""
+        info.pop("ModelNumStr", None)
+    # What the iPod said about itself when plugged in (ipod_info's helper), for
+    # what its SysInfo doesn't say.
+    guid = info.get("FirewireGuid") or info.get("FireWireGUID", "") or usb_serial
+    from luxtunes.core.ipod import ipod_info
+    for key, value in ipod_info.published(guid[2:] if guid.lower().startswith("0x")
+                                          else guid).items():
+        if isinstance(value, int) and key.lower().endswith("buildid"):
+            info.setdefault(key, f"0x{value:08X}")
+        elif isinstance(value, (str, int)):
+            info.setdefault(key, str(value))
+    ipod.sysinfo = info
+    ipod.model_number = ipod.model_number or info.get("ModelNumStr", "")
     ipod.identity = models.identify_device(ipod.model_number, ipod.usb_product)
+    exact = models.family_from_updater(ipod.identity.family_key, info.get("UpdaterFamilyID"))
+    if exact:
+        ipod.identity = models.Identity(exact, models.FAMILIES[exact])
     if ipod.identity.capacity_gb is None:
         # It doesn't say which model it is: name its size from its disk.
         size = models.size_from_disk(ipod.identity.family_key, disk)

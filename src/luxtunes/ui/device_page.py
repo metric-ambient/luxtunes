@@ -621,6 +621,7 @@ class DevicePage(QWidget):
     stop_requested = Signal()          # Stop Sync (the Sync button while this device syncs)
     format_requested = Signal()        # Format iPod…
     restore_requested = Signal()       # Restore from Firmware…
+    details_requested = Signal()       # Get Details… (the iPod details helper, Linux)
     eject_requested = Signal()         # Eject (beside Sync)
     more_requested = Signal(object)    # ⋯ is opening: fill this QMenu (Rename…, …)
     wifi_unpaired = Signal(str)        # "Sync this phone over Wi-Fi" unticked: its device key
@@ -1103,6 +1104,14 @@ class DevicePage(QWidget):
             grid.addWidget(value, i, 1)
             self.summary_values[name] = value
             self.summary_labels[name] = label
+        # Linux: the serial number and software version need the details helper.
+        self.details_button = QPushButton("Get Details…")
+        self.details_button.setToolTip("Sets up a small helper that reads the serial number,\n"
+                                       "software version, and exact model of an iPod\n"
+                                       "when it is plugged in.")
+        self.details_button.clicked.connect(self.details_requested)
+        self.details_button.hide()
+        grid.addWidget(self.details_button, 3, 2)
         # Android devices: which storage the LuxTunes folder goes on.
         self.storage_label = QLabel("<b>Sync to:</b>")
         self.storage_label.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -1297,6 +1306,7 @@ class DevicePage(QWidget):
 
     def _fill_summary(self):
         if self.is_android:
+            self.details_button.hide()
             self._fill_phone_summary()
             return
         ipod = self.ipod
@@ -1316,6 +1326,9 @@ class DevicePage(QWidget):
         }
         for key, value in values.items():
             self.summary_values[key].setText(value)
+        from luxtunes.core.ipod import ipod_info
+        self.details_button.setVisible(ipod_info.supported() and not ipod.serial
+                                       and not ipod_info.installed())
 
     @staticmethod
     def _model_text(ipod) -> str:

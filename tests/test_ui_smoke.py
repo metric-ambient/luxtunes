@@ -48,6 +48,10 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(ipod_device, "mounted_filesystems",
                         lambda mounts_file=None: [] if mounts_file is None else real_mounts(mounts_file))
     monkeypatch.setattr(ipod_device, "apple_usb_connected", lambda *a, **k: False)
+    # Nor the iPod details helper set up on this computer (or its offer).
+    from luxtunes.core.ipod import ipod_info
+    monkeypatch.setattr(ipod_info, "supported", lambda: False)
+    monkeypatch.setattr(ipod_info, "published", lambda guid: {})
     from luxtunes.core.android import device as android_device       # nor a phone
     monkeypatch.setattr(android_device, "mounted_names", lambda folder=None: set())
     monkeypatch.setattr(android_device, "find_phones", lambda folder=None: [])
@@ -3963,3 +3967,22 @@ def test_burn_playlist_to_disc(window, monkeypatch):
     window._burn_done("Road Trip", "", False)
     assert window._burn_device is None and window._probe_state()["busy_drives"] == set()
     assert window.activity.tasks["burn"]["detail"] == "“Road Trip” is burned."
+
+
+def test_the_ipod_details_helper_is_offered_once(window, monkeypatch):
+    """The first time an iPod without its details is plugged in, the details
+    helper is offered, once; Get Details… offers it again on purpose."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from luxtunes.core.ipod import ipod_info
+
+    asked = []
+    monkeypatch.setattr(ipod_info, "supported", lambda: True)
+    monkeypatch.setattr(ipod_info, "installed", lambda: False)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: asked.append(box.informativeText()))
+    window._offer_ipod_details()
+    assert len(asked) == 1 and "optional" in asked[0] and "wrong firmware" in asked[0]
+    window._offer_ipod_details()                        # never offered again by itself
+    assert len(asked) == 1
+    window.device_page.details_requested.emit()          # Get Details…: asked again
+    assert len(asked) == 2

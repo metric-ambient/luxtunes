@@ -1197,6 +1197,7 @@ class MainWindow(QMainWindow):
         self.device_page.wifi_allowed.connect(self._wifi_allowed)
         self.device_page.format_requested.connect(self._format_device)
         self.device_page.restore_requested.connect(self._restore_from_firmware)
+        self.device_page.details_requested.connect(self._ask_ipod_details)
         self.device_page.search_hint_changed.connect(self._device_search_hint)
         self.activity.stop_requested.connect(self._stop_task)
         self.cd_page.import_clicked.connect(self._cd_import_clicked)
@@ -4454,6 +4455,8 @@ class MainWindow(QMainWindow):
             if ipod.key not in self._ipods_checked and ipod.usb_product:
                 self._ipods_checked.add(ipod.key)
                 self._check_ipod_songs(ipod)
+            if not ipod.serial and ipod.usb_product:
+                QTimer.singleShot(1500, self._offer_ipod_details)
         self._forget_missing_source()
         self.reload_library()
         self._update_device_actions()       # Sync and Eject right away, not at the next check
@@ -5103,6 +5106,84 @@ class MainWindow(QMainWindow):
         if key is not None and self._current_source == ("device", key):
             self._show_device(key)                      # its counts and capacity, fresh
         self._update_device_actions()
+
+    # ---- iPod details helper (Linux): serial number, software version, model ------------------
+
+    IPOD_DETAILS_OFFERED = "ipod/details_helper_offered"
+
+    def _offer_ipod_details(self, tries: int = 0):
+        """The first time an iPod that doesn't give its details is plugged in:
+        offer the details helper (once; later from Get Details…)."""
+        from luxtunes.core.ipod import ipod_info
+        if not ipod_info.supported() or ipod_info.installed() or self._closing \
+                or self.settings.value(self.IPOD_DETAILS_OFFERED, False, type=bool):
+            return
+        if QApplication.activeModalWidget() is not None or self._sync_worker is not None:
+            if tries < 40:                       # another question (or a sync) first
+                QTimer.singleShot(3000, lambda: self._offer_ipod_details(tries + 1))
+            return
+        self.settings.setValue(self.IPOD_DETAILS_OFFERED, True)
+        self._ask_ipod_details()
+
+    def _ask_ipod_details(self):
+        box = QMessageBox(QMessageBox.Icon.Question, "iPod Details",
+                          "Set up the iPod details helper?", parent=self)
+        box.setInformativeText(
+            "When an iPod is plugged in, it reads the iPod's serial number, software version, "
+            "and exact model. It only reads these details. It is set up once, with your "
+            "administrator password.\n\n"
+            "This is optional. Without it, LuxTunes may not know which generation an iPod "
+            "is, and Restore from Firmware may recommend the wrong firmware. You can set it "
+            "up later with Get Details… on the iPod's Summary.")
+        go = box.addButton("Set Up…", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(go)
+        box.exec()
+        if box.clickedButton() is not go:
+            return
+        from luxtunes.core.ipod import ipod_info
+        from luxtunes.ui import background
+        self._device_message("Setting up the iPod details helper…")
+        background.run(ipod_info.install, self._ipod_details_set_up, self)
+
+    def _ipod_details_set_up(self, result):
+        from luxtunes.core.ipod import ipod_info
+        if isinstance(result, Exception):
+            self.activity.clear_note()
+            QMessageBox.warning(self, "iPod Details", str(result) if isinstance(
+                result, ipod_info.SetupError) else f"The helper could not be set up. ({result})")
+            return
+        if result is False:                       # the password was not given
+            self.activity.clear_note()
+            return
+        self.device_page.details_button.hide()
+        self._device_message("Reading the iPod's details…")
+        QTimer.singleShot(1000, lambda: self._reread_ipod_details(0))
+
+    def _reread_ipod_details(self, tries: int):
+        """After the helper is set up, it reads the iPods already plugged in:
+        show what each one said (it takes a moment)."""
+        waiting = False
+        for key, ipod in list(self._ipods.items()):
+            if ipod.serial:
+                continue
+            try:
+                refreshed = ipod_device.read_ipod(ipod.mountpoint, ipod.device, ipod.filesystem)
+            except OSError:
+                continue
+            if not refreshed.serial:
+                waiting = True
+                continue
+            self._ipods[key] = refreshed
+            if self._current_source == ("device", key):
+                self._show_device(key)
+        if waiting and tries < 8:
+            QTimer.singleShot(1000, lambda: self._reread_ipod_details(tries + 1))
+        elif waiting:
+            self._device_message("To read an iPod's details, unplug it and plug it in again.",
+                                 10000)
+        else:
+            self._device_message("The iPod's details are shown on its Summary.", 6000)
 
     def _restore_from_firmware(self):
         """Restore from Firmware…: which file this iPod takes, a check of the one you got,
@@ -7279,10 +7360,13 @@ class MainWindow(QMainWindow):
     def _remove_appimage(self):
         """Help → Remove LuxTunes from This Computer…: the menu entry and ~/Applications copy."""
         from luxtunes.core import desktop_integration
+        from luxtunes.core.ipod import ipod_info
+        helper = ("\n\nThe iPod details helper is removed too, which asks for your "
+                  "administrator password." if ipod_info.installed() else "")
         answer = QMessageBox.question(
             self, "Remove LuxTunes",
             "Remove LuxTunes from the applications menu and delete it from your Applications "
-            "folder?\n\nYour library, settings, and music are kept.",
+            "folder?\n\nYour library, settings, and music are kept." + helper,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
@@ -7292,6 +7376,15 @@ class MainWindow(QMainWindow):
         except OSError as error:
             QMessageBox.warning(self, "Remove LuxTunes", f"Couldn't remove everything: {error}")
             return
+        if helper:
+            try:
+                if not ipod_info.remove():
+                    QMessageBox.information(
+                        self, "Remove LuxTunes", "The iPod details helper was kept. To remove "
+                        "it later, run in a terminal:\n    sudo rm " + str(ipod_info.RULE_PATH)
+                        + " " + str(ipod_info.HELPER_PATH))
+            except ipod_info.SetupError as error:
+                QMessageBox.warning(self, "Remove LuxTunes", str(error))
         QMessageBox.information(self, "Remove LuxTunes", "LuxTunes has been removed. "
                                 "It will close now.")
         self.close()
