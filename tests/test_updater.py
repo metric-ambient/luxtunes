@@ -252,8 +252,11 @@ def test_install_scripts(tmp_path):
     library.write_bytes(b"my library")
     (data / "applications").mkdir(parents=True)
     (data / "applications" / "luxtunes.desktop").write_text("[Desktop Entry]\n")
-    env = {**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(data)}
+    # (the iPod helper's real files are never looked at: removing them asks for a password)
+    env = {**os.environ, "HOME": str(home), "XDG_DATA_HOME": str(data),
+           "LUXTUNES_IPOD_RULE": str(tmp_path / "no-rule"),
+           "LUXTUNES_IPOD_HELPER_DIR": str(tmp_path / "no-helper")}
     subprocess.run(["bash", str(PACKAGING / "uninstall.sh")], check=True, env=env,
-                   capture_output=True)
+                   capture_output=True, stdin=subprocess.DEVNULL)
     assert library.read_bytes() == b"my library"
     assert not (data / "applications" / "luxtunes.desktop").exists()
