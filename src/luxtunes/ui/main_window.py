@@ -344,6 +344,7 @@ class MainWindow(QMainWindow):
         self._update_worker = None              # Help → Check for Updates… in the background
         self._update_silent = False             # …started by itself at startup (Preferences → Network)
         self._podcast_worker = None             # reading podcast feeds or downloading episodes
+        self._waiting_episodes = []             # clicked during a refresh: downloaded after it
         self._podcast_window = None             # All Episodes…
         self._podcast_downloads: list = []      # (episode id, title) waiting after the feeds are read
         self._podcast_report = {"new": 0, "added": 0, "problems": []}
@@ -1076,6 +1077,7 @@ class MainWindow(QMainWindow):
         help_menu.addSeparator()
         self._action(help_menu, "Check for Updates…", self._check_for_updates)
         self._action(help_menu, "Show Sync Logs", self._show_sync_logs)
+        self._action(help_menu, "Report a Problem…", self._report_problem)
         from luxtunes.core import updater
         if updater.running_appimage():
             self._action(help_menu, "Remove LuxTunes from This Computer…", self._remove_appimage)
@@ -1835,6 +1837,7 @@ class MainWindow(QMainWindow):
         if self._eq_window is not None:
             self._eq_window.show_song(track)
         self.model.set_missing(track["id"], False)  # it's back, if it was ever missing
+        self._episode_seen(track["id"])
         self._update_position_widgets(0, track.get("total_time") or 0)
         self._show_now_playing(track)
         self._find_auto_accent(track)
@@ -2920,8 +2923,11 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(3000, self._measure_loudness)   # after the window is up
         self.player.skip_sponsors = look["skip_sponsors"]
         self.player.forget_segments()
-        if look["skip_sponsors"]:
+        if look["skip_sponsors"]:              # (episodes not looked through yet)
             QTimer.singleShot(5000, self._find_sponsor_segments)
+        elif self._skip_worker is not None:    # turned off: stop looking (what is found stays)
+            self.activity.set_stopping("skips", "Stopping…")
+            self._skip_worker.stop()
 
     def _find_sponsor_segments(self):
         """Skip sponsored podcast segments: look through new episodes, in the
@@ -2938,18 +2944,21 @@ class MainWindow(QMainWindow):
         from luxtunes.ui.skip_worker import SkipWorker
         worker = SkipWorker(db_path, self)
         self._skip_worker = worker
-        worker.progress.connect(lambda done, total: self.activity.update_count(
-            "skips", "Looking at episodes", done, total))
+        worker.progress.connect(lambda done, total, stage: self.activity.update_count(
+            "skips", "Reading episodes" if stage == "read" else "Comparing episodes",
+            done, total))
         worker.done.connect(self._on_sponsor_segments_found)
         worker.finished.connect(worker.deleteLater)
-        self.activity.start_task("skips", "Podcast sponsor segments", "Looking at episodes…",
+        self.activity.start_task("skips", "Analyzing podcast sponsor segments", "Starting…",
                                  "Stop (carries on next time)")
         worker.start()
 
     def _on_sponsor_segments_found(self, count: int, stopped: bool):
         self._skip_worker = None
         self.player.forget_segments()
-        if stopped:
+        if stopped and not appearance(self.settings)["skip_sponsors"]:
+            self._task_finished("skips", "Stopped looking for sponsor segments.")
+        elif stopped:
             self._task_finished("skips", "Stopped looking for sponsor segments; it carries on "
                                 "next time.")
         else:
@@ -4903,6 +4912,12 @@ class MainWindow(QMainWindow):
             return
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _report_problem(self):
+        """Help → Report a Problem…: the logs, with personal details taken out,
+        to copy, save, or e-mail (ui/report_dialog.py)."""
+        from luxtunes.ui.report_dialog import ReportDialog
+        ReportDialog(self.conn, self).exec()
 
     def _finish_request(self, **result) -> bool:
         """A sync the phone started ended: tell the phone (remote.SyncRequest).
@@ -6962,6 +6977,35 @@ class MainWindow(QMainWindow):
     def podcasts_busy(self) -> bool:
         return self._podcast_worker is not None
 
+    def downloading_episodes(self) -> bool:
+        """Episodes are downloading (more can be added), not feeds being read."""
+        from luxtunes.ui.podcast_worker import DownloadWorker
+        return isinstance(self._podcast_worker, DownloadWorker)
+
+    def queued_episodes(self) -> set[int]:
+        """The episodes waiting to download or downloading now."""
+        ids = set(self._waiting_episodes)
+        if self.downloading_episodes():
+            ids |= self._podcast_worker.queued_ids()
+        return ids
+
+    def episode_downloading(self) -> int | None:
+        """The episode downloading this moment, if any."""
+        return self._podcast_worker.downloading_id() if self.downloading_episodes() else None
+
+    def cancel_episode(self, episode_id: int):
+        """Take one episode off the downloads (All Episodes: clicking its spinner).
+        The others carry on."""
+        if episode_id in self._waiting_episodes:
+            self._waiting_episodes.remove(episode_id)
+        elif self.downloading_episodes():
+            self._podcast_worker.cancel_episode(episode_id)
+        self._episodes_changed()
+
+    def _episodes_changed(self):
+        if self._podcast_window is not None:
+            self._podcast_window.update_queue()
+
     def refresh_or_cancel_podcasts(self):
         """Refresh, which is Cancel while podcasts are being checked or downloaded."""
         if self.podcasts_busy():
@@ -6972,7 +7016,9 @@ class MainWindow(QMainWindow):
     def cancel_podcasts(self):
         """Stop a refresh or download: the episode being downloaded is removed,
         the ones already downloaded stay, and nothing else is started."""
+        self._waiting_episodes = []
         if self._podcast_worker is None:
+            self._episodes_changed()
             return
         self._podcast_report["cancelled"] = True
         self._podcast_status("Cancelling…")
@@ -7073,23 +7119,48 @@ class MainWindow(QMainWindow):
         worker, self._podcast_worker = self._podcast_worker, None
         if worker is not None:
             worker.deleteLater()
-        if self._podcast_downloads and not self._closing \
-                and not self._podcast_report.get("cancelled"):
-            self._download_podcast_episodes([e for e, _ in self._podcast_downloads])
+        ids = [e for e, _ in self._podcast_downloads] + self._waiting_episodes
+        self._waiting_episodes = []
+        if ids and not self._closing and not self._podcast_report.get("cancelled"):
+            self._download_podcast_episodes(ids)
         else:
             self._podcasts_finished()
 
     def download_episodes(self, episode_ids: list[int]):
-        """The Podcasts window's Download: these episodes, after a yes."""
-        if self.podcasts_busy() or not episode_ids:
+        """All Episodes' download circles and Download All: these episodes, after
+        a yes. While episodes are downloading they join the line (no question
+        again); during a refresh they wait for it to finish."""
+        if not episode_ids or self._closing:
             return
-        count = len(episode_ids)
-        if not self._approve_podcasts(
-                f"Download {count} episode{'s' if count != 1 else ''}?"):
+        queued = self.queued_episodes()
+        episode_ids = [e for e in dict.fromkeys(episode_ids) if e not in queued]
+        if not episode_ids:
             return
-        self._podcast_silent = False
-        self._podcast_report = {"new": 0, "added": 0, "problems": [], "subscribed": None}
-        self._download_podcast_episodes(episode_ids)
+        if self.downloading_episodes():
+            self._podcast_silent = False
+            self._add_downloads(episode_ids)
+        elif self.podcasts_busy():                       # a refresh, already said yes to
+            self._podcast_silent = False
+            self._waiting_episodes += episode_ids
+        else:
+            count = len(episode_ids)
+            if not self._approve_podcasts(
+                    f"Download {count} episode{'s' if count != 1 else ''}?"):
+                return
+            if self.podcasts_busy():      # (started while the question was up)
+                self.download_episodes(episode_ids)
+                return
+            self._podcast_silent = False
+            self._podcast_report = {"new": 0, "added": 0, "problems": [], "subscribed": None}
+            self._download_podcast_episodes(episode_ids)
+        self._episodes_changed()
+
+    def _add_downloads(self, episode_ids: list[int]):
+        from luxtunes.core import podcasts
+        downloads = [d for d in (podcasts.plan_download(self.conn, e) for e in episode_ids) if d]
+        if downloads and not self._podcast_worker.add(downloads):
+            # It finished just now: these start when it has (_downloads_done).
+            self._waiting_episodes += [d.episode_id for d in downloads]
 
     def _download_podcast_episodes(self, episode_ids: list[int]):
         from luxtunes.core import podcasts
@@ -7108,10 +7179,23 @@ class MainWindow(QMainWindow):
             self._podcast_status(f"Downloading “{title}” ({done + 1} of {total}){size}")
         worker.progress.connect(tell)
         worker.downloaded.connect(self._on_episode_downloaded)
+        worker.started_episode.connect(lambda _: self._episodes_changed())
+        worker.cancelled_episode.connect(self._on_episode_cancelled)
         worker.finished.connect(self._downloads_done)
         worker.start()
+        self._episodes_changed()
+
+    def _on_episode_cancelled(self, episode_id: int):
+        self._podcast_report["skipped"] = self._podcast_report.get("skipped", 0) + 1
+        self._episodes_changed()
 
     def _on_episode_downloaded(self, episode_id: int, path: str, cover, problem: str):
+        try:
+            self._add_episode(episode_id, path, cover, problem)
+        finally:
+            self._episodes_changed()
+
+    def _add_episode(self, episode_id: int, path: str, cover, problem: str):
         from luxtunes.core import podcasts
         if not path:
             self._podcast_report["problems"].append(problem)
@@ -7132,6 +7216,19 @@ class MainWindow(QMainWindow):
         """An episode downloaded while Podcasts isn't on show: dotted when it is."""
         ids = self.settings.value(NEW_EPISODE_IDS_KEY, "", type=str)
         self.settings.setValue(NEW_EPISODE_IDS_KEY, f"{ids},{track_id}" if ids else str(track_id))
+
+    def _episode_seen(self, track_id: int):
+        """A new episode that starts playing is not new any more: its dot goes,
+        and if it was waiting for Podcasts to be shown, so does its count."""
+        if track_id in self.model.new_ids:
+            self.model.set_new_ids(self.model.new_ids - {track_id})
+        ids = self.settings.value(NEW_EPISODE_IDS_KEY, "", type=str)
+        waiting = [part for part in ids.split(",") if part.strip().isdigit()]
+        if str(track_id) in waiting:
+            waiting.remove(str(track_id))
+            self.settings.setValue(NEW_EPISODE_IDS_KEY, ",".join(waiting))
+            count = self.library_tabs[SOURCE_PODCASTS].count
+            self._set_new_episodes(max(0, count - 1))
 
     def _take_new_episodes(self) -> set[int]:
         """The episodes downloaded since Podcasts was last shown (forgotten now)."""
@@ -7154,6 +7251,10 @@ class MainWindow(QMainWindow):
         worker, self._podcast_worker = self._podcast_worker, None
         if worker is not None:
             worker.deleteLater()
+        waiting, self._waiting_episodes = self._waiting_episodes, []
+        if waiting and not self._closing and not self._podcast_report.get("cancelled"):
+            self._download_podcast_episodes(waiting)    # added as it finished
+            return
         self._podcasts_finished()
         QTimer.singleShot(2000, self._find_sponsor_segments)      # the new episodes too
 
@@ -7210,6 +7311,8 @@ class MainWindow(QMainWindow):
         if report["added"]:
             parts.append(f"{report['added']:,} new episode{'s' if report['added'] != 1 else ''} "
                          "added to your library.")
+        elif report.get("skipped") and not report["problems"]:
+            parts.append("Download cancelled.")
         elif not report.get("subscribed") and not report["problems"] \
                 and not report.get("cancelled"):
             parts.append("No new podcast episodes.")

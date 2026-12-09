@@ -19,10 +19,9 @@ back.
 > including fitness for a particular purpose. You run it at your own risk; the author is not
 > liable for any damage or data loss. See the [GPL-3.0 license](LICENSE), sections 15 and 16.
 
-[![List view](https://luxtunes.org/screenshots/list-view.png)](https://luxtunes.org/screenshots/list-view.png)
-[![Carousel](https://luxtunes.org/screenshots/carousel.png)](https://luxtunes.org/screenshots/carousel.png)
-[![iPod sync](https://luxtunes.org/screenshots/ipod.png)](https://luxtunes.org/screenshots/ipod.png)
-[![Pop-Out Player with lyrics](https://luxtunes.org/screenshots/lyrics.png)](https://luxtunes.org/screenshots/lyrics.png)
+https://github.com/user-attachments/assets/8a092738-7009-41e0-8423-287ebbcab299
+
+LuxTunes in one minute. More screenshots are on [luxtunes.org](https://luxtunes.org/#screenshots).
 
 ## Why LuxTunes?
 
@@ -205,6 +204,15 @@ so if you change your mind you can restore that copy the same way.
 
 **Moved your music folder?** Point LuxTunes at the new location in **Edit → Preferences… →
 Advanced** and it finds your songs there.
+
+## Reporting a problem
+
+Open an [issue](https://github.com/metric-ambient/luxtunes/issues) to say what went wrong.
+Logs help most: choose **Help → Report a Problem…** in LuxTunes. It gathers the LuxTunes log,
+the crash log, and the newest sync logs, and replaces your song, artist, album, podcast, and
+playlist names, device names and serial numbers, file paths, user name, computer name, and
+network addresses before showing you the report. Then **Copy** it into the issue, or, to
+keep it off GitHub, **E-mail…** it to metric-ambient@mailbox.org.
 
 ## For developers
 

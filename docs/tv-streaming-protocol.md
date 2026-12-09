@@ -129,6 +129,7 @@ certificate and accepts only a paired TV's. The TV accepts only `fp_computer`.
 | `GET /tv/v1/art/<item id>?size=512` | the item's artwork, JPEG or PNG, at most `size` pixels on its longer side (64 to 2048); 404 when it has none |
 | `GET /tv/v1/media/<item id>` | the file as it is, with `Accept-Ranges: bytes`, a single `Range` (206), and its `Content-Type`; 416 for a range outside the file |
 | `POST /tv/v1/events` | `{"accepted": 3}` |
+| `POST /tv/v1/log` | `{"saved": true}` (with the `log` feature; see below) |
 
 **The library.** `{"version": "<text>", "unchanged": false, "items": [...],
 "playlists": [...], "folders": [...]}`. With `since` equal to the current version, the
@@ -141,6 +142,16 @@ anything in the answer would.
   `album`, `genre`, `year`, `track_number`, `disc_number`, `total_time`, `rating`,
   `play_count`, `play_date`, `bookmarkable`, `bookmark_time`, `show`, `season`,
   `episode_number`, the sort names, and the rest. There are no file paths.
+- **Sponsor segments:** a podcast episode in which LuxTunes found sponsor segments also
+  has `"sponsor_segments": [[61000, 121500], [1800000, 1830000]]`, each a start and end in
+  milliseconds from the start of the episode, in order. The TV never looks for them
+  itself. A TV that skips them (a setting on the TV, on by default) jumps to the end of a
+  segment when playback reaches it, once per segment each time the episode is played; a
+  segment the viewer seeks into plays. New segments arrive with the next library version.
+- **Gapless albums:** `part_of_gapless_album` is 1 for a song marked "Part of a gapless
+  album". A TV that crossfades does not crossfade from such a song into the next song of
+  the same album (same `album` and album artist, ignoring case) when that one is marked
+  too; it starts it the moment the first ends.
 - **Playlists:** `{"id", "name", "smart": true/false, "folder": "<folder id or null>",
   "items": ["<item id>", ...]}`, items in order. Smart playlists come as their current items.
   The library's own sections (Music, Movies, TV Shows, and the like, from an imported
@@ -171,6 +182,11 @@ an event type only when its feature is listed; an older LuxTunes lists none.
 - `playlists`: `playlist_create` and `playlist_add`.
 - `playlist_edits` (with `playlists`): `playlist_rename`, `playlist_delete`, and
   `playlist_remove`.
+- `log`: `POST /tv/v1/log` with `{"text": "<the TV's log>"}` (at most 1,000,000
+  characters). The TV sends it only when the viewer chooses to (for example, Settings →
+  Send Log to Computer), with personal details already taken out. The computer keeps the
+  newest one from each TV as "TV log - <TV name>.txt" beside its sync logs, where Help →
+  Report a Problem… includes it. Anything else is answered with 400.
 
 **Playlist events,** in the same requests as the others:
 ```json

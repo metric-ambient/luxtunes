@@ -22,14 +22,20 @@ Two ways, both offline:
    episode being checked uses all of its own, so one of them still lines up.
    Frames whose 32 bits match exactly between two episodes point to a shared
    stretch at some offset; at that offset the bit differences are measured
-   frame by frame, and a stretch of at least MIN_SECONDS where they stay low
-   is the same audio in both.
+   frame by frame (only around the exact matches, as a long shared stretch
+   has many), and a stretch of at least MIN_SECONDS where they stay low is
+   the same audio in both. The lookup (Index) is built once for all the
+   episodes compared, and each episode's segments are saved as soon as they
+   are found, so the library is never held up for long.
 
-   A show's own theme also repeats. A stretch found only in the show's own
-   episodes is taken as its theme (and kept) when it is in at least
-   THEME_SHARE of them and sits within EDGE_SECONDS of an episode's start or
-   end; anything else that repeats is skipped. Finding an ad too few times
-   only means it plays; skipping the show itself would be worse.
+   A show's own theme also repeats. It is told apart moment by moment: a
+   moment heard only in the show's own episodes, in at least THEME_SHARE of
+   them, is theme, and so is kept when that run of theme starts within
+   EDGE_SECONDS of the episode's start or ends within EDGE_SECONDS of its
+   end. Everything else that repeats is skipped, also an ad read straight
+   after the theme (heard in fewer episodes than the theme), as long as at
+   least LEFT_SECONDS of it remains. Finding an ad too few times only means
+   it plays; skipping the show itself would be worse.
 
 Fingerprints are kept in the cache (cache_home()/luxtunes/fingerprints), as
 they can always be made again; the segments are kept in the library
@@ -48,7 +54,7 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-VERSION = 1                       # bump when the fingerprint or the rules change
+VERSION = 2                       # bump when the rules change (fingerprints are kept)
 RATE = 8000
 FRAME = 2944                      # 368 ms
 HOP = 128                         # 16 ms: 62.5 fingerprints a second
@@ -56,6 +62,7 @@ INDEX_STEP = 4                    # the episodes compared against: every 4th (64
 FPS = RATE / HOP
 BANDS = np.geomspace(300, 2000, 34)
 MIN_SECONDS = 12                  # shorter repeats (jingles, stingers) are left alone
+LEFT_SECONDS = 6                  # what is left of a repeat once the theme is taken out
 SMOOTH_SECONDS = 2.0
 MATCH_BER = 0.32                  # same audio: under a third of the bits differ (random: half)
 MIN_VOTES = 5                     # exact frame matches needed to look at an offset
@@ -172,25 +179,40 @@ def _runs(mask: np.ndarray, shortest: int) -> list[tuple[int, int]]:
     return [(int(s), int(e)) for s, e in zip(starts, ends) if e - s >= shortest]
 
 
-def shared_stretches(target: np.ndarray, others: list[np.ndarray]) -> list[tuple[int, int, int]]:
+class Index:
+    """Every 4th fingerprint of a list of episodes, sorted, to look fingerprints
+    up in. Built once for all the episodes compared."""
+
+    def __init__(self, prints: list[np.ndarray]):
+        self.prints = prints
+        hashes = np.concatenate([p[::INDEX_STEP] for p in prints]) if prints \
+            else np.zeros(0, np.uint32)
+        owner = np.concatenate([np.full(len(p[::INDEX_STEP]), i, np.int32)
+                                for i, p in enumerate(prints)]) if prints else np.zeros(0, np.int32)
+        frame = np.concatenate([np.arange(0, len(p), INDEX_STEP, dtype=np.int32)
+                                for p in prints]) if prints else np.zeros(0, np.int32)
+        order = np.argsort(hashes, kind="stable")
+        self.hashes, self.owner, self.frame = hashes[order], owner[order], frame[order]
+        values, counts = np.unique(self.hashes, return_counts=True)
+        self.common = values[counts > COMMON]
+
+
+def shared_stretches(target: np.ndarray, others: list[np.ndarray], index: Index | None = None,
+                     exclude: int = -1) -> list[tuple[int, int, int]]:
     """Stretches of `target` that are the same audio as part of another episode:
-    (start frame, end frame, index in `others`)."""
+    (start frame, end frame, index in `others`). index: an Index of `others`
+    made beforehand; exclude: the place of `target` itself in `others`."""
     if len(target) == 0 or not others:
         return []
-    hashes = np.concatenate([o[::INDEX_STEP] for o in others])
-    owner = np.concatenate([np.full(len(o[::INDEX_STEP]), i, np.int32)
-                            for i, o in enumerate(others)])
-    frame = np.concatenate([np.arange(0, len(o), INDEX_STEP, dtype=np.int32) for o in others])
-    order = np.argsort(hashes, kind="stable")
-    hashes, owner, frame = hashes[order], owner[order], frame[order]
-    values, counts = np.unique(hashes, return_counts=True)
-    common = set(values[counts > COMMON].tolist())
+    if index is None:
+        index = Index(others)
+    hashes = index.hashes
     left = np.searchsorted(hashes, target, "left")
     right = np.searchsorted(hashes, target, "right")
     hits = right - left
     usable = (hits > 0) & (hits <= COMMON)
-    if common:
-        usable &= ~np.isin(target, list(common))
+    if len(index.common):
+        usable &= ~np.isin(target, index.common)
     t_frames = np.flatnonzero(usable)
     if len(t_frames) == 0:
         return []
@@ -198,30 +220,57 @@ def shared_stretches(target: np.ndarray, others: list[np.ndarray]) -> list[tuple
     t_rep = np.repeat(t_frames, reps)
     within = np.arange(int(reps.sum())) - np.repeat(np.cumsum(reps) - reps, reps)
     pos = np.repeat(left[t_frames], reps) + within
-    episode, offset = owner[pos], frame[pos] - t_rep
+    episode, offset = index.owner[pos], index.frame[pos] - t_rep
+    keep = episode != exclude
+    episode, offset, t_rep = episode[keep], offset[keep], t_rep[keep]
+    if len(episode) == 0:
+        return []
     key = episode.astype(np.int64) * 10_000_000 + (offset.astype(np.int64) + 5_000_000)
-    keys, votes = np.unique(key, return_counts=True)
+    order = np.argsort(key, kind="stable")
+    key, t_rep = key[order], t_rep[order]
+    keys, first, votes = np.unique(key, return_index=True, return_counts=True)
     found = []
     smooth = max(1, int(SMOOTH_SECONDS * FPS))
     kernel = np.ones(smooth, np.float32) / smooth
     shortest = int(MIN_SECONDS * FPS)
+    margin = shortest + smooth
     tried = set()
-    for k in keys[votes >= MIN_VOTES]:
-        index, off = int(k // 10_000_000), int(k % 10_000_000) - 5_000_000
-        if (index, off // 2) in tried:
+    for k, at, count in zip(keys, first, votes):
+        if count < MIN_VOTES:
+            continue
+        number, off = int(k // 10_000_000), int(k % 10_000_000) - 5_000_000
+        if (number, off // 2) in tried:
             continue                                  # (a neighbor offset did it already)
-        tried.add((index, off // 2))
-        other = others[index]
-        errors = np.full(len(target), 32, np.float32)
-        for shift in (off - 1, off, off + 1):         # (a frame either way)
-            lo, hi = max(0, -shift), min(len(target), len(other) - shift)
-            if hi > lo:
-                errors[lo:hi] = np.minimum(errors[lo:hi],
-                                           bit_errors(target[lo:hi], other[lo + shift:hi + shift]))
-        rate = np.convolve(errors / 32, kernel, mode="same")
-        for start, end in _runs(rate < MATCH_BER, shortest):
-            found.append((start, end, index))
+        tried.add((number, off // 2))
+        other = others[number]
+        # Only around the frames that matched exactly: the rest of the episode
+        # cannot hold a long shared stretch at this offset.
+        for lo, hi in _around(t_rep[at:at + count], margin, len(target)):
+            errors = np.full(hi - lo, 32, np.float32)
+            for shift in (off - 1, off, off + 1):     # (a frame either way)
+                a, b = max(lo, -shift), min(hi, len(other) - shift)
+                if b > a:
+                    errors[a - lo:b - lo] = np.minimum(
+                        errors[a - lo:b - lo], bit_errors(target[a:b], other[a + shift:b + shift]))
+            padded = np.concatenate([np.ones(smooth, np.float32), errors / 32,
+                                     np.ones(smooth, np.float32)])
+            rate = np.convolve(padded, kernel, mode="same")[smooth:smooth + len(errors)]
+            for start, end in _runs(rate < MATCH_BER, shortest):
+                found.append((lo + start, lo + end, number))
     return found
+
+
+def _around(frames: np.ndarray, margin: int, length: int) -> list[tuple[int, int]]:
+    """[lo, hi) spans covering each frame give or take `margin`, joined where
+    they touch. A frame alone (one chance match) is left out."""
+    spans: list[list[int]] = []
+    for f in np.unique(frames).tolist():
+        if spans and f - margin <= spans[-1][1]:
+            spans[-1][1] = min(length, f + margin)
+            spans[-1][2] += 1
+        else:
+            spans.append([max(0, f - margin), min(length, f + margin), 1])
+    return [(lo, hi) for lo, hi, n in spans if n >= MIN_VOTES]
 
 
 def merge(segments: list[tuple[int, int]], gap: int = 1500) -> list[tuple[int, int]]:
@@ -236,30 +285,33 @@ def merge(segments: list[tuple[int, int]], gap: int = 1500) -> list[tuple[int, i
 
 
 def repeated_segments(target: np.ndarray, others: list[tuple[np.ndarray, bool]],
-                      duration_s: float) -> list[tuple[int, int]]:
+                      duration_s: float, index: Index | None = None,
+                      exclude: int = -1) -> list[tuple[int, int]]:
     """The repeating stretches of `target` to skip (ms). others: (fingerprint,
-    same show?) for each other episode."""
-    stretches = shared_stretches(target, [fp for fp, _ in others])
-    same_show = [i for i, (_, own) in enumerate(others) if own]
-    by_place: dict[tuple[int, int], set] = {}
-    for start, end, index in stretches:
-        place = next((p for p in by_place if p[0] < end and start < p[1]), None)
-        if place is None:
-            by_place[(start, end)] = {index}
+    same show?) for each other episode (index and exclude: see shared_stretches)."""
+    stretches = shared_stretches(target, [fp for fp, _ in others], index, exclude)
+    same_show = {i for i, (_, own) in enumerate(others) if own and i != exclude}
+    count = len(target)
+    heard = {}                                    # other episode -> frames shared with it
+    for start, end, number in stretches:
+        heard.setdefault(number, np.zeros(count, bool))[start:end] = True
+    in_show = np.zeros(count, np.int32)           # how many of the show's episodes share it
+    elsewhere = np.zeros(count, bool)             # shared with another show
+    for number, frames in heard.items():
+        if number in same_show:
+            in_show += frames
         else:
-            by_place[place].add(index)
-            grown = (min(place[0], start), max(place[1], end))
-            if grown != place:
-                by_place[grown] = by_place.pop(place)
-    skips = []
-    for (start, end), indexes in by_place.items():
-        elsewhere = any(not others[i][1] for i in indexes)
-        start_s, end_s = start / FPS, end / FPS
-        near_edge = start_s < EDGE_SECONDS or (duration_s and end_s > duration_s - EDGE_SECONDS)
-        share = len(indexes & set(same_show)) / len(same_show) if same_show else 0
-        if not elsewhere and near_edge and share >= THEME_SHARE:
-            continue                                  # the show's own theme
-        skips.append((int(start_s * 1000), int(end_s * 1000)))
+            elsewhere |= frames
+    shared = elsewhere | (in_show > 0)
+    if same_show:
+        theme = ~elsewhere & (in_show >= THEME_SHARE * len(same_show))
+        for start, end in _runs(theme, 1):
+            start_s, end_s = start / FPS, end / FPS
+            near_edge = start_s < EDGE_SECONDS or (duration_s and end_s > duration_s - EDGE_SECONDS)
+            if near_edge:
+                shared[start:end] = False         # the show's own theme
+    skips = [(int(start / FPS * 1000), int(end / FPS * 1000))
+             for start, end in _runs(shared, int(LEFT_SECONDS * FPS))]
     return merge(skips)
 
 
@@ -273,6 +325,36 @@ def cache_folder() -> Path:
 def fingerprint_path(track: dict) -> Path:
     name = re.sub(r"[^0-9A-Za-z]", "", str(track.get("persistent_id") or track["id"]))
     return cache_folder() / f"{name}.npy"
+
+
+def take_from_phone(conn: sqlite3.Connection, scans: list) -> int:
+    """Sponsor segments a phone found in episodes it downloaded (changes.json
+    "podcast_skips": changes.SponsorScan). Taken only when made with these
+    rules (VERSION) and when this computer has not looked through the episode
+    itself (its own result compares against more episodes, so it wins). The
+    episode then counts as looked through; it is compared again whenever the
+    other episodes are. Returns how many episodes were taken."""
+    taken = 0
+    with conn:
+        for scan in scans:
+            if scan.version != VERSION:
+                continue
+            row = conn.execute(
+                "SELECT t.id, t.size, a.version, a.file_size FROM tracks t "
+                "LEFT JOIN podcast_analysis a ON a.track_id = t.id "
+                "WHERE t.persistent_id = ? AND t.media_kind = 'podcast'", (scan.id,)).fetchone()
+            if row is None or (row[2] == VERSION and row[3] == row[1]):
+                continue
+            conn.execute("DELETE FROM podcast_skips WHERE track_id = ?", (row[0],))
+            conn.executemany("INSERT INTO podcast_skips (track_id, start_ms, end_ms, source) "
+                             "VALUES (?, ?, ?, ?)",
+                             [(row[0], a, b, source) for a, b, source in scan.segments])
+            conn.execute("INSERT INTO podcast_analysis (track_id, version, file_size) "
+                         "VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET "
+                         "version = excluded.version, file_size = excluded.file_size",
+                         (row[0], VERSION, row[1]))
+            taken += 1
+    return taken
 
 
 def segments(conn: sqlite3.Connection, track_id: int) -> list[tuple[int, int]]:
@@ -299,18 +381,21 @@ def needs_work(conn: sqlite3.Connection) -> bool:
 def analyze(conn: sqlite3.Connection, ffmpeg: str | None, progress=None, stop=None) -> int:
     """Fingerprint new episodes, then find every episode's sponsor segments
     again (a new episode can show that an older one's audio repeats). Returns
-    how many segments there are."""
+    how many segments there are (-1: stopped). progress(done, of, stage).
+    Each episode's segments are saved in a short write of their own, so the
+    library is never held up for long."""
     from luxtunes.core.paths import find_file
     found = episodes(conn)
     prints: dict[int, np.ndarray] = {}
     cache_folder().mkdir(parents=True, exist_ok=True)
-    fresh = [e for e in found if e["analyzed"] != VERSION or e["analyzed_size"] != e["size"]]
+    # A fingerprint is made again only when the file changed (its size): the
+    # rules changing (VERSION) only means comparing again.
+    fresh = {e["id"] for e in found if e["analyzed_size"] != e["size"]}
     for done, episode in enumerate(found):
         if stop is not None and stop():
             return -1
         path = fingerprint_path(episode)
-        stale = episode in fresh
-        if not stale and path.exists():
+        if episode["id"] not in fresh and path.exists():
             try:
                 prints[episode["id"]] = np.load(path)
                 continue
@@ -320,7 +405,7 @@ def analyze(conn: sqlite3.Connection, ffmpeg: str | None, progress=None, stop=No
         if location is None or ffmpeg is None:
             continue
         if progress is not None:
-            progress(done, len(found))
+            progress(done, len(found), "read")
         try:
             fp = fingerprint_file(ffmpeg, location)
         except (OSError, subprocess.SubprocessError) as error:
@@ -328,30 +413,36 @@ def analyze(conn: sqlite3.Connection, ffmpeg: str | None, progress=None, stop=No
             continue
         np.save(path, fp)
         prints[episode["id"]] = fp
+    ids = [e["id"] for e in found if e["id"] in prints]
+    place = {track_id: i for i, track_id in enumerate(ids)}
+    index = Index([prints[i] for i in ids])
+    shows = {e["id"]: e.get("album") or "" for e in found}
     total = 0
-    with conn:
-        for episode in found:
-            if stop is not None and stop():
-                return -1
-            location = find_file(episode.get("location"))
-            duration_ms = episode.get("total_time") or 0
-            skips = [(a, b, "chapter") for a, b in
-                     (sponsor_chapters(location, duration_ms) if location else [])]
-            fp = prints.get(episode["id"])
-            if fp is not None:
-                others = [(prints[o["id"]], (o.get("album") or "") == (episode.get("album") or ""))
-                          for o in found if o["id"] != episode["id"] and o["id"] in prints]
-                skips += [(a, b, "repeat") for a, b in
-                          repeated_segments(fp, others, duration_ms / 1000)]
+    for done, episode in enumerate(found):
+        if stop is not None and stop():
+            return -1
+        if progress is not None:
+            progress(done, len(found), "compare")
+        location = find_file(episode.get("location"))
+        duration_ms = episode.get("total_time") or 0
+        skips = [(a, b, "chapter") for a, b in
+                 (sponsor_chapters(location, duration_ms) if location else [])]
+        fp = prints.get(episode["id"])
+        if fp is not None:
+            show = shows[episode["id"]]
+            others = [(prints[i], shows[i] == show) for i in ids]
+            skips += [(a, b, "repeat") for a, b in
+                      repeated_segments(fp, others, duration_ms / 1000, index,
+                                        place[episode["id"]])]
+        with conn:                                # (one episode at a time: a short write)
             conn.execute("DELETE FROM podcast_skips WHERE track_id = ?", (episode["id"],))
             conn.executemany("INSERT INTO podcast_skips (track_id, start_ms, end_ms, source) "
                              "VALUES (?, ?, ?, ?)",
                              [(episode["id"], a, b, src) for a, b, src in skips])
-            if fp is None:
-                continue                  # (looked at again next time: FFmpeg or the file)
-            conn.execute("INSERT INTO podcast_analysis (track_id, version, file_size) "
-                         "VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET "
-                         "version = excluded.version, file_size = excluded.file_size",
-                         (episode["id"], VERSION, episode.get("size")))
-            total += len(skips)
+            if fp is not None:            # (else looked at again next time: FFmpeg or the file)
+                conn.execute("INSERT INTO podcast_analysis (track_id, version, file_size) "
+                             "VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET "
+                             "version = excluded.version, file_size = excluded.file_size",
+                             (episode["id"], VERSION, episode.get("size")))
+        total += len(skips)
     return total

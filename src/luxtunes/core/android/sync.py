@@ -465,6 +465,16 @@ def _apply_phone_positions(conn: sqlite3.Connection, merged) -> None:
         log.info("from the phone: %d playback place(s)", changed)
 
 
+def _apply_phone_sponsor_segments(conn: sqlite3.Connection, merged) -> None:
+    """Sponsor segments the phone found in episodes it downloaded (after
+    added_tracks, so those episodes are in the library)."""
+    if not merged.sponsor_scans or merged.library_id != library_id(conn):
+        return
+    from luxtunes.core import podcast_skips
+    taken = podcast_skips.take_from_phone(conn, merged.sponsor_scans)
+    log.info("from the phone: sponsor segments for %d episode(s)", taken)
+
+
 def _apply_phone_podcast_settings(conn: sqlite3.Connection, merged) -> None:
     """Podcast Settings changed on the phone: taken as if set here."""
     if merged.podcast_settings is None:
@@ -790,7 +800,9 @@ TRACK_COLUMNS = (
     # names are separated by ";" from 0.9.2 (0.9.0 and 0.9.1 used ",")
     "featured_artist",
     # LuxTunes 0.9.2: each artist of a song by several, "Lümen; Grayfield" (NULL: just Artist)
-    "artists")
+    "artists",
+    # 1 for "Part of a gapless album" (Get Info): never crossfaded into the album's next song
+    "part_of_gapless_album")
 
 # The equalizer's bands as equalizer_presets columns.
 EQ_COLUMNS = ("band_32", "band_64", "band_125", "band_250", "band_500", "band_1k", "band_2k",
@@ -819,6 +831,8 @@ CREATE TABLE podcast_episodes (feed_url TEXT, guid TEXT, title TEXT, description
                                url TEXT, published TEXT, size INTEGER, duration INTEGER,
                                track_id TEXT, plays INTEGER, position INTEGER,
                                removed TEXT, PRIMARY KEY (feed_url, guid));
+CREATE TABLE podcast_analysis (track_id TEXT PRIMARY KEY, version INTEGER);
+CREATE TABLE podcast_skips (track_id TEXT, start_ms INTEGER, end_ms INTEGER, source TEXT);
 """
 
 
@@ -856,6 +870,23 @@ def _write_podcasts(out, conn) -> None:
         "LEFT JOIN tracks t ON t.id = e.track_id").fetchall()
     out.executemany("INSERT OR IGNORE INTO podcast_episodes VALUES "
                     "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [tuple(r) for r in rows])
+
+
+def _write_sponsor_segments(out, conn, placed: dict) -> None:
+    """For the episodes on the phone that have been looked through here
+    (core/podcast_skips.py): podcast_analysis lists them, and podcast_skips
+    their sponsor segments (ms; none for an episode where none were found),
+    so the phone skips them without looking through the audio itself."""
+    rows = conn.execute(
+        "SELECT t.persistent_id, a.version FROM podcast_analysis a "
+        "JOIN tracks t ON t.id = a.track_id").fetchall()
+    out.executemany("INSERT INTO podcast_analysis VALUES (?, ?)",
+                    [tuple(r) for r in rows if r[0] in placed])
+    rows = conn.execute(
+        "SELECT t.persistent_id, s.start_ms, s.end_ms, s.source FROM podcast_skips s "
+        "JOIN tracks t ON t.id = s.track_id ORDER BY t.persistent_id, s.start_ms").fetchall()
+    out.executemany("INSERT INTO podcast_skips VALUES (?, ?, ?, ?)",
+                    [tuple(r) for r in rows if r[0] in placed])
 
 
 def _write_radio_mixes(out, conn) -> None:
@@ -970,7 +1001,13 @@ def build_database(path: str, conn: sqlite3.Connection, placed: dict, covers: di
                 "positions": "1",
                 # ...and playlist folders (playlist_folders, playlists.folder_id, and
                 # changes.json "folders" and a playlist's "folder").
-                "playlist_folders": "1"}
+                "playlist_folders": "1",
+                # ...and sponsor segments: the podcast_analysis and podcast_skips
+                # tables are there, and changes.json "podcast_skips" is taken when
+                # made with the rules of podcast_skips_version.
+                "podcast_skips": "1"}
+        from luxtunes.core import podcast_skips
+        info["podcast_skips_version"] = str(podcast_skips.VERSION)
         from luxtunes.core import podcasts
         unplayed, played = podcasts.removal_days(conn)
         info["podcast_remove_unplayed_days"] = str(unplayed) if unplayed else ""
@@ -979,6 +1016,7 @@ def build_database(path: str, conn: sqlite3.Connection, placed: dict, covers: di
             info["library_name_declined"] = declined_name
         out.executemany("INSERT INTO info VALUES (?, ?)", info.items())
         _write_podcasts(out, conn)
+        _write_sponsor_segments(out, conn, placed)
         by_pid = {t["persistent_id"]: t for t in library.load_tracks(conn)}
         rows = []
         for pid, path_on_phone in placed.items():
@@ -1106,6 +1144,7 @@ def _sync(conn: sqlite3.Connection, phone: Phone, record: ipod_settings.DeviceRe
     log.info("from the phone: %d plays, %d skips, %d ratings added to the library",
              report.stats.plays, report.stats.skips, report.stats.ratings)
     _apply_phone_positions(conn, merged)
+    _apply_phone_sponsor_segments(conn, merged)
     _apply_phone_podcast_settings(conn, merged)
     _apply_phone_playlists(conn, root, merged, manifest, record, report, confirm_playlists)
     _empty_changes(root, merged)

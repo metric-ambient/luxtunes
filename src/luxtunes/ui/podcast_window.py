@@ -1,6 +1,9 @@
 """All Episodes: the podcasts you subscribe to and every episode their feeds
 list. An episode not in the library has a download circle in front of it:
 click it to download that episode (or Download All for all of a podcast's).
+Clicks add to the line while others download: a waiting episode shows a
+ring, the one downloading a spinning arc, and clicking either takes that
+episode off (Cancel stops them all).
 Unsubscribe… is beside Refresh; a podcast's right-click menu has Copy RSS
 Link, Download All, and Unsubscribe…. Played episodes are greyed. Also
 Podcast Settings (refreshing, and when old episodes go) and the Podcasts
@@ -14,8 +17,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -40,6 +43,30 @@ from PySide6.QtWidgets import (
 
 from luxtunes.core import podcasts
 from luxtunes.ui import formatting
+
+
+ICON_SIZE = 18
+SPIN_STEP = 30          # degrees the arc turns each tick
+SPIN_MS = 80
+
+
+def _ring_icon(color: QColor, faint: QColor, angle: int | None, ratio: float) -> QIcon:
+    """A thin ring; with an angle, a bold arc on it at that angle (spinning)."""
+    pixmap = QPixmap(round(ICON_SIZE * ratio), round(ICON_SIZE * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    box = QRectF(2.5, 2.5, ICON_SIZE - 5, ICON_SIZE - 5)
+    painter.setPen(QPen(faint if angle is not None else color, 1.6))
+    painter.drawEllipse(box)
+    if angle is not None:
+        pen = QPen(color, 2.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawArc(box, -angle * 16, 100 * 16)     # Qt counts sixteenths, anticlockwise
+    painter.end()
+    return QIcon(pixmap)
 
 
 def _date(iso: str | None) -> str:
@@ -77,6 +104,11 @@ class PodcastWindow(QDialog):
         self.episode_list.itemDoubleClicked.connect(lambda item, _: self._download_episode(item))
         self.episode_list.setColumnWidth(0, 30)
         self.episode_list.setColumnWidth(1, 360)
+        self._angle = 0
+        self._downloading_row = None
+        self._spinner = QTimer(self)          # turns the arc of the episode downloading
+        self._spinner.setInterval(SPIN_MS)
+        self._spinner.timeout.connect(self._spin)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -104,6 +136,7 @@ class PodcastWindow(QDialog):
         self.status.setObjectName("deviceNote")
         self.download_all_button.clicked.connect(self._download_all)
         self.cancel_button.clicked.connect(lambda: self.window.cancel_podcasts())
+        self.finished.connect(lambda _: self._spinner.stop())
         # Refresh and Unsubscribe… (bottom left) are for the podcast shown;
         # Subscribe… and Refresh for all of them are in the Podcasts section's
         # bar (and in File → Podcasts).
@@ -146,6 +179,10 @@ class PodcastWindow(QDialog):
 
     def _show_episodes(self):
         feed_id = self._current_feed()
+        same = feed_id is not None and feed_id == getattr(self, "_shown_feed", None)
+        scrolled = self.episode_list.verticalScrollBar().value()
+        self._shown_feed = feed_id
+        self._downloading_row = None
         self.episode_list.clear()
         info = podcasts.feed(self.conn, feed_id) if feed_id is not None else None
         if info is None:
@@ -172,19 +209,85 @@ class PodcastWindow(QDialog):
                                    length])
             row.setData(0, Qt.ItemDataRole.UserRole, e["id"])
             row.setData(0, Qt.ItemDataRole.UserRole + 1, bool(e["track_id"]))
-            if not e["track_id"]:
-                row.setIcon(0, self._download_icon())
-                row.setToolTip(0, "Download this episode" + (" again" if e["removed"] else ""))
+            row.setData(0, Qt.ItemDataRole.UserRole + 2, bool(e["removed"]))
             about = (e["description"] or "")[:600]
             row.setToolTip(1, "\n\n".join(part for part in (done, about) if part))
             if e["plays"]:                     # played: greyed
                 for column in range(4):
                     row.setForeground(column, dim)
             self.episode_list.addTopLevelItem(row)
+        self.update_queue(reread=False)
+        if same:                                   # (after a refresh: where you were)
+            self.episode_list.verticalScrollBar().setValue(scrolled)
+
+    def update_queue(self, reread: bool = True):
+        """Each episode's circle: download (not in the library), a ring (waiting
+        to download), a spinning arc (downloading), or none (in the library).
+        reread: check the library again, for episodes just downloaded. Rows are
+        changed in place, so the list stays where it is."""
+        in_library = {}
+        if reread and self._current_feed() is not None:
+            in_library = {e["id"]: bool(e["track_id"])
+                          for e in podcasts.episodes(self.conn, self._current_feed())}
+        queued = self.window.queued_episodes()
+        now = self.window.episode_downloading()
+        self._downloading_row = None
+        for i in range(self.episode_list.topLevelItemCount()):
+            row = self.episode_list.topLevelItem(i)
+            episode_id = row.data(0, Qt.ItemDataRole.UserRole)
+            if episode_id in in_library:
+                row.setData(0, Qt.ItemDataRole.UserRole + 1, in_library[episode_id])
+            if row.data(0, Qt.ItemDataRole.UserRole + 1):
+                row.setIcon(0, QIcon())
+                row.setToolTip(0, "")
+            elif episode_id == now:
+                self._downloading_row = row
+                row.setIcon(0, self._spin_icon())
+                row.setToolTip(0, "Downloading. Click to cancel.")
+            elif episode_id in queued:
+                row.setIcon(0, self._waiting_icon())
+                row.setToolTip(0, "Waiting to download. Click to cancel.")
+            else:
+                row.setIcon(0, self._download_icon())
+                again = row.data(0, Qt.ItemDataRole.UserRole + 2)
+                row.setToolTip(0, "Download this episode" + (" again" if again else ""))
+        if self._downloading_row is not None and self.isVisible():
+            self._spinner.start()
+        else:
+            self._spinner.stop()
         self._update_buttons()
 
+    def _spin(self):
+        if self._downloading_row is None or not self.isVisible():
+            self._spinner.stop()
+            return
+        self._angle = (self._angle + SPIN_STEP) % 360
+        self._downloading_row.setIcon(0, self._spin_icon())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._downloading_row is not None:
+            self._spinner.start()
+
+    def _colors(self) -> tuple[QColor, QColor]:
+        color = self.palette().color(self.palette().ColorRole.Highlight)
+        faint = QColor(color)
+        faint.setAlphaF(0.35)
+        return color, faint
+
+    def _spin_icon(self) -> QIcon:
+        color, faint = self._colors()
+        return _ring_icon(color, faint, self._angle, self.devicePixelRatioF())
+
+    def _waiting_icon(self) -> QIcon:
+        if getattr(self, "_waiting", None) is None:
+            color, _ = self._colors()
+            self._waiting = _ring_icon(color, color, None, self.devicePixelRatioF())
+        return self._waiting
+
     def set_busy(self, busy: bool, text: str = ""):
-        """While podcasts are being refreshed or downloaded: one job at a time."""
+        """While podcasts are being refreshed or downloaded. More episodes can
+        still be clicked (they join the line); Refresh and Unsubscribe… wait."""
         self.status.setText(text)
         self.cancel_button.setVisible(busy)
         self._update_buttons()
@@ -193,13 +296,13 @@ class PodcastWindow(QDialog):
         if getattr(self, "_icon", None) is None:
             from luxtunes.ui import line_icons
             color = self.palette().color(self.palette().ColorRole.Highlight).name()
-            self._icon = line_icons.icon("download_circle", color, 18)
+            self._icon = line_icons.icon("download_circle", color, ICON_SIZE)
         return self._icon
 
     def _update_buttons(self):
         busy = self.window.podcasts_busy()
         shown = self._current_feed() is not None
-        self.download_all_button.setEnabled(bool(self._not_downloaded()) and not busy)
+        self.download_all_button.setEnabled(bool(self._waiting_to_start()))
         self.refresh_button.setEnabled(shown and not busy)
         self.unsubscribe_button.setEnabled(shown and not busy)
 
@@ -223,7 +326,7 @@ class PodcastWindow(QDialog):
         menu = QMenu(self)
         menu.addAction("Copy RSS Link", self._copy_link)
         menu.addAction("Download All", self._download_all).setEnabled(
-            bool(self._not_downloaded()) and not busy)
+            bool(self._waiting_to_start()))
         menu.addSeparator()
         menu.addAction("Unsubscribe…", self._unsubscribe).setEnabled(not busy)
         return menu
@@ -236,15 +339,20 @@ class PodcastWindow(QDialog):
     # ---- Doing -------------------------------------------------------------------------------
 
     def _clicked(self, item, column: int):
-        """A click on an episode's download circle downloads it."""
+        """A click on an episode's circle downloads it, or, waiting or
+        downloading, takes it off."""
         if column == 0:
-            self._download_episode(item)
+            self._download_episode(item, cancel=True)
 
-    def _download_episode(self, item):
+    def _download_episode(self, item, cancel: bool = False):
         if item is None or item.data(0, Qt.ItemDataRole.UserRole + 1):
             return                                    # in the library already
-        if not self.window.podcasts_busy():
-            self.window.download_episodes([item.data(0, Qt.ItemDataRole.UserRole)])
+        episode_id = item.data(0, Qt.ItemDataRole.UserRole)
+        if episode_id in self.window.queued_episodes():
+            if cancel:
+                self.window.cancel_episode(episode_id)
+            return
+        self.window.download_episodes([episode_id])
 
     def _not_downloaded(self) -> list[int]:
         """The shown podcast's episodes that aren't in the library."""
@@ -252,11 +360,16 @@ class PodcastWindow(QDialog):
                 for i in range(self.episode_list.topLevelItemCount())
                 if not self.episode_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 1)]
 
+    def _waiting_to_start(self) -> list[int]:
+        """Not in the library, and not waiting or downloading either."""
+        queued = self.window.queued_episodes()
+        return [e for e in self._not_downloaded() if e not in queued]
+
     def _download_all(self):
-        """Every episode of this podcast that isn't in the library, after saying
-        how much room they'll take."""
-        ids = self._not_downloaded()
-        if not ids or self.window.podcasts_busy():
+        """Every episode of this podcast that is not in the library (or already
+        in line), after saying how much room they will take."""
+        ids = self._waiting_to_start()
+        if not ids:
             return
         info = podcasts.feed(self.conn, self._current_feed()) or {}
         count = len(ids)

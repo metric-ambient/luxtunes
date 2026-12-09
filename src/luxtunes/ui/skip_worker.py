@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 
 class SkipWorker(QThread):
-    progress = Signal(int, int)               # episodes looked at, of how many
+    progress = Signal(int, int, str)          # episodes done, of how many, stage ("read", "compare")
     done = Signal(int, bool)                  # segments found (-1: stopped), stopped
 
     def __init__(self, db_path: str, parent=None):
@@ -31,7 +31,7 @@ class SkipWorker(QThread):
         conn = db.connect(self.db_path)
         try:
             found = podcast_skips.analyze(conn, find_program("ffmpeg"),
-                                          progress=lambda d, t: self.progress.emit(d, t),
+                                          progress=lambda d, t, stage: self.progress.emit(d, t, stage),
                                           stop=self._stop.is_set)
         except Exception:                      # never leave the window waiting
             log.exception("finding sponsor segments failed")

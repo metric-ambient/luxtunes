@@ -81,6 +81,8 @@ MAX_CONNECTIONS = 16               # served at once (more are closed)
 MAX_PAIRING_BODY = 16 * 1024
 MAX_EVENTS_BODY = 1024 * 1024
 MAX_EVENTS = 500
+MAX_LOG_BODY = 2 * 1024 * 1024
+MAX_LOG_CHARACTERS = 1_000_000      # a TV's log: kept as "TV log - <name>.txt" (Report a Problem)
 ART_SIZES = (64, 2048)
 CHUNK = 256 * 1024
 # A TV's player closes a download whenever it seeks, skips, or has read enough
@@ -485,7 +487,9 @@ def _read_only(db_path: str) -> sqlite3.Connection:
 
 def library_snapshot(conn: sqlite3.Connection) -> dict:
     """The library as the TV is sent it (without the version): items (no file
-    paths), playlists with their items in order, and playlist folders. The
+    paths; a podcast episode with sponsor segments also has "sponsor_segments",
+    [[start ms, end ms], ...], from core/podcast_skips.py), playlists with their
+    items in order, and playlist folders. The
     hidden Library list and the library sections of an imported library
     (distinguished_kind below 200: Music, Movies, TV Shows...) are left out;
     imported default smart playlists (200 and up) are ordinary playlists."""
@@ -493,11 +497,19 @@ def library_snapshot(conn: sqlite3.Connection) -> dict:
     existing = {row[1] for row in conn.execute("PRAGMA table_info(tracks)")}
     columns = [c for c in TRACK_COLUMNS if c in existing]
     has_art = "artwork_count" in existing
+    segments: dict[int, list] = {}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'podcast_skips'").fetchone():
+        for track_id, start, end in conn.execute(
+                "SELECT track_id, start_ms, end_ms FROM podcast_skips ORDER BY track_id, start_ms"):
+            segments.setdefault(track_id, []).append([start, end])
     items = []
     for row in conn.execute("SELECT * FROM tracks ORDER BY id"):
         item = {"id": row["persistent_id"]}
         item.update({c: row[c] for c in columns})
         item["artwork"] = (row["artwork_count"] != 0) if has_art else True
+        if row["id"] in segments and row["media_kind"] == "podcast":
+            item["sponsor_segments"] = segments[row["id"]]
         items.append(item)
     rows = conn.execute("SELECT id, persistent_id, name, is_smart, is_folder, "
                         "parent_persistent_id FROM playlists WHERE is_master = 0 "
@@ -560,7 +572,7 @@ def default_art(path: str, size: int) -> tuple[bytes, str] | None:
 EVENT_TYPES = ("play", "skip", "position", "rating")
 PLAYLIST_EVENTS = ("playlist_create", "playlist_add", "playlist_rename", "playlist_delete",
                    "playlist_remove")
-FEATURES = ("playlists", "playlist_edits")    # listed by hello: what the TV may send
+FEATURES = ("playlists", "playlist_edits", "log")   # listed by hello: what the TV may send
 MAX_PLAYLIST_NAME = 100
 MAX_PLAYLIST_ITEMS = 20_000
 
@@ -816,6 +828,17 @@ class _StreamHandler(_Handler):
     def do_POST(self):
         if self._not_paired():
             return
+        if self.path.split("?", 1)[0] == "/tv/v1/log":
+            body = self.read_json(MAX_LOG_BODY)
+            if body is None:
+                return
+            text = body.get("text")
+            if not isinstance(text, str) or len(text) > MAX_LOG_CHARACTERS:
+                self.send_json(400, {"error": "unreadable"})
+                return
+            saved = self.server.owner.receive_log(self.tv, text)
+            self.send_json(200 if saved else 500, {"saved": saved})
+            return
         if self.path.split("?", 1)[0] != "/tv/v1/events":
             self.send_json(404, {"error": "unknown"})
             return
@@ -1010,6 +1033,29 @@ class StreamServer:
         if fresh and self.on_events is not None:
             self.on_events(tv_id, fresh)
         return accepted
+
+    def receive_log(self, tv_id: str, text: str) -> bool:
+        """A TV's own log (sent when its viewer chooses to): kept, replacing the
+        one it sent before, beside the sync logs, for Help → Report a Problem…"""
+        from luxtunes.core import sync_log
+        from luxtunes.core.paths import make_private
+        folder = sync_log.folder_for(self.db_path)
+        if folder is None:
+            return False
+        name = clean_name(self.tvs().get(tv_id, {}).get("name")) or "TV"
+        safe = "".join(c if c.isalnum() or c in " -_." else "_" for c in name).strip()[:60]
+        path = folder / f"TV log - {safe or 'TV'}.txt"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            partial = path.with_suffix(".part")
+            partial.write_text(text, encoding="utf-8")
+            make_private(partial)
+            os.replace(partial, path)
+        except OSError as error:
+            log.warning("couldn't keep the TV's log: %s", error)
+            return False
+        log.info("TV streaming: a log from %s kept (%d characters)", name, len(text))
+        return True
 
     def playing(self, tv_id: str, item: str) -> None:
         if self.on_activity is not None:

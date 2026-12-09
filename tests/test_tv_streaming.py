@@ -463,7 +463,23 @@ def test_library_sections_are_not_sent_or_changed(songs):
 
 def test_hello_lists_the_playlist_features(streaming):
     status, _, data, _ = ask(streaming["port"], "GET", "/tv/v1/hello", streaming["tv"])
-    assert json.loads(data)["features"] == ["playlists", "playlist_edits"]
+    assert json.loads(data)["features"] == ["playlists", "playlist_edits", "log"]
+
+
+def test_a_tv_sends_its_log(streaming, tmp_path):
+    """POST /tv/v1/log: kept beside the sync logs as "TV log - <name>.txt", the
+    newest replacing the one before; too long or not text is refused."""
+    port, tv = streaming["port"], streaming["tv"]
+    status, _, data, _ = ask(port, "POST", "/tv/v1/log", tv, body={"text": "first\n"})
+    assert status == 200 and json.loads(data) == {"saved": True}
+    status, _, _, _ = ask(port, "POST", "/tv/v1/log", tv, body={"text": "second\n"})
+    kept = tmp_path / "Sync logs" / "TV log - Living Room TV.txt"
+    assert status == 200 and kept.read_text() == "second\n"
+    assert ask(port, "POST", "/tv/v1/log", tv, body={"text": 42})[0] == 400
+    assert ask(port, "POST", "/tv/v1/log", tv,
+               body={"text": "x" * (tv_streaming.MAX_LOG_CHARACTERS + 1)})[0] == 400
+    with pytest.raises((ssl.SSLError, ConnectionError, OSError)):
+        ask(port, "POST", "/tv/v1/log", streaming["other"], body={"text": "x"})   # not paired
 
 
 def test_a_tv_makes_a_playlist_and_adds_to_it(songs):
@@ -581,3 +597,30 @@ def test_unusable_playlist_events_are_not_counted(streaming):
     status, headers, data, _ = ask(port, "GET", "/tv/v1/library", tv)
     names = [p["name"] for p in json.loads(data)["playlists"]]
     assert "Friday" in names                                        # (the version changed)
+
+
+def test_sponsor_segments_and_gapless_albums_go_to_the_tv(songs):
+    """A podcast episode's sponsor segments come with it, in order; other items
+    have none. The gapless album mark comes with every item."""
+    conn = songs
+    conn.execute("INSERT INTO tracks (persistent_id, name, media_kind) "
+                 "VALUES ('BBBB000000000001', 'Episode 1', 'podcast')")
+    episode = conn.execute("SELECT id FROM tracks WHERE persistent_id = 'BBBB000000000001'"
+                           ).fetchone()[0]
+    song = conn.execute("SELECT id FROM tracks WHERE persistent_id = 'AAAA000000000001'"
+                        ).fetchone()[0]
+    conn.executemany("INSERT INTO podcast_skips (track_id, start_ms, end_ms, source) "
+                     "VALUES (?, ?, ?, 'repeat')",
+                     [(episode, 1800000, 1830000), (episode, 61000, 121500),
+                      (song, 1000, 2000)])
+    conn.execute("UPDATE tracks SET part_of_gapless_album = 1 WHERE id = ?", (song,))
+    conn.commit()
+    before = tv_streaming.snapshot_version(tv_streaming.library_snapshot(conn))
+    items = {i["id"]: i for i in tv_streaming.library_snapshot(conn)["items"]}
+    assert items["BBBB000000000001"]["sponsor_segments"] == [[61000, 121500],
+                                                             [1800000, 1830000]]
+    assert "sponsor_segments" not in items["AAAA000000000001"]          # not a podcast
+    assert items["AAAA000000000001"]["part_of_gapless_album"] == 1
+    conn.execute("DELETE FROM podcast_skips WHERE start_ms = 61000")
+    conn.commit()
+    assert tv_streaming.snapshot_version(tv_streaming.library_snapshot(conn)) != before

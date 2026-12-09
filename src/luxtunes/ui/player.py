@@ -13,7 +13,9 @@ Two QMediaPlayers ("decks") take turns, for Preferences → Playback:
   * Crossfade (1-15 s): the next song starts on the other deck that many
     seconds before this one ends; one fades out while the other fades in.
   * Gapless playback: the next song is loaded on the other deck a few seconds
-    early and starts the moment this one ends.
+    early and starts the moment this one ends. Also with crossfade on, between
+    two songs of the same album both marked "Part of a gapless album" (Get
+    Info), so a live album or a continuous mix is never faded.
 Neither happens around videos, with Repeat One, or when the next song can't
 be known in advance (a new shuffle pass). Sound Check scales each song's
 volume by its loudness correction (core/loudness.py).
@@ -40,6 +42,7 @@ SKIP_MIN_MS = 2_000
 SKIP_WINDOW_MS = 20_000
 # "Previous" restarts the current song if it has played longer than this.
 RESTART_THRESHOLD_MS = 3_000
+RESTART_SEEK_MS = 1000           # a jump this near 0:00 starts the episode over
 
 REPEAT_OFF, REPEAT_ALL, REPEAT_ONE = "off", "all", "one"
 
@@ -59,6 +62,17 @@ LONG_PAUSE_SECONDS = 30
 
 log = logging.getLogger(__name__)
 
+
+
+def gapless_pair(track: dict, following: dict) -> bool:
+    """Two songs of the same album, both marked "Part of a gapless album":
+    never crossfaded."""
+    if not (track.get("part_of_gapless_album") and following.get("part_of_gapless_album")):
+        return False
+    album = (track.get("album") or "").casefold()
+    artist = lambda t: (t.get("album_artist") or t.get("artist") or "").casefold()
+    return bool(album) and album == (following.get("album") or "").casefold() \
+        and artist(track) == artist(following)
 
 class Player(QObject):
     track_started = Signal(dict)
@@ -277,14 +291,18 @@ class Player(QObject):
         if self._current is None:
             return
         if self._player.position() > RESTART_THRESHOLD_MS or self._pos <= 0:
+            self.forget_segments()                  # from the start: a new play
             self._jump(self._start_of(self._current))
         else:
             self._start_at(self._pos - 1, step=-1)
 
     def seek(self, ms: int):
-        for segment in self.segments():
-            if segment[0] <= ms < segment[1]:
-                self._skips_done.add(segment)       # gone into on purpose: it plays
+        if ms < RESTART_SEEK_MS:
+            self.forget_segments()                  # back to the start: skipped again
+        else:
+            for segment in self.segments():
+                if segment[0] <= ms < segment[1]:
+                    self._skips_done.add(segment)   # gone into on purpose: it plays
         self._jump(ms)
 
     def segments(self) -> list[tuple[int, int]]:
@@ -304,7 +322,9 @@ class Player(QObject):
         return self._skips
 
     def forget_segments(self) -> None:
-        """The segments changed (found again): read them again for this episode."""
+        """Read the segments again, and skip each one again: they changed (found
+        again), or the episode starts over (played again, Previous, or a jump
+        back to its very start, before which nothing can be clicked)."""
         self._skips_track_id = None
 
     def _skip_segment(self, position: int) -> bool:
@@ -463,6 +483,7 @@ class Player(QObject):
         self._drop_transition()
         self._end_fade()
         self._current = track
+        self.forget_segments()                # a new play: every segment is skipped again
         self._heard.add(track.get("id"))
         self._last_position = 0
         self._ended = False
@@ -679,6 +700,8 @@ class Player(QObject):
         if choice is None or self._is_video(choice[2]):
             self._transition = {"none": True}        # play on as usual
             return
+        if fade_ms and gapless_pair(track, choice[2]):
+            fade_ms = 0                              # one album, played straight through
         deck, audio = self._spare()
         deck.stop()
         audio.setMuted(False)
@@ -787,6 +810,7 @@ class Player(QObject):
         self._set_loops(new_deck)
         fading_id = (self._current or {}).get("id")
         self._current = track
+        self.forget_segments()                # a new play: every segment is skipped again
         self._heard.add(track.get("id"))
         self._last_position = 0
         self._ended = False

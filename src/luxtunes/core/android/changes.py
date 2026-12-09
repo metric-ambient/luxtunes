@@ -24,7 +24,10 @@ Format version 2 (version 1 files are still read the same way):
      "library_name": "...",                                              (optional)
      "radio_mixes": [{"id", "action": "create"|"update"|"delete", "name",
                       "kind": "song"|"album"|"artist", "seed": track id,
-                      "discover": 0|1}]}                                 (optional)
+                      "discover": 0|1}],                                 (optional)
+     "podcast_skips": [{"id", "version",
+                        "segments": [{"start_ms", "end_ms",
+                                      "source": "chapter"|"repeat"}]}]}  (optional)
 
 A track's "position" (milliseconds, optional) is where you stopped in a
 podcast, audiobook or other item that remembers its place, sent when it
@@ -55,6 +58,10 @@ and the episode's guid in it, so it counts as downloaded here too.
 podcast_subscriptions are podcasts subscribed to or unsubscribed from on the
 phone (see sync._apply_phone_subscriptions); the phone sends them until a
 library.db shows them done.
+podcast_skips are the sponsor segments the phone found in episodes it
+downloaded, looked through with the rules of `version` (see
+core/podcast_skips.py and podcast_skips.take_from_phone); each is sent once
+and emptied at the sync, taken or not.
 
 Tracks merge with the same rules as an iPod's play counts. Playlists are only
 applied when the file was made against this library, only to playlists
@@ -147,6 +154,14 @@ class AddedTrack:
 
 
 @dataclass
+class SponsorScan:
+    id: str                                       # the episode's persistent id
+    version: int                                  # the rules it was looked through with
+    segments: list = field(default_factory=list)  # (start ms, end ms, "chapter"|"repeat")
+    raw: dict = field(default_factory=dict)
+
+
+@dataclass
 class Subscription:
     url: str                                      # the feed's address (https://)
     action: str                                   # "subscribe" or "unsubscribe"
@@ -178,6 +193,8 @@ class PhoneChanges:
     subscriptions: list[Subscription] = field(default_factory=list)
     positions: dict = field(default_factory=dict)  # persistent id -> where you stopped (ms)
     podcast_settings: tuple | None = None          # (unplayed days, played days), None = never
+    sponsor_scans: list[SponsorScan] = field(default_factory=list)
+    raw_sponsor_scans: list = field(default_factory=list)  # every entry read, usable or not
     raw_podcast_settings: object = None
     problems: list[str] = field(default_factory=list)
 
@@ -383,6 +400,33 @@ def _subscription(entry, problems: list[str]) -> Subscription | None:
     return None
 
 
+SEGMENTS_MAX = 200                    # in one episode: more is not an episode's ads
+SEGMENT_SOURCES = ("chapter", "repeat")
+
+
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _sponsor_scan(entry, problems: list[str]) -> SponsorScan | None:
+    """One episode's sponsor segments, as the phone found them."""
+    if not isinstance(entry, dict) or not ID.match(str(entry.get("id") or "")) \
+            or not _whole(entry.get("version")) or entry["version"] < 1 \
+            or not isinstance(entry.get("segments"), list) \
+            or len(entry["segments"]) > SEGMENTS_MAX:
+        problems.append("Sponsor segments from the phone could not be read for one episode.")
+        return None
+    segments = []
+    for part in entry["segments"]:
+        if not isinstance(part, dict):
+            continue
+        start, end = part.get("start_ms"), part.get("end_ms")
+        if _whole(start) and _whole(end) and 0 <= start < end <= POSITION_MAX:
+            source = part.get("source") if part.get("source") in SEGMENT_SOURCES else "repeat"
+            segments.append((start, end, source))
+    return SponsorScan(str(entry["id"]).upper(), entry["version"], sorted(segments), entry)
+
+
 def _edited(entry, problems: list[str]) -> EditedTrack | None:
     """One song's details changed on the phone (only the known fields; their
     values are checked when they're applied)."""
@@ -500,6 +544,14 @@ def read(root: Path) -> PhoneChanges:
         item = _subscription(entry, result.problems)
         if item is not None:
             result.subscriptions.append(item)
+    scans = data.get("podcast_skips") or []
+    seen = set()
+    for entry in scans if isinstance(scans, list) else []:
+        result.raw_sponsor_scans.append(entry)
+        item = _sponsor_scan(entry, result.problems)
+        if item is not None and item.id not in seen:            # one entry per episode
+            seen.add(item.id)
+            result.sponsor_scans.append(item)
     edited = data.get("edited_tracks") or []
     seen = set()
     for entry in edited if isinstance(edited, list) else []:
@@ -830,6 +882,15 @@ def emptied(merged: PhoneChanges, now_text: str | None) -> dict:
              and json.dumps(e, sort_keys=True) not in taken] if isinstance(subs, list) else []
     if newer:
         empty["podcast_subscriptions"] = newer
+    # Sponsor segments the phone found after the file was read stay for next
+    # time (the ones read go, also those not taken: sending them again would
+    # not change that).
+    taken = {json.dumps(e, sort_keys=True) for e in merged.raw_sponsor_scans}
+    scans = data.get("podcast_skips")
+    newer = [e for e in scans if isinstance(e, dict)
+             and json.dumps(e, sort_keys=True) not in taken] if isinstance(scans, list) else []
+    if newer:
+        empty["podcast_skips"] = newer
     # An equalizer the phone wrote after the one taken stays for next time.
     if "equalizer" in data and json.dumps(data["equalizer"], sort_keys=True) != \
             json.dumps(merged.raw_equalizer, sort_keys=True):

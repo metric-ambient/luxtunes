@@ -51,7 +51,7 @@ lacked the smart playlist rules, the extra song details, and the reference table
 
 | Table | Columns |
 |---|---|
-| `info` | `key`, `value`: `format_version` (now `2`), `library_id`, `library_name`, `library_name_declined` (only after a rename from the phone was turned down), `luxtunes_version`, `synced_at`, `equalizer_on`, `equalizer_preset`, `equalizer_from_phone` |
+| `info` | `key`, `value`: `format_version` (now `2`), `library_id`, `library_name`, `library_name_declined` (only after a rename from the phone was turned down), `luxtunes_version`, `synced_at`, `equalizer_on`, `equalizer_preset`, `equalizer_from_phone`, `podcast_skips`, `podcast_skips_version` (see Sponsor segments) |
 | `tracks` | `id`, `path`, `artwork`, then the song details below |
 | `playlists` | `id`, `name`, `is_smart`, `position` (sidebar order), `file` (its .m3u8, relative to `LuxTunes`), `smart_info`, `smart_criteria`, `folder_id` (the folder it's in, or empty) |
 | `playlist_folders` | `id`, `name`, `parent_id` (the folder it's in, or empty), `position` (A-Z) |
@@ -62,6 +62,8 @@ lacked the smart playlist rules, the extra song details, and the reference table
 | `podcast_feeds` | `url`, `title`, `author`, `description`, `image_url`, `added` (LuxTunes 0.9.8 and newer) |
 | `podcast_episodes` | `feed_url`, `guid`, `title`, `description`, `url`, `published`, `size`, `duration` (ms), `track_id` (the episode's `id` when it's in the library, else empty), `plays`, `position` (ms: where you stopped), `removed` (when Podcast Settings removed it, else empty) (the last three from LuxTunes 0.9.9) |
 | `radio_mixes` | `persistent_id`, `name`, `kind`, `seed`, `discover`, `date_modified` (LuxTunes 0.9.12 and newer; see Saved Radio Mixes) |
+| `podcast_analysis` | `track_id`, `version` (LuxTunes 1.0.0 and newer; see Sponsor segments) |
+| `podcast_skips` | `track_id`, `start_ms`, `end_ms`, `source` (`chapter` or `repeat`) (LuxTunes 1.0.0 and newer; see Sponsor segments) |
 
 - `id` is the song's persistent ID: 16 hexadecimal digits that never change for that
   song. Use it to match songs between syncs and in `changes.json`.
@@ -71,6 +73,26 @@ lacked the smart playlist rules, the extra song details, and the reference table
   from a different library and stored plays should not be carried over.
 - `playlist_items` lists only songs that are on the phone, also for smart playlists
   (their current songs, so players that don't understand rules still work).
+
+### Sponsor segments
+
+Added in LuxTunes 1.0.0, within format version 2 (`info.podcast_skips` is `1`). LuxTunes looks through
+podcast episodes on the computer for sponsor segments: chapters titled as ads, and audio
+that repeats across episodes. `podcast_analysis` lists the episodes on the phone that it
+has looked through, and `podcast_skips` their segments, in milliseconds from the start of
+the episode. An episode in `podcast_analysis` with no rows in `podcast_skips` has no
+sponsor segments; an episode not in `podcast_analysis` has not been looked through yet.
+A player does not need to look through those episodes itself.
+
+An episode downloaded on the phone can be looked through there, with the rules of
+`info.podcast_skips_version` (see `podcast_skips` in changes.json, below), so its
+segments are skipped before it ever reaches the computer. LuxTunes takes the result, and
+from then on the episode is in `podcast_analysis` like any other. When LuxTunes looks
+through its episodes again later, it compares that one too, against every episode it
+has.
+
+When skipping is on, a player jumps from `start_ms` to `end_ms` when playback reaches a
+segment, once each time the episode is played; a segment you seek into on purpose plays.
 
 ### Saved Radio Mixes
 
@@ -171,7 +193,9 @@ separated by semicolons only, since a comma or "&" can be part of a name ("Tyler
 Creator"); 0.9.0 and 0.9.1 separated them with commas), `artists` (from LuxTunes 0.9.2:
 each artist of a song by several, e.g. "Lümen; Grayfield", separated by semicolons, while `artist` keeps
 the text shown, "Lümen & Grayfield"; browsing by artist files the song under each name;
-NULL when the song is just by its `artist`), `show`, `season`,
+NULL when the song is just by its `artist`), `part_of_gapless_album` (from LuxTunes 1.0.0: 1 when Get Info's
+"Part of a gapless album" is checked: with crossfade on, a player plays the next song of
+the same album straight on, with no fade, when it is marked too), `show`, `season`,
 `episode_number`, the `sort_*` names, `enabled`, `bpm`, `kind` (e.g. "MPEG audio file")
 and `purchased`. That's every detail a smart playlist rule can test. Dates are UTC,
 written as `YYYY-MM-DDTHH:MM:SSZ`.
@@ -212,7 +236,8 @@ taken, unless the phone wrote a newer one meanwhile.
 Optional `"added_tracks"` and `"edited_tracks"` keys (LuxTunes 0.8.2 and newer) list songs
 added on the phone and song details edited there; see below. An optional
 `"podcast_subscriptions"` key (LuxTunes 0.9.8 and newer) lists podcasts subscribed to or
-unsubscribed from on the phone.
+unsubscribed from on the phone. An optional `"podcast_skips"` key lists sponsor segments
+found on the phone; see below.
 
 An optional `"library_name"` key (LuxTunes 0.9.4 and newer) is the library renamed on the
 phone, for example `"library_name": "Lantern Valley"`. Spaces are tidied (trimmed, runs of
@@ -350,6 +375,28 @@ when the player knows them, the feed and the episode's `guid` from the feed:
   `bookmark_time`; 0 means back at the start.
 - Every field except `id` may be left out. Tracks merge whatever `library_id` says
   (they're matched by ID).
+
+### podcast_skips
+
+```json
+"podcast_skips": [
+  {"id": "2B3C4D5E6F708192", "version": 1,
+   "segments": [{"start_ms": 61000, "end_ms": 121500, "source": "repeat"},
+                {"start_ms": 1800000, "end_ms": 1830000, "source": "chapter"}]}
+]
+```
+
+Sponsor segments found on the device (when `info.podcast_skips` is `1`), one entry per
+episode, usually for episodes downloaded there (`added_tracks` of kind `podcast`).
+`version` is the rules the episode was looked through with; LuxTunes takes the entry only
+when it equals `info.podcast_skips_version`, and only when it has not looked through that
+episode itself (its own result compares more episodes, so it wins). `segments` may be
+empty: the episode has none. `source` is `chapter` (a chapter titled as an ad) or
+`repeat` (audio heard in other episodes). Taken after `added_tracks`, so it can name an
+episode added in the same file. Each entry is sent once: the file is emptied of it at the
+sync, taken or not. An entry that can't be read is listed in the sync's problems. A
+different `library_id` skips the section. Either way, the next `library.db` has the
+episode's segments as LuxTunes keeps them.
 
 ### podcast_settings
 

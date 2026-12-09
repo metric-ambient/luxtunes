@@ -1555,6 +1555,62 @@ def test_places_and_podcast_settings_from_the_phone(tmp_path):
     assert merged.podcast_settings is None and merged.problems
 
 
+def test_sponsor_segments_go_to_the_phone_and_come_back(tmp_path):
+    """library.db carries the sponsor segments of the episodes on the phone
+    (and which were looked through); segments the phone found in an episode
+    it downloaded are taken, unless this computer looked through it itself."""
+    import json as json_
+
+    from luxtunes.core import podcast_skips
+    from luxtunes.core.android import changes as phone_changes
+    conn = small_library(tmp_path)
+    conn.execute("UPDATE tracks SET size = 1000 WHERE id = 1")
+    conn.execute("INSERT INTO podcast_skips (track_id, start_ms, end_ms, source) "
+                 "VALUES (1, 1000, 31000, 'repeat')")
+    conn.execute("INSERT INTO podcast_analysis (track_id, version, file_size) VALUES (1, ?, 1000)",
+                 (podcast_skips.VERSION,))
+    conn.commit()
+    phone = fake_phone(tmp_path)
+    run(conn, phone)
+    with _db(_phone_root(tmp_path)) as out:
+        info = dict(out.execute("SELECT key, value FROM info"))
+        assert info["podcast_skips"] == "1"
+        assert info["podcast_skips_version"] == str(podcast_skips.VERSION)
+        assert out.execute("SELECT * FROM podcast_skips").fetchall() == \
+            [("ABCDEF0000000000", 1000, 31000, "repeat")]
+        assert out.execute("SELECT * FROM podcast_analysis").fetchall() == \
+            [("ABCDEF0000000000", podcast_skips.VERSION)]
+    # From the phone: an episode it downloaded, one looked through here (kept
+    # as it is), one with other rules, and one that cannot be read.
+    conn.execute("UPDATE tracks SET media_kind = 'podcast' WHERE id = 1")
+    conn.execute("INSERT INTO tracks (persistent_id, name, media_kind, size) "
+                 "VALUES ('00000000000000C1', 'Phone Episode', 'podcast', 500)")
+    conn.commit()
+    lid = sync.library_id(conn)
+    data = {"version": 2, "library_id": lid, "podcast_skips": [
+        {"id": "00000000000000C1", "version": podcast_skips.VERSION,
+         "segments": [{"start_ms": 5000, "end_ms": 65000, "source": "chapter"},
+                      {"start_ms": 9, "end_ms": 2}]},
+        {"id": "ABCDEF0000000000", "version": podcast_skips.VERSION, "segments": []},
+        {"id": "00000000000000C1", "version": podcast_skips.VERSION + 1, "segments": []},
+        {"id": "not an id", "version": 1, "segments": []}]}
+    (tmp_path / "changes.json").write_text(json_.dumps(data))
+    merged = phone_changes.read(tmp_path)
+    assert len(merged.sponsor_scans) == 2 and merged.problems
+    sync._apply_phone_sponsor_segments(conn, merged)
+    track = conn.execute("SELECT id FROM tracks WHERE persistent_id = '00000000000000C1'"
+                         ).fetchone()[0]
+    assert podcast_skips.segments(conn, track) == [(5000, 65000)]
+    assert podcast_skips.segments(conn, 1) == [(1000, 31000)]
+    assert tuple(conn.execute("SELECT version, file_size FROM podcast_analysis WHERE track_id = ?",
+                        (track,)).fetchone()) == (podcast_skips.VERSION, 500)
+    # Found again on the phone after the file was read: kept for next time.
+    later = dict(data, podcast_skips=data["podcast_skips"] + [
+        {"id": "00000000000000C2", "version": 1, "segments": []}])
+    left = phone_changes.emptied(merged, json_.dumps(later))
+    assert [e["id"] for e in left["podcast_skips"]] == ["00000000000000C2"]
+
+
 def test_playlist_folders_go_to_the_phone_and_come_back(tmp_path):
     """library.db lists the folders and which folder each playlist is in; the
     phone can make, rename, move and delete folders, and put playlists in them."""

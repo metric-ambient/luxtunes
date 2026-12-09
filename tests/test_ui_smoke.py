@@ -2635,6 +2635,68 @@ def test_the_next_song_is_known_in_advance(window):
         player._context, player._order, player._pos = [], [], -1
 
 
+def test_gapless_album_songs_are_never_crossfaded(window, monkeypatch):
+    """With crossfade on, the next song of the same album, both marked "Part of
+    a gapless album", is readied with no fade: it starts as this one ends."""
+    from luxtunes.ui import player as player_module
+    from luxtunes.ui.player import gapless_pair
+    one = {"id": 1, "album": "Live Set", "artist": "Example Band", "part_of_gapless_album": 1,
+           "location": "/one.mp3"}
+    two = dict(one, id=2, location="/two.mp3")
+    assert gapless_pair(one, two)
+    assert not gapless_pair(one, dict(two, part_of_gapless_album=0))
+    assert not gapless_pair(one, dict(two, album="Another Album"))
+    assert not gapless_pair(one, dict(two, artist="Other Band"))
+    assert not gapless_pair(dict(one, album=""), dict(two, album=""))
+    player = window.player
+    monkeypatch.setattr(player, "crossfade_seconds", 6)
+    monkeypatch.setattr(player, "_current", one)
+    monkeypatch.setattr(player, "_transition", None)
+    monkeypatch.setattr(player, "_ended", False)
+    for following, fade_at in ((two, None), (dict(two, album="Another Album"), 300_000 - 6000)):
+        player._transition = None
+        monkeypatch.setattr(player, "_peek_next", lambda f=following: ("order", 1, f))
+        player._maybe_prepare_next(299_000, 300_000)
+        assert player._transition["fade_at"] == fade_at
+        player._drop_transition()
+    player._transition = None
+
+
+def test_report_a_problem(window, monkeypatch, tmp_path):
+    """Help → Report a Problem…: the report shows with the library's names taken
+    out; Copy copies it; E-mail… saves it and hands it to the e-mail program."""
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from luxtunes.core import report, sync_log
+    from luxtunes.ui import report_dialog
+    from luxtunes.ui.report_dialog import ReportDialog
+    folder = tmp_path / "Sync logs"
+    folder.mkdir()
+    name = window.model.visible_tracks()[0]["name"]
+    (folder / "LuxTunes log.txt").write_text(f"starting '{name}'\n")
+    monkeypatch.setattr(sync_log, "folder_of", lambda conn: folder)
+    assert any(item.text() == "Report a Problem…" for menu in window.menuBar().actions()
+               if menu.menu() for item in menu.menu().actions())
+    dialog = ReportDialog(window.conn, window)
+    shown = dialog.preview.toPlainText()
+    assert "starting '<name>'" in shown and name not in shown.split("=====", 1)[1]
+    dialog._copy()
+    assert QApplication.clipboard().text() == dialog.text()
+    sent, opened, told = [], [], []
+    monkeypatch.setattr(report_dialog.shutil, "which", lambda name: "/usr/bin/xdg-email")
+    monkeypatch.setattr(report_dialog.sys, "platform", "linux")
+    monkeypatch.setattr(report_dialog.subprocess, "Popen", lambda args: sent.append(args))
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(url)))
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a: told.append(a[2])))
+    dialog._email()
+    [args] = sent
+    attached = args[args.index("--attach") + 1]
+    assert args[-1] == report.ADDRESS and open(attached).read() == dialog.text()
+    assert "attached" in told[0]
+    dialog.close()
+
+
 def test_restore_from_backup(window, monkeypatch):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
 
@@ -3256,6 +3318,71 @@ def test_podcast_settings_and_download_all(window, monkeypatch):
     pods.close()
 
 
+def test_episode_downloads_queue_and_cancel_one_at_a_time(window, monkeypatch):
+    """All Episodes: circles clicked while one downloads join the line (asked
+    once); clicking a waiting or downloading episode takes just that one off."""
+    import threading
+    import time
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from luxtunes.core import podcasts
+    feed = podcasts.Feed(url="https://example.org/queue.xml", title="Queue Show")
+    feed.episodes = [podcasts.Episode(guid=f"q{i}", title=f"Part {i}",
+                                      url=f"https://example.org/q{i}.mp3",
+                                      published=f"2026-02-0{i}T00:00:00Z") for i in (1, 2, 3)]
+    feed_id, _ = podcasts.save_feed(window.conn, feed)
+    gate = threading.Event()
+
+    def download(url, target, approved=False, stop=None, progress=None):
+        while not gate.is_set():
+            if stop.is_set():
+                raise InterruptedError
+            time.sleep(0.01)
+        return target
+    added, approvals = [], []
+    monkeypatch.setattr(podcasts, "download_episode", download)
+    monkeypatch.setattr(podcasts, "add_downloaded",
+                        lambda conn, episode_id, path, cover=None: added.append(episode_id) or 1)
+    monkeypatch.setattr(window, "_approve_podcasts", lambda q: approvals.append(q) or True)
+    monkeypatch.setattr(window, "_find_sponsor_segments", lambda: None)
+
+    def wait_for(test):
+        end = time.monotonic() + 10
+        while not test() and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        assert test()
+    window._show_podcast_window()
+    QApplication.processEvents()
+    pods = window._podcast_window
+    pods.feed_list.setCurrentRow([pods.feed_list.item(i).data(Qt.ItemDataRole.UserRole)
+                                  for i in range(pods.feed_list.count())].index(feed_id))
+    rows = {pods.episode_list.topLevelItem(i).text(1): pods.episode_list.topLevelItem(i)
+            for i in range(pods.episode_list.topLevelItemCount())}
+    ids = {name: row.data(0, Qt.ItemDataRole.UserRole) for name, row in rows.items()}
+    pods._clicked(rows["Part 1"], 0)
+    wait_for(lambda: window.episode_downloading() == ids["Part 1"])
+    pods._clicked(rows["Part 2"], 0)                     # these join the line
+    pods._clicked(rows["Part 3"], 0)
+    assert len(approvals) == 1
+    assert window.queued_episodes() == set(ids.values())
+    assert rows["Part 1"].toolTip(0) == "Downloading. Click to cancel."
+    assert rows["Part 2"].toolTip(0) == "Waiting to download. Click to cancel."
+    assert pods._spinner.isActive() and not pods.download_all_button.isEnabled()
+    pods._clicked(rows["Part 2"], 0)                     # waiting: taken off
+    assert ids["Part 2"] not in window.queued_episodes()
+    assert rows["Part 2"].toolTip(0).startswith("Download this episode")
+    pods._clicked(rows["Part 1"], 0)                     # downloading: stopped, next one starts
+    wait_for(lambda: window.episode_downloading() == ids["Part 3"])
+    gate.set()
+    wait_for(lambda: not window.podcasts_busy())
+    assert added == [ids["Part 3"]]
+    assert not pods._spinner.isActive()
+    pods.close()
+
+
 def test_a_phone_connecting_over_wifi_shows_its_page(window, tmp_path, monkeypatch):
     """Connect Only or Sync Now on the phone: its page shows here at once."""
     from PySide6.QtWidgets import QApplication
@@ -3871,10 +3998,19 @@ def test_new_podcast_episodes_show_on_the_podcasts_tab(window, monkeypatch):
     assert tab.count == 0 and window.model.new_ids == {101, 102, 104}
     window.show_source(SOURCE_PODCASTS)                 # shown again: the dots stay
     assert window.model.new_ids == {101, 102, 104}
+    window._episode_seen(102)                           # played: its dot goes
+    assert window.model.new_ids == {101, 104}
     window.show_source(SOURCE_MUSIC)                    # another screen: gone
     assert window.model.new_ids == set()
     window.show_source(SOURCE_PODCASTS)
     assert window.model.new_ids == set()
+    window.show_source(SOURCE_MUSIC)                    # played before Podcasts is shown:
+    window._on_episode_downloaded(5, "/podcasts/four.mp3", None, "")   # not counted any more
+    window._on_episode_downloaded(6, "/podcasts/five.mp3", None, "")
+    window._episode_seen(105)
+    assert tab.count == 1
+    window.show_source(SOURCE_PODCASTS)
+    assert window.model.new_ids == {106}
 
 
 def test_the_position_bar_jumps_only_when_let_go(window, monkeypatch):
@@ -4021,6 +4157,19 @@ def test_sponsor_segments_are_skipped_once(window, monkeypatch):
     assert not player._skip_segment(15_000)                  # once per play
     player.seek(95_000)                                      # gone into on purpose
     assert not player._skip_segment(96_000)
+    # Back to 0:00 (the position bar, or Previous): the episode starts over, so
+    # a segment at its very start is skipped again.
+    player.skips_for = lambda track: [(0, 40_000), (90_000, 120_000)]
+    player.forget_segments()
+    assert player._skip_segment(500)
+    jumps.clear()
+    player.seek(0)
+    assert player._skip_segment(0) and jumps == [0, 40_000]
+    assert not player._skip_segment(300)
+    jumps.clear()
+    player._pos = -1                                         # (first in its list)
+    player.previous()                                        # Previous: back to the start
+    assert player._skip_segment(0) and jumps == [0, 40_000]
     player._current = {"id": 778, "media_kind": "music", "name": "Song"}
     assert player.segments() == [] and not player._skip_segment(12_000)
     player._current = {"id": 779, "media_kind": "podcast", "name": "Other"}
@@ -4033,5 +4182,31 @@ def test_sponsor_segments_are_skipped_once(window, monkeypatch):
     dialog.skip_sponsors.setChecked(False)
     dialog._save()
     assert appearance(window.settings)["skip_sponsors"] is False
+    # Turned off: a search under way stops, and no new one starts.
+    class Search:
+        stopped = False
+
+        def stop(self):
+            self.stopped = True
+    search = Search()
+    window._skip_worker = search
+    window.activity.start_task("skips", "Analyzing podcast sponsor segments", "Starting…", "Stop")
     window._apply_appearance()
-    assert window.player.skip_sponsors is False
+    assert window.player.skip_sponsors is False and search.stopped
+    window._on_sponsor_segments_found(-1, True)
+    assert window._skip_worker is None
+    from luxtunes.core import podcast_skips
+    from luxtunes.ui import skip_worker
+    started = []
+    monkeypatch.setattr(podcast_skips, "needs_work", lambda conn: True)
+    monkeypatch.setattr(skip_worker.SkipWorker, "start", lambda self: started.append(self))
+    window._find_sponsor_segments()
+    assert started == []
+    # Turned on again: the episodes not looked through yet are.
+    dialog = PreferencesDialog(window.conn, window, window.settings)
+    dialog.skip_sponsors.setChecked(True)
+    dialog._save()
+    window._apply_appearance()
+    window._find_sponsor_segments()                          # (what the timer calls)
+    assert len(started) == 1
+    window._skip_worker = None

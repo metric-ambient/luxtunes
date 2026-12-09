@@ -131,7 +131,9 @@ off.</li>
 <ul>
 <li>Songs play one after another with no gap between them.</li>
 <li><b>Crossfade songs</b> (1 to 15 seconds): the next song fades in as the current one
-fades out instead.</li>
+fades out instead. Songs of an album marked <b>Part of a gapless album</b> (in Get Info,
+under Options) still play straight on into each other, so live albums and mixes are not
+faded.</li>
 <li><b>Sound Check</b> plays songs at about the same volume. The first time, LuxTunes checks
 your songs in the background.</li>
 <li>None of these apply to movies and TV shows, or while Repeat One is on.</li>
@@ -386,13 +388,16 @@ All</b> goes back.</li>
 Episodes…</b>, and <b>Settings…</b>. The same four are in <b>File → Podcasts</b>.</li>
 <li>A number on the <b>Podcasts</b> tab says how many new episodes were downloaded since you
 last opened it. It goes away when you open the tab, and the new episodes have a dot by
-their name until you go to another screen.</li>
+their name until you go to another screen. Playing a new episode takes its dot away too.</li>
 <li><b>Subscribe…</b>: paste the podcast's feed address (the "RSS" link on its website). No
 account is needed. Its newest episode is downloaded.</li>
 <li><b>Refresh</b> checks every podcast for new episodes and downloads them. While it works,
 it becomes <b>Cancel</b>.</li>
 <li><b>All Episodes…</b> lists every episode each podcast offers. Click the download circle in
-front of an episode to download it, or <b>Download All</b>. <b>Refresh</b> there checks just the
+front of an episode to download it, or <b>Download All</b>. Click as many circles as you like:
+each episode waits its turn, with a spinning circle on the one downloading. Click an episode's
+spinning or waiting circle to cancel just that one, or <b>Cancel</b> to stop them all.
+<b>Refresh</b> there checks just the
 podcast shown, and <b>Unsubscribe…</b> stops its new episodes (your downloaded episodes stay).
 Right-click a podcast for <b>Copy RSS Link</b>, <b>Download All</b>, and
 <b>Unsubscribe…</b>.</li>
@@ -406,7 +411,8 @@ settings, kept the same by syncing.</li>
 and ads that repeat across your episodes (the same audio in another episode, or on another
 show). LuxTunes finds them on your computer after episodes download. Skipped parts are shaded
 on the position bar; click inside one to hear it. A show's own theme, which repeats at the
-start or end of its episodes, is kept. Turn this off in Preferences → Playback.</li>
+start or end of its episodes, is kept. Turn this off in Preferences → Playback: LuxTunes then
+stops looking for them, and turning it back on looks through the episodes it has not done yet.</li>
 </ul>"""),
 
     ("Updates", "Getting new versions of LuxTunes", """
@@ -414,6 +420,19 @@ start or end of its episodes, is kept. Turn this off in Preferences → Playback
 <li><b>Help → Check for Updates…</b> looks for a new version and offers to install it.</li>
 <li>To check each time LuxTunes starts, tick <i>Check for updates when LuxTunes starts</i> in
 Preferences → Network. It still asks before installing.</li>
+</ul>"""),
+
+    ("Reporting a problem", "Send your logs to the developer", """
+<ul>
+<li><b>Help → Report a Problem…</b> gathers LuxTunes' logs into one report: the LuxTunes log,
+the crash log, the newest sync logs, and logs sent by your TVs. Choose which to include, and
+say what happened if you like.</li>
+<li>Before the report is shown, your song, artist, album, podcast, and playlist names, the
+names and serial numbers of your devices, file paths, this computer's name, your user name,
+and network addresses are replaced. What you see is exactly what is sent.</li>
+<li><b>E-mail…</b> opens your e-mail program to send it to the developer. You can also
+<b>Copy</b> it, or <b>Save…</b> it to attach to a report on GitHub.</li>
+<li>Nothing is sent by itself: only what you send from your e-mail program.</li>
 </ul>"""),
 
     ("Network and privacy", "What LuxTunes sends, and what it accepts", """

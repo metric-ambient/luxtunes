@@ -67,6 +67,28 @@ def test_repeated_audio_is_found_and_the_theme_is_kept():
     assert near(fourth, 40, 60) and len(fourth) == 1               # found on another show
 
 
+def test_an_ad_read_straight_after_the_theme_is_skipped():
+    """The same ad right after the theme in some episodes, later on in another:
+    skipped in all of them, and the theme is still kept."""
+    episodes = {}
+    for number in range(1, 7):
+        inserts = [(0, THEME)]
+        if number <= 3:
+            inserts.append((0, AD))                       # straight after the theme
+        elif number == 4:
+            inserts.append((100, AD))
+        episodes[number] = episode(number, inserts)
+    prints = {number: ps.fingerprint(audio) for number, audio in episodes.items()}
+
+    def segments(number):
+        others = [(prints[o], True) for o in prints if o != number]
+        return ps.repeated_segments(prints[number], others, len(episodes[number]) / RATE)
+    for number in (1, 2, 3):
+        assert near(segments(number), 15, 40) and len(segments(number)) == 1
+    assert near(segments(4), 115, 140) and len(segments(4)) == 1
+    assert segments(5) == [] and segments(6) == []        # only the theme
+
+
 def test_unrelated_episodes_share_nothing():
     a, b = ps.fingerprint(noise(240, 11)), ps.fingerprint(noise(240, 12))
     assert ps.repeated_segments(a, [(b, True)], 240) == []
@@ -125,3 +147,35 @@ def test_the_library_keeps_each_episodes_segments(tmp_path, monkeypatch):
 
 def test_merge():
     assert ps.merge([(0, 1000), (1500, 3000), (10000, 12000)]) == [(0, 3000), (10000, 12000)]
+
+
+def test_analyze_saves_as_it_goes_and_reports_both_stages(tmp_path, monkeypatch):
+    """Each episode is saved in its own short write (another connection can
+    write in between), and progress names the stage."""
+    import sqlite3
+
+    from luxtunes.core import db
+    path = tmp_path / "library.db"
+    conn = db.connect(path)
+    for i in range(3):
+        conn.execute("INSERT INTO tracks (persistent_id, name, album, media_kind, total_time, "
+                     "size, location) VALUES (?, ?, 'Show', 'podcast', 600000, 1000, ?)",
+                     (f"00000000000000A{i}", f"E{i}", f"/no/e{i}.mp3"))
+    conn.commit()
+    monkeypatch.setattr(ps, "cache_folder", lambda: tmp_path / "prints")
+    rng = np.random.default_rng(3)
+    monkeypatch.setattr(ps, "fingerprint_file",
+                        lambda ffmpeg, location: rng.integers(0, 2**32, 4000, dtype=np.uint32))
+    monkeypatch.setattr("luxtunes.core.paths.find_file", lambda location: location)
+    other = sqlite3.connect(path, timeout=0)
+    stages, writes = [], []
+
+    def progress(done, total, stage):
+        stages.append(stage)
+        if stage == "compare":                    # the library is free between episodes
+            other.execute("UPDATE tracks SET bookmark_time = ? WHERE id = 1", (done,))
+            other.commit()
+            writes.append(done)
+    assert ps.analyze(conn, "ffmpeg", progress) == 0
+    assert stages == ["read"] * 3 + ["compare"] * 3 and writes == [0, 1, 2]
+    assert not ps.needs_work(conn)
