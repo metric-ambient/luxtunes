@@ -290,6 +290,9 @@ the ticked rows.</li>
 original iPods, not the iPod touch. An iPod nano 5th generation must have been synced with
 iTunes once.</li>
 <li>Play counts and ratings from the iPod come back to your library.</li>
+<li><b>Gapless playback:</b> MP3 and AAC songs go over with the details the iPod needs to
+play them back to back with no gap. An MP3 has them only if its encoder wrote them (LAME and
+FFmpeg do). Songs already on the iPod get them on the next sync.</li>
 <li><b>An iPod from another computer?</b> LuxTunes offers to copy its songs into your
 library. Do this before syncing, since a sync removes songs that aren't in your library. To
 do it later: <b>⋯</b> at the bottom right of the iPod's page → <b>Add Songs to
@@ -312,7 +315,9 @@ iPod's Summary. Removing LuxTunes removes it too.</li>
 work in Rockbox too</b> on, LuxTunes also copies your playlists and the songs' details for
 Rockbox, and adds Rockbox plays to your library (with its Last.fm scrobbler plugin on).
 In Rockbox, browse with the <b>Database</b> menu, and update the database after each
-sync.</li>
+sync. The first sync needs Apple's software (or Disk Mode) running on the iPod, not Rockbox:
+it gives the iPod's ID that its song list is signed with, and LuxTunes saves it on the iPod
+for the syncs after that, which can be done while Rockbox runs.</li>
 </ul>"""),
 
     ("Syncing an Android phone", "Put your music on your phone", """

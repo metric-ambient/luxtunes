@@ -33,7 +33,8 @@ from pathlib import Path
 
 from luxtunes.core import artwork as artwork_reader
 from luxtunes.core import library
-from luxtunes.core.ipod import plan as ipod_plan, rockbox, settings as ipod_settings, stats
+from luxtunes.core.ipod import gapless, plan as ipod_plan, rockbox, stats
+from luxtunes.core.ipod import settings as ipod_settings
 from luxtunes.core.ipod.errors import IPodDatabaseError
 from luxtunes.core.ipod.itdb.itunesdb import (MEDIATYPE_AUDIO, MEDIATYPE_AUDIOBOOK,
                                              MEDIATYPE_MOVIE, MEDIATYPE_PODCAST,
@@ -71,6 +72,7 @@ class SyncReport:
     rockbox_plays: int = 0             # iPod with Rockbox: plays read from its log
     rockbox_playlists: int = 0         # …playlists written for it
     rockbox_fixed: int = 0             # …song files given tags or a cover it can show
+    gapless_added: int = 0             # iPod: songs already on it given gapless details
 
 
 @dataclass
@@ -203,6 +205,31 @@ def fill_track(t, song: dict) -> None:
     t.dbid = dbid_of(song)
     kind = (song.get("kind") or "").lower()
     t.type2 = 1 if "mpeg" in kind else 0
+
+
+def set_gapless(track, path: str) -> bool:
+    """Read a song file's gapless details onto its iPod track. Without any,
+    the sample count still goes on (from its length), which also marks the
+    song as looked at, so it is not read again on every sync."""
+    if gapless.apply(track, gapless.read(path)):
+        return True
+    track.samplecount = track.tracklen * track.samplerate // 1000 or 1
+    return False
+
+
+def add_missing_gapless(db, kept: dict, tell) -> int:
+    """Gapless details for songs already on the iPod that were copied
+    without them (only the start and end of each file are read)."""
+    todo = [(pointer, db.file_of(pointer)) for pointer in kept.values()]
+    todo = [(pointer, path) for pointer, path in todo
+            if gapless.needs_details(pointer.contents, path)]
+    added = 0
+    for i, (pointer, path) in enumerate(todo):
+        tell("Reading gapless details…", i, len(todo))
+        added += set_gapless(pointer.contents, path)
+    if todo:
+        log.info("read gapless details of %d songs on the iPod, %d had them", len(todo), added)
+    return added
 
 
 def restore_missing_artwork(db, kept: dict, library_by_dbid: dict, tell,
@@ -471,11 +498,28 @@ def _check_for_rockbox(db, ipod: IPod, kept: dict, library_by_dbid: dict, state:
 
 
 def open_database(ipod: IPod):
-    """The iPod's database, opened by LuxTunes' own engine."""
+    """The iPod's database, opened by LuxTunes' own engine. The iPod's FireWire
+    GUID (which its song list is signed with) is saved on it for next time."""
+    from luxtunes.core.ipod import device
     from luxtunes.core.ipod.itdb import database
     guid = ipod.firewire_guid or usb_details(ipod.device)[1] or ""
-    return database.Database(ipod.mountpoint, ipod.identity.family_key, guid,
-                             ipod.identity.family.signature)
+    try:
+        db = database.Database(ipod.mountpoint, ipod.identity.family_key, guid,
+                               ipod.identity.family.signature)
+    except database.MissingGuid:
+        if device.running_rockbox(ipod.device) or "Rockbox" in ipod.other_firmware:
+            raise IPodDatabaseError(
+                "LuxTunes could not read this iPod's ID, which its song list must be signed "
+                "with. While Rockbox is running, the iPod does not give it. Connect the iPod "
+                "once while Apple's software or Disk Mode is running, then sync. LuxTunes "
+                "saves the ID on the iPod, so syncing while Rockbox runs works after that.")
+        raise IPodDatabaseError(
+            "LuxTunes could not read this iPod's ID, which its song list must be signed "
+            "with. Unplug the iPod, connect it again, and sync again.")
+    if guid and not ipod.firewire_guid:
+        ipod.firewire_guid = guid.upper().removeprefix("0X")
+    device.remember_guid(ipod)
+    return db
 
 
 def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
@@ -583,6 +627,13 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
         if ipod.supports_artwork:
             report.artwork_restored = restore_missing_artwork(db, kept, library_by_dbid, tell)
 
+        # 3c. Gapless details for songs copied before LuxTunes wrote them.
+        try:
+            report.gapless_added = add_missing_gapless(db, kept, tell)
+        except SyncCancelled:
+            report.cancelled = True        # save what was done; copy nothing new
+            to_add = []
+
         def save_database():
             db.write()
 
@@ -595,7 +646,7 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                 except OSError as error:
                     log.warning("couldn't delete %s from the iPod: %s", path, error)
 
-        # 3c. If the new songs won't fit while the removed ones' files are still
+        # 3d. If the new songs won't fit while the removed ones' files are still
         # there, save the database without them first, then delete their files.
         if doomed_files and needs_room(ipod.mountpoint, to_add):
             tell("Making room on the iPod…", can_stop=False)
@@ -640,6 +691,7 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                         pointer.contents.bitrate = kbps
                         pointer.contents.samplerate = 44100
                         set_str(pointer.contents, "filetype", "AAC audio file")
+                set_gapless(pointer.contents, upload)
                 try:
                     db.copy_file(pointer, upload)
                 except IPodDatabaseError as error:
