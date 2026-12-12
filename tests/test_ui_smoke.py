@@ -3078,8 +3078,9 @@ def test_songs_on_an_ipod_from_another_computer_can_be_added(window, tmp_path, m
         assert track["rating"] == 100 and path.exists()
         assert track["location"].startswith(str(tmp_path / "Media"))
 
-        # Checking an iPod and adding its songs each write a log (here the
-        # iPod has no song list, so nothing is offered and the log says why).
+        # Checking an iPod and adding its songs each write a log. The iPod has no
+        # song list, so its file is found as one it does not list, and left out
+        # as a copy of the song just added; the log says so.
         from luxtunes.core import sync_log
         from luxtunes.ui.add_worker import IPodCheckWorker
         folder = sync_log.folder_of(window.conn)
@@ -3091,7 +3092,9 @@ def test_songs_on_an_ipod_from_another_computer_can_be_added(window, tmp_path, m
         worker.run()
         assert found == [(ipod.key, [], 0)]
         checks = list(folder.glob("* Other iPod (song check).log"))
-        assert checks and "couldn't read the iPod's songs" in checks[0].read_text(encoding="utf-8")
+        text = checks[0].read_text(encoding="utf-8") if checks else ""
+        assert "1 a copy of a library song" in text
+        assert "ABCD.mp3 (0:01, not in the database)" in text
     finally:
         del window._ipods[ipod.key]
 
