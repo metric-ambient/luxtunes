@@ -2225,9 +2225,9 @@ class DevicePage(QWidget):
     def _refresh_plan(self):
         if self.conn is None:
             return
-        if self._space is None:                 # still measuring the iPod
+        if self._space is None:                 # still measuring the device
             self.capacity_bar.set_parts(self._capacity(), [])
-            self.warning.setText("Measuring what is on the iPod…")
+            self.warning.setText(f"Measuring what is on the {'phone' if self.is_android else 'iPod'}…")
             self.warning.show()
             return
         space = self._space

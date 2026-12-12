@@ -1909,6 +1909,11 @@ def test_a_phone_shows_up_and_syncs(window, tmp_path, monkeypatch):
     page = window.device_page
     assert page.is_android and not page.picture.isVisible() and page.storage.isVisible()
     assert page.delete_unselected.isVisible() and page.delete_unselected.isChecked()
+    space, page._space = page._space, None               # while the phone is being measured
+    page._refresh_plan()
+    assert page.warning.text() == "Measuring what is on the phone…"
+    page._space = space
+    page._refresh_plan()
     assert window.sync_action.isEnabled() and "Pixel 7" in window.sync_action.text()
     assert window.eject_action.text() == "Eject Phone"
 
