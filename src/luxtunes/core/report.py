@@ -190,12 +190,14 @@ def log_files(conn: sqlite3.Connection) -> list[tuple[str, Path]]:
         found.append(("Crash log", folder.parent / "crash.log"))
     for path in sorted(folder.glob("TV log - *.txt")):
         found.append((path.stem, path))
-    syncs = sorted((p for p in folder.glob("*.txt") if p.is_file()
+    syncs = sorted((p for p in [*folder.glob("*.log"), *folder.glob("*.txt")] if p.is_file()
                     and not p.name.startswith(("LuxTunes log", "TV log - "))),
                    key=lambda p: p.stat().st_mtime, reverse=True)
     for path in syncs[:SYNC_LOGS]:
-        found.append((f"Sync log ({datetime.fromtimestamp(path.stat().st_mtime):%b %-d, %H:%M})",
-                      path))
+        # "<date> <device> (song check).log": a check of an iPod's songs, not a sync.
+        task = path.stem.rsplit(" (", 1)[1].rstrip(")") if path.stem.endswith(")") else "sync"
+        when = datetime.fromtimestamp(path.stat().st_mtime)
+        found.append((f"{task[:1].upper()}{task[1:]} log ({when:%b %-d, %H:%M})", path))
     return found
 
 

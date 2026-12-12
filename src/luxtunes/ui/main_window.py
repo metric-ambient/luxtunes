@@ -4998,6 +4998,8 @@ class MainWindow(QMainWindow):
             for track_id in report.stats.changed:
                 self._after_edit(track_id)
         phone = ipod.key.startswith("android:")
+        if phone:          # episodes now on the phone that still need their sponsor segments
+            QTimer.singleShot(2000, self._find_sponsor_segments)
         if phone:
             refreshed = ipod
         else:
@@ -5287,7 +5289,7 @@ class MainWindow(QMainWindow):
             return
         from luxtunes.ui.add_worker import IPodCheckWorker
         db_path = self.conn.execute("PRAGMA database_list").fetchone()[2]
-        worker = IPodCheckWorker(db_path, ipod, parent=self)
+        worker = IPodCheckWorker(db_path, ipod, parent=self, name=self._device_name(ipod))
         self._ipod_check = worker
         worker.found.connect(lambda key, songs, protected: self._on_ipod_songs_found(
             key, songs, protected, asked))
@@ -5362,7 +5364,7 @@ class MainWindow(QMainWindow):
         from luxtunes.ui.add_worker import IPodImportWorker
         name = self._device_name(ipod)
         db_path = self.conn.execute("PRAGMA database_list").fetchone()[2]
-        worker = IPodImportWorker(db_path, songs, self)
+        worker = IPodImportWorker(db_path, songs, self, name=name)
         self._add_worker = worker                # one add at a time; ✕ and closing stop it
         self._add_playlist = None
         self._ipod_import_key = ipod.key

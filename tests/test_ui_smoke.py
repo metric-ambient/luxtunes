@@ -2697,6 +2697,40 @@ def test_report_a_problem(window, monkeypatch, tmp_path):
     dialog.close()
 
 
+def test_the_sidebar_scrolls_while_a_drag_is_held_at_its_edge(window):
+    """Dragging songs or a playlist: held near the bottom the sidebar scrolls
+    down, near the top up, faster nearer the edge; in the middle it stays."""
+    from PySide6.QtCore import QPoint
+
+    from luxtunes.ui.widgets import DRAG_SCROLL_EDGE, Sidebar
+    sidebar = Sidebar()
+    sidebar.populate([{"id": n, "persistent_id": f"{n:016X}", "name": f"Playlist {n}",
+                       "is_smart": 0, "is_folder": 0, "is_master": 0, "distinguished_kind": None,
+                       "parent_persistent_id": None} for n in range(1, 80)], False, None)
+    sidebar.resize(200, 300)
+    sidebar.show()
+    bar = sidebar.verticalScrollBar()
+    assert bar.maximum() > 0
+    height = sidebar.viewport().height()
+    sidebar._follow_drag(QPoint(50, height // 2))                 # the middle: nothing
+    assert not sidebar._drag_scroll_timer.isActive()
+    sidebar._follow_drag(QPoint(50, height - 2))                  # at the bottom
+    assert sidebar._drag_scroll_timer.isActive()
+    sidebar._drag_scroll()
+    sidebar._drag_scroll()
+    assert bar.value() > 0
+    fast = sidebar._drag_speed(QPoint(50, height - 1))
+    slow = sidebar._drag_speed(QPoint(50, height - DRAG_SCROLL_EDGE + 5))
+    assert fast > slow > 0
+    down = bar.value()
+    sidebar._follow_drag(QPoint(50, 1))                           # at the top
+    sidebar._drag_scroll()
+    assert bar.value() < down
+    sidebar._stop_drag_scroll()                                   # dropped, or left
+    assert not sidebar._drag_scroll_timer.isActive()
+    sidebar.close()
+
+
 def test_restore_from_backup(window, monkeypatch):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
 
@@ -3043,6 +3077,21 @@ def test_songs_on_an_ipod_from_another_computer_can_be_added(window, tmp_path, m
         assert track["name"] == "From Elsewhere" and track["play_count"] == 5
         assert track["rating"] == 100 and path.exists()
         assert track["location"].startswith(str(tmp_path / "Media"))
+
+        # Checking an iPod and adding its songs each write a log (here the
+        # iPod has no song list, so nothing is offered and the log says why).
+        from luxtunes.core import sync_log
+        from luxtunes.ui.add_worker import IPodCheckWorker
+        folder = sync_log.folder_of(window.conn)
+        assert list(folder.glob("* Other iPod (adding songs).log"))
+        found = []
+        worker = IPodCheckWorker(window.conn.execute("PRAGMA database_list").fetchone()[2],
+                                 ipod, name="Other iPod")
+        worker.found.connect(lambda *args: found.append(args))
+        worker.run()
+        assert found == [(ipod.key, [], 0)]
+        checks = list(folder.glob("* Other iPod (song check).log"))
+        assert checks and "couldn't read the iPod's songs" in checks[0].read_text(encoding="utf-8")
     finally:
         del window._ipods[ipod.key]
 

@@ -72,14 +72,18 @@ def test_the_report_gathers_the_logs(tmp_path):
     (tmp_path / "crash.log").write_text("Fatal Python error\n")
     (folder / "TV log - Den.txt").write_text("tv started\n")
     for n in range(5):
-        path = folder / f"2026-12-0{n + 1} Phone.txt"
+        path = folder / f"2026-12-0{n + 1} Phone.{'txt' if n < 2 else 'log'}"
         path.write_text(f"sync {n}\n")
         os.utime(path, (1_800_000_000 + n, 1_800_000_000 + n))
     logs = report.log_files(conn)
     titles = [title for title, _ in logs]
     assert titles[:3] == ["LuxTunes log", "Crash log", "TV log - Den"]
     assert len(titles) == 3 + report.SYNC_LOGS                        # the newest syncs only
-    assert logs[3][1].name == "2026-12-05 Phone.txt"
+    assert logs[3][1].name == "2026-12-05 Phone.log" and logs[3][0].startswith("Sync log (")
+    check = folder / "2026-12-06 Old iPod (song check).log"
+    check.write_text("left out\n")
+    os.utime(check, (1_800_000_010, 1_800_000_010))
+    assert report.log_files(conn)[3][0].startswith("Song check log (")
     text = report.build(logs, report.cleaner_for(conn), "It stopped.")
     assert "Northern Glow" not in text and "starting '<name>'" in text
     assert "What happened:\nIt stopped." in text and "Fatal Python error" in text

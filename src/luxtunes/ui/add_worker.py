@@ -14,7 +14,7 @@ import threading
 
 from PySide6.QtCore import QThread, Signal
 
-from luxtunes.core import add_files, db
+from luxtunes.core import add_files, db, sync_log
 
 log = logging.getLogger(__name__)
 
@@ -60,26 +60,36 @@ class IPodCheckWorker(QThread):
     """Reads an iPod's song list and finds the songs that aren't in the library."""
     found = Signal(str, object, int)        # device key, [IPodSong], protected songs left out
 
-    def __init__(self, db_path: str, ipod, parent=None):
+    def __init__(self, db_path: str, ipod, parent=None, name: str = ""):
         super().__init__(parent)
         self.db_path = db_path
         self.ipod = ipod
+        self.name = name or getattr(ipod, "name", "") or "iPod"
 
     def run(self):
-        from luxtunes.core.ipod import import_songs
-        conn = None
         songs, protected = [], 0
         try:
-            everything = import_songs.read_ipod(self.ipod.mountpoint)
+            with sync_log.SyncLog(sync_log.folder_for(self.db_path), self.name, "song check"):
+                songs, protected = self._check()
+        finally:
+            self.found.emit(self.ipod.key, songs, protected)
+
+    def _check(self) -> tuple[list, int]:
+        from luxtunes.core.ipod import import_songs
+        conn = None
+        try:
+            skipped = []
+            everything = import_songs.read_ipod(self.ipod.mountpoint, skipped)
             conn = db.connect(self.db_path)
-            songs = import_songs.new_songs(conn, everything)
-            protected = import_songs.protected_count(everything)
+            songs = import_songs.new_songs(conn, everything, skipped)
+            import_songs.log_left_out(songs, skipped)
+            return songs, import_songs.protected_count(everything)
         except Exception as error:          # an unreadable iPod: just nothing to offer
-            log.warning("couldn't read the iPod's songs: %s", error)
+            log.warning("couldn't read the iPod's songs: %s", error, exc_info=True)
+            return [], 0
         finally:
             if conn is not None:
                 conn.close()
-            self.found.emit(self.ipod.key, songs, protected)
 
 
 class IPodImportWorker(QThread):
@@ -87,10 +97,11 @@ class IPodImportWorker(QThread):
     progress = Signal(int, int, str)        # done, total, song name
     done = Signal(object)                   # import_songs.ImportResult
 
-    def __init__(self, db_path: str, songs: list, parent=None):
+    def __init__(self, db_path: str, songs: list, parent=None, name: str = ""):
         super().__init__(parent)
         self.db_path = db_path
         self.songs = songs
+        self.name = name or "iPod"
         self._stop = threading.Event()
 
     def stop(self):
@@ -101,10 +112,11 @@ class IPodImportWorker(QThread):
         conn = None
         result = import_songs.ImportResult()
         try:
-            conn = db.connect(self.db_path)
-            result = import_songs.import_songs(
-                conn, self.songs, stop=self._stop,
-                progress=lambda done, total, name: self.progress.emit(done, total, name))
+            with sync_log.SyncLog(sync_log.folder_for(self.db_path), self.name, "adding songs"):
+                conn = db.connect(self.db_path)
+                result = import_songs.import_songs(
+                    conn, self.songs, stop=self._stop,
+                    progress=lambda done, total, name: self.progress.emit(done, total, name))
         except Exception as error:          # never let a crash in the thread go unreported
             result.failed.append(f"{type(error).__name__}: {error}")
         finally:

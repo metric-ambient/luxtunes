@@ -1,4 +1,5 @@
 """A log of each iPod or phone sync, so what went wrong can be seen afterwards.
+Reading an iPod's songs to offer them, and adding them, get one too.
 
 Each sync writes its own file in the "Sync logs" folder beside the library
 (~/.local/share/luxtunes/Sync logs/): when each step started, every file
@@ -43,11 +44,14 @@ def _safe(name: str) -> str:
 
 class SyncLog:
     """with SyncLog(folder, "Pixel 7") as path: ... Everything LuxTunes logs
-    meanwhile (from any part of it) goes into the file, in full detail."""
+    meanwhile (from any part of it) goes into the file, in full detail.
+    task: what is being done with the device ("sync" unless said); any other
+    task is named in the file name too."""
 
-    def __init__(self, folder: Path | None, device_name: str):
+    def __init__(self, folder: Path | None, device_name: str, task: str = "sync"):
         self.folder = folder
         self.device_name = device_name
+        self.task = task
         self.path: Path | None = None
         self._handler: logging.Handler | None = None
         self._old_level = None
@@ -59,7 +63,8 @@ class SyncLog:
             self.folder.mkdir(parents=True, exist_ok=True)
             make_private(self.folder)
             stamp = datetime.now().strftime("%Y-%m-%d %H-%M-%S")
-            self.path = self.folder / f"{stamp} {_safe(self.device_name)}.log"
+            what = "" if self.task == "sync" else f" ({_safe(self.task)})"
+            self.path = self.folder / f"{stamp} {_safe(self.device_name)}{what}.log"
             handler = logging.FileHandler(self.path, encoding="utf-8")
         except OSError:
             self.path = None
@@ -76,15 +81,15 @@ class SyncLog:
                 terminal.setLevel(logging.INFO)  # ...the terminal stays as quiet as usual
         logger.addHandler(handler)
         self._handler = handler
-        logging.getLogger("luxtunes.sync_log").info("sync of “%s” started (LuxTunes %s)",
-                                                     self.device_name, _version())
+        logging.getLogger("luxtunes.sync_log").info("%s of “%s” started (LuxTunes %s)",
+                                                     self.task, self.device_name, _version())
         return self.path
 
     def __exit__(self, kind, error, trace):
         log = logging.getLogger("luxtunes.sync_log")
         if error is not None and kind is not None:
-            log.error("the sync ended with an error", exc_info=(kind, error, trace))
-        log.info("sync of “%s” ended", self.device_name)
+            log.error("the %s ended with an error", self.task, exc_info=(kind, error, trace))
+        log.info("%s of “%s” ended", self.task, self.device_name)
         if self._handler is not None:
             logger = logging.getLogger("luxtunes")
             logger.removeHandler(self._handler)

@@ -1162,6 +1162,10 @@ def test_each_sync_writes_a_log(tmp_path):
     with sync_log.SyncLog(folder, "Pixel 7"):
         pass
     assert len(list(folder.glob("*.log"))) == sync_log.KEEP
+    with sync_log.SyncLog(folder, "Old iPod", "song check") as path:
+        pass
+    assert path.name.endswith(" Old iPod (song check).log")
+    assert "song check of “Old iPod” started" in path.read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a shell script")
