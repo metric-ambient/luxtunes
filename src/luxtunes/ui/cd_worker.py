@@ -87,15 +87,17 @@ class ImportWorker(QThread):
 
 
 class SongLookupWorker(QThread):
-    """Right-click → Get Track Info Online…, in the background."""
+    """Get Track Info Online… (or, artwork_only, Get Album Artwork…), in the background."""
     progress = Signal(int, int, str)          # albums done, albums in all, what now
     done = Signal(object)                     # musicbrainz.LookupResult
     failed = Signal(str)
 
-    def __init__(self, tracks: list[dict], approved: bool, parent=None):
+    def __init__(self, tracks: list[dict], approved: bool, parent=None,
+                 artwork_only: bool = False):
         super().__init__(parent)
         self.tracks = copy.deepcopy(tracks)
         self.approved = approved              # you said yes to going online
+        self.artwork_only = artwork_only
         self._stop = threading.Event()
 
     def stop(self):
@@ -104,12 +106,28 @@ class SongLookupWorker(QThread):
     def run(self):
         from luxtunes.core import musicbrainz
         try:
+            if self.artwork_only:
+                self._count_artwork_in_files()
             result = musicbrainz.lookup_songs(self.tracks, approved=self.approved,
-                                              progress=self.progress.emit, stop=self._stop)
+                                              progress=self.progress.emit, stop=self._stop,
+                                              artwork_only=self.artwork_only)
             self.done.emit(result)
         except Exception as error:
             self.failed.emit(f"{type(error).__name__}: {error}" if not isinstance(error, cd.CdError)
                              else str(error))
+
+
+    def _count_artwork_in_files(self):
+        """A song the library counts as having no artwork may have it in its
+        file (added by another program since): it is not asked about."""
+        from luxtunes.core.artwork import read_embedded_artwork
+        from luxtunes.core.paths import find_file
+        for track in self.tracks:
+            if self._stop.is_set():
+                return
+            if not track.get("artwork_count") and read_embedded_artwork(
+                    find_file(track.get("location"))):
+                track["artwork_count"] = 1
 
 
 class LyricsLookupWorker(QThread):

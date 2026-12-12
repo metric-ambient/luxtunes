@@ -498,14 +498,29 @@ def test_recent_messages_at_the_bottom_right(window):
     hub.finish_task("sync", "iPod sync is complete.")                 # (a device's: top left)
     assert [text for _, text in hub.history] == ["Checked 3 podcasts.",
                                                  "Saved changes into 2 files."]
-    window.messages_popup.open_above(window.messages_button)
-    items = [window.messages_popup.list.item(i).text()
-             for i in range(window.messages_popup.list.count())]
-    assert items[0].endswith("Saved changes into 2 files.")              # newest first
-    screen = window.messages_button.screen().availableGeometry().width()
-    assert window.messages_popup.width() <= max(160, screen // 8) + 2
-    window.messages_popup.hide()
-    for key in ("tags", "sync"):
+    hub.start_task("add", "Adding to Library", "Copying a very long file name that the line "
+                   "at the bottom right cuts short.mp3", "Stop")
+    popup = window.messages_popup
+    popup.chosen_size = None
+    popup.open_above(window.messages_button)
+    items = [popup.list.item(i).text() for i in range(popup.list.count())]
+    # What is running now comes first, in full, then the newest message.
+    assert items[0] == ("Now  Adding to Library: Copying a very long file name that the line at "
+                        "the bottom right cuts short.mp3")
+    assert items[1].endswith("Saved changes into 2 files.")
+    screen = window.messages_button.screen().availableGeometry()
+    assert abs(popup.width() - max(popup.MIN_WIDTH, screen.width() // 4)) <= 2
+    assert popup.grip.isVisible()
+    popup.hide()
+    # A size chosen with the grip is kept for the next time.
+    from PySide6.QtCore import QSize
+    popup.chosen_size = QSize(500, 300)
+    popup.open_above(window.messages_button)
+    assert (popup.width(), popup.height()) == (min(500, screen.width()),
+                                               min(300, screen.height()))
+    popup.hide()
+    popup.chosen_size = None
+    for key in ("tags", "sync", "add"):
         hub.end_task(key)
     window.statusBar().clearMessage()
 
@@ -1317,8 +1332,9 @@ def test_get_track_info_online(window, monkeypatch):
     monkeypatch.setattr(window, "_approve_internet", lambda *a, **k: asked.append(a[0]) or True)
     monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: 0))
 
-    def fake_lookup(tracks, *, approved, progress=None, stop=None, artwork=True):
-        assert approved is True and tracks[0]["id"] == track["id"]
+    def fake_lookup(tracks, *, approved, progress=None, stop=None, artwork=True,
+                    artwork_only=False):
+        assert approved is True and tracks[0]["id"] == track["id"] and not artwork_only
         album = musicbrainz.AlbumProposal("Someone — Somewhere (2001)")
         album.songs.append(musicbrainz.SongProposal(tracks[0], [
             musicbrainz.Change("year", None, 2001),                    # a blank: ticked
@@ -1340,6 +1356,32 @@ def test_get_track_info_online(window, monkeypatch):
     assert shown == [1]
     saved = library.load_track(window.conn, track["id"])
     assert saved["year"] == 2001 and saved["name"] == track["name"]    # only the ticked change
+
+    # Get Album Artwork: only covers are asked for, and only for songs without one.
+    looked_up = []
+
+    def fake_covers(tracks, *, approved, progress=None, stop=None, artwork=True,
+                    artwork_only=False):
+        looked_up.append((artwork_only, [t["id"] for t in tracks]))
+        return musicbrainz.LookupResult()
+
+    monkeypatch.setattr(musicbrainz, "lookup_songs", fake_covers)
+    told = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda parent, title, text, *a: told.append(text)))
+    window._get_album_artwork([dict(track, artwork_count=1)])
+    assert told == ["This song already has artwork."] and not looked_up
+    window._get_album_artwork([dict(track, artwork_count=0, album="Somewhere")])
+    window._song_lookup.wait(10_000)
+    QApplication.instance().processEvents()
+    assert looked_up == [(True, [track["id"]])] and asked[-1] == "Get Album Artwork"
+    assert told[-1] == "No covers were found for these albums."
+    # The same three are in the File menu, for the songs selected.
+    window.table.selectRow(0)
+    window._update_file_menu()
+    file_menu = window.menuBar().actions()[0].menu()
+    for action in (window.track_info_action, window.album_artwork_action, window.lyrics_action):
+        assert action.isEnabled() and action in file_menu.actions()
 
 
 def test_track_info_boxes_tick_a_change_for_every_song(window):
@@ -4262,3 +4304,29 @@ def test_sponsor_segments_are_skipped_once(window, monkeypatch):
     window._find_sponsor_segments()                          # (what the timer calls)
     assert len(started) == 1
     window._skip_worker = None
+
+
+def test_album_art_is_made_for_the_screens_scaling(window, tmp_path, monkeypatch):
+    """On a screen at 200%, a 90-point picture is 180 real pixels, so Qt does
+    not stretch it (stretched art looks grainy)."""
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    from luxtunes.core import tags
+    from luxtunes.ui.art_cache import ArtCache
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    image = QImage(600, 600, QImage.Format.Format_RGB32)
+    image.fill(QColor("#3366aa"))
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    path = tmp_path / "song.mp3"
+    path.write_bytes((b"\xff\xfb\x90\x64" + b"\x00" * 413) * 40)
+    tags.write_tags(str(path), {"name": "Painted"}, artworks=[bytes(buffer.data())])
+    cache = ArtCache()
+    track = {"location": str(path)}
+    sharp = cache.get(track, 90, ratio=2.0)
+    assert (sharp.width(), sharp.deviceIndependentSize().width()) == (180, 90)
+    plain = cache.get(track, 90)
+    assert (plain.width(), plain.deviceIndependentSize().width()) == (90, 90)
+    assert cache.get(track, 180).devicePixelRatio() == 1.0       # shares the 180-pixel picture

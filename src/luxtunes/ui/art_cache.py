@@ -12,6 +12,9 @@ scrolls past. So:
   doesn't have to open the music files again. A changed file (new artwork)
   gets a new thumbnail. Old thumbnails are trimmed when the folder grows big.
 - The most recently used pictures stay in memory, up to MEMORY_BUDGET.
+- On a screen with scaling (125%, 200%...), views pass the screen's ratio:
+  the picture is made at size × ratio real pixels and marked with that ratio,
+  so Qt draws it at `size` without stretching it (which looks grainy).
 """
 
 from __future__ import annotations
@@ -153,32 +156,37 @@ class ArtCache:
 
     # ---- asking -------------------------------------------------------------------
 
-    def get(self, track: dict | None, size: int, notify=None) -> QPixmap | None:
+    def get(self, track: dict | None, size: int, notify=None,
+            ratio: float = 1.0) -> QPixmap | None:
         """The track's art scaled to fit `size`, or None (no art, or - with
-        `notify` - not read yet: `notify.update()` is called when it is)."""
+        `notify` - not read yet: `notify.update()` is called when it is).
+        ratio: the screen's device pixel ratio; the picture is then size × ratio
+        real pixels, marked with the ratio (its width() is in real pixels, its
+        deviceIndependentSize() in `size` units)."""
         if not track:
             return None
-        key = (track.get("location"), size)
+        key = (track.get("location"), _pixels(size, ratio))
         if key in self._items:
             self._items.move_to_end(key)
-            return self._items[key]
+            return _marked(self._items[key], ratio)
         if notify is None:
-            self._keep(key, load_image(key[0], size))
-            return self._items[key]
+            self._keep(key, load_image(*key))
+            return _marked(self._items[key], ratio)
         self._request(key, notify)
         return None
 
-    def peek(self, track: dict | None, size: int) -> tuple[bool, QPixmap | None]:
+    def peek(self, track: dict | None, size: int,
+             ratio: float = 1.0) -> tuple[bool, QPixmap | None]:
         """(True, picture or None) if the track's art at this size is in memory
         already; (False, None) if it hasn't been read yet. Never reads."""
-        key = ((track or {}).get("location"), size)
+        key = ((track or {}).get("location"), _pixels(size, ratio))
         if key in self._items:
-            return True, self._items[key]
+            return True, _marked(self._items[key], ratio)
         return False, None
 
-    def loading(self, track: dict | None, size: int) -> bool:
+    def loading(self, track: dict | None, size: int, ratio: float = 1.0) -> bool:
         """True while the track's art is being read (draw a blank, not "no art")."""
-        return bool(track) and (track.get("location"), size) in self._waiting
+        return bool(track) and (track.get("location"), _pixels(size, ratio)) in self._waiting
 
     def forget(self, location: str | None):
         """Drop a file's pictures (its artwork was just changed)."""
@@ -253,6 +261,18 @@ class ArtCache:
                 widget.update()
             except RuntimeError:                  # that view was closed meanwhile
                 pass
+
+
+def _pixels(size: int, ratio: float) -> int:
+    return max(1, round(size * (ratio or 1.0)))
+
+
+def _marked(pixmap: QPixmap | None, ratio: float) -> QPixmap | None:
+    """The picture marked with the ratio it is drawn at (one picture can serve
+    two views: 180 real pixels is 90 at 2x and 180 at 1x)."""
+    if pixmap is not None and pixmap.devicePixelRatio() != (ratio or 1.0):
+        pixmap.setDevicePixelRatio(ratio or 1.0)
+    return pixmap
 
 
 # One cache shared by all views.

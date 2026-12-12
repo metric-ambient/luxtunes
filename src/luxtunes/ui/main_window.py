@@ -983,6 +983,14 @@ class MainWindow(QMainWindow):
         self._action(library_menu, "Restore from Backup…", self._restore_backup)
         file_menu.addSeparator()
         self.info_action = self._action(file_menu, "Get Info", self._get_info, "Ctrl+I")
+        self.track_info_action = self._action(
+            file_menu, "Get Track Info Online…",
+            lambda: self._get_track_info_online(self._info_targets()[0]))
+        self.album_artwork_action = self._action(file_menu, "Get Album Artwork…",
+                                                 self._get_album_artwork)
+        self.lyrics_action = self._action(
+            file_menu, "Get Lyrics Online…",
+            lambda: self._get_lyrics_online(self._info_targets()[0]))
         self.file_rating_menu = file_menu.addMenu("Rating")
         self.reveal_action = self._action(file_menu, "Show in File Manager",
                                           self._reveal_selected, "Ctrl+Shift+R")
@@ -1268,7 +1276,8 @@ class MainWindow(QMainWindow):
             self.sidebar.select_source(SOURCE_MUSIC)
         if library.count_tracks(self.conn, "music") == 0:
             self.statusBar().showMessage(
-                "Your library is empty. Use File → Library → Import iTunes Library… to get started."
+                "Your library is empty. Use File → Add Folder to Library… to add your music, or "
+                "File → Library → Import iTunes Library… to bring in an iTunes library."
             )
 
     def show_source(self, source):
@@ -2606,33 +2615,67 @@ class MainWindow(QMainWindow):
 
     # ---- Get Track Info Online… (right-click) ------------------------------------
 
-    def _get_track_info_online(self, tracks: list[dict]):
+    def _get_album_artwork(self, tracks: list[dict] | None = None):
+        """Get Album Artwork…: covers from the Cover Art Archive for the songs
+        that have none (the selected songs, or with none selected, every song
+        in the library), shown for you to tick before anything is saved."""
+        if tracks is None:
+            tracks = [t for t in self._info_targets()[0] if t]
+            if not tracks:
+                tracks = [t for t in library.load_tracks(self.conn)
+                          if (t.get("media_kind") or "music") == "music"]
+        missing = [t for t in tracks if t and not t.get("artwork_count")]
+        if not missing:
+            QMessageBox.information(self, "Get Album Artwork",
+                                    "These songs already have artwork." if len(tracks) > 1
+                                    else "This song already has artwork.")
+            return
+        self._get_track_info_online(tracks, artwork_only=True)
+
+    def _get_track_info_online(self, tracks: list[dict], artwork_only: bool = False):
         """Look the selected songs up on MusicBrainz (after you say yes), then
-        show every suggested change for you to tick before anything is saved."""
+        show every suggested change for you to tick before anything is saved.
+        artwork_only: Get Album Artwork… (missing covers only)."""
         tracks = [{k: v for k, v in t.items() if not k.startswith("_")} for t in tracks if t]
         if not tracks or self._song_lookup is not None:
             return
         from luxtunes.core import musicbrainz
         albums, loose = musicbrainz.group_by_album(tracks)
-        lookups = len(albums) + len(loose)
+        if artwork_only:
+            lookups = sum(1 for songs in albums.values()
+                          if any(not s.get("artwork_count") for s in songs))
+            if not lookups:
+                QMessageBox.information(self, "Get Album Artwork",
+                                        "Covers are found by album name. The songs without "
+                                        "artwork have no album name.")
+                return
+        else:
+            lookups = len(albums) + len(loose)
         count = len(tracks)
+        title = "Get Album Artwork" if artwork_only else "Get Track Info Online"
+        what = (f"{lookups:,} album{'s' if lookups != 1 else ''}" if artwork_only else
+                '“' + tracks[0].get('name', '') + '”' if count == 1 else f'{count:,} songs')
         approved = self._approve_internet(
-            "Get Track Info Online",
-            f"Look up {'“' + tracks[0].get('name', '') + '”' if count == 1 else f'{count:,} songs'} "
-            "on the internet?",
-            "LuxTunes will send the song names, artists, and album names to MusicBrainz, a free "
-            "online music database, and download suggested corrections, plus missing album covers "
-            "from the Cover Art Archive. You will see every change before anything is saved."
+            title,
+            f"Look up {what} on the internet?",
+            ("LuxTunes will send the album names and artists to MusicBrainz, a free online "
+             "music database, and download covers for albums that have songs without artwork "
+             "from the Cover Art Archive. You will see every cover before anything is saved."
+             if artwork_only else
+             "LuxTunes will send the song names, artists, and album names to MusicBrainz, a free "
+             "online music database, and download suggested corrections, plus missing album "
+             "covers from the Cover Art Archive. You will see every change before anything is "
+             "saved.")
             + (f"\n\nThis takes about {max(1, lookups * 2 // 60)} minute(s): MusicBrainz allows "
                "about one question a second." if lookups > 20 else ""),
             "Look Up Online", feature="track_info")
         if not approved:
             return
         from luxtunes.ui.cd_worker import SongLookupWorker
-        worker = SongLookupWorker(tracks, approved=True, parent=self)
+        worker = SongLookupWorker(tracks, approved=True, parent=self, artwork_only=artwork_only)
         self._song_lookup = worker
         progress = QProgressDialog("Looking up…", "Stop", 0, lookups, self)
-        progress.setWindowTitle("Get Track Info Online")
+        progress.setWindowTitle(title)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
         progress.canceled.connect(worker.stop)
@@ -2644,11 +2687,11 @@ class MainWindow(QMainWindow):
 
         def on_done(result):
             progress.close()
-            self._review_track_info(result)
+            self._review_track_info(result, title)
 
         def on_failed(message):
             progress.close()
-            QMessageBox.warning(self, "Get Track Info Online", f"The lookup didn't work:\n\n{message}")
+            QMessageBox.warning(self, title, f"The lookup did not work:\n\n{message}")
 
         def on_finished():
             self._song_lookup = None
@@ -2815,15 +2858,17 @@ class MainWindow(QMainWindow):
             parts.append("\n" + "\n".join(dict.fromkeys(result.problems[:5])))
         QMessageBox.information(self, "Get Lyrics Online", " ".join(parts))
 
-    def _review_track_info(self, result):
+    def _review_track_info(self, result, title: str = "Get Track Info Online"):
         from luxtunes.ui.track_info_dialog import TrackInfoDialog
         if not result.albums:
             # A lookup that failed isn't "nothing new": say which ones didn't work.
+            nothing = ("No covers were found for these albums." if title == "Get Album Artwork"
+                       else "MusicBrainz had nothing new for these songs.")
             text = ("Some of these songs could not be looked up:" if result.problems
-                    else "MusicBrainz had nothing new for these songs.")
+                    else nothing)
             if result.problems:
                 text += "\n\n" + "\n".join(result.problems[:5])
-            QMessageBox.information(self, "Get Track Info Online", text)
+            QMessageBox.information(self, title, text)
             return
         dialog = TrackInfoDialog(result, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -2844,8 +2889,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Updated {len(changed)} song{'s' if len(changed) != 1 else ''}.",
                                      6000)
         if problems:
-            QMessageBox.warning(self, "Get Track Info Online",
-                                "Some files couldn't be updated:\n\n" + "\n".join(problems[:20]))
+            QMessageBox.warning(self, title,
+                                "Some files could not be updated:\n\n" + "\n".join(problems[:20]))
 
     # ---- Preferences and Organize Library ---------------------------------------
 
@@ -3822,6 +3867,7 @@ class MainWindow(QMainWindow):
 
         menu.addAction("Get Info", self._get_info)
         menu.addAction("Get Track Info Online…", lambda: self._get_track_info_online(tracks))
+        menu.addAction("Get Album Artwork…", lambda: self._get_album_artwork(tracks))
         menu.addAction("Get Lyrics Online…", lambda: self._get_lyrics_online(tracks))
         paste = menu.addAction("Paste Artwork", lambda: self._paste_artwork(tracks))
         mime = QApplication.clipboard().mimeData()
@@ -5851,6 +5897,11 @@ class MainWindow(QMainWindow):
         tracks = [t for t in self._selected_tracks() if t is not None]
         for action in (self.info_action, self.reveal_action, self.from_selection_action):
             action.setEnabled(bool(tracks))
+        targets = [t for t in self._info_targets()[0] if t]
+        for action in (self.track_info_action, self.lyrics_action):
+            action.setEnabled(bool(targets) and self._song_lookup is None)
+        # With nothing selected, Get Album Artwork looks for every song without a cover.
+        self.album_artwork_action.setEnabled(self._song_lookup is None)
         self.file_rating_menu.setEnabled(bool(tracks))
         self._fill_rating_menu(self.file_rating_menu, tracks)
         self.duplicates_action.setEnabled(self._dup_ids is None and not self._showing_missing)

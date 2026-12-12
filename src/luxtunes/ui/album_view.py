@@ -43,12 +43,15 @@ class AlbumCellDelegate(QStyledItemDelegate):
 
         art_rect = QRect(rect.x() + PAD, rect.y() + PAD, ART_SIZE, ART_SIZE)
         view = option.widget
-        pixmap = ART_CACHE.get(track, ART_SIZE, notify=view.viewport() if view else None)
+        ratio = painter.device().devicePixelRatioF()
+        pixmap = ART_CACHE.get(track, ART_SIZE, notify=view.viewport() if view else None,
+                               ratio=ratio)
         if pixmap is not None:
-            x = art_rect.x() + (ART_SIZE - pixmap.width()) // 2
-            y = art_rect.y() + (ART_SIZE - pixmap.height()) // 2
+            shown = pixmap.deviceIndependentSize()
+            x = art_rect.x() + round(ART_SIZE - shown.width()) // 2
+            y = art_rect.y() + round(ART_SIZE - shown.height()) // 2
             painter.drawPixmap(x, y, pixmap)
-        elif ART_CACHE.loading(track, ART_SIZE):        # still being read
+        elif ART_CACHE.loading(track, ART_SIZE, ratio):  # still being read
             painter.fillRect(art_rect, palette.color(QPalette.ColorRole.AlternateBase))
         else:
             painter.fillRect(art_rect, palette.color(QPalette.ColorRole.AlternateBase))

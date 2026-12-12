@@ -36,7 +36,8 @@ of its page.</li>
 there); shuffle, the playback buttons, and repeat; then <b>Up Next</b>, <b>Radio Mix</b>, the
 sleep timer's moon, and the <b>Equalizer</b> beside the volume. Under them are the totals for
 what's on screen, or what LuxTunes is busy with (with ✕ to stop it). The <b>↑</b> beside
-them lists the latest messages.</li>
+them lists what is running now and the latest messages in full; drag the grip at its top left
+to make the list bigger.</li>
 <li><b>The album art:</b> click it for the Pop-Out Player. The arrow in its corner (or
 <b>View → Large Artwork</b>, Ctrl+G) shows it large, above the playlists; the arrow on the
 large art makes it small again. The art shows the song you last clicked or the song that just
@@ -97,8 +98,8 @@ windows unless you turn that off in <b>Edit → Preferences… → Playback</b>.
 window. Move the pointer over it for the controls, and drag a corner to resize it.</li>
 <li><b>Lyrics</b> in the Pop-Out Player shows the lyrics over the art. Timed lyrics highlight
 the line being sung.</li>
-<li>No lyrics? Right-click songs → <b>Get Lyrics Online…</b> to fetch them from LRCLIB, a
-free lyrics library. If some of the songs already have lyrics, LuxTunes always asks first:
+<li>No lyrics? Right-click songs → <b>Get Lyrics Online…</b> (also in the File menu) to fetch
+them from LRCLIB, a free lyrics library. If some of the songs already have lyrics, LuxTunes always asks first:
 replace them, or skip those songs.</li>
 <li>To see a song's art without playing it, right-click the art → <b>View Full Size Album
 Art</b>.</li>
@@ -198,9 +199,13 @@ and press <b>Enter</b> to add it; click its ✕ to remove it.</li>
 Grid → Artists and Radio Mix.</li>
 <li>With several songs selected, only the fields you change are applied (a whole season of
 episodes at once, say).</li>
-<li>Right-click → <b>Get Track Info Online…</b> looks songs up on MusicBrainz and lists every
-suggested change, and missing covers, for you to tick before anything changes. The boxes
-above the list tick a change for every song at once.</li>
+<li>Right-click → <b>Get Track Info Online…</b> (also in the File menu) looks songs up on
+MusicBrainz and lists every suggested change, and missing covers, for you to tick before
+anything changes. The boxes above the list tick a change for every song at once.</li>
+<li><b>Missing album covers:</b> right-click songs → <b>Get Album Artwork…</b>, or choose
+<b>File → Get Album Artwork…</b> with nothing selected to look for every song without one.
+Covers come from the Cover Art Archive, found by album name, and you tick the ones to keep.
+You can also paste or drag a picture onto Get Info's Artwork tab.</li>
 </ul>"""),
 
     ("Movies, TV Shows, Podcasts, Audiobooks", "The library's sections", """
@@ -446,8 +451,8 @@ and network addresses are replaced. What you see is exactly what is sent.</li>
 <p>LuxTunes has no account and sends no usage data.</p>
 <p><b>Going online</b></p>
 <ul>
-<li>LuxTunes goes online only for CD track names, Get Track Info Online…, Get Lyrics
-Online…, podcasts, and updates. Each one asks first, unless you allow it in Preferences →
+<li>LuxTunes goes online only for CD track names, Get Track Info Online…, Get Album
+Artwork…, Get Lyrics Online…, podcasts, and updates. Each one asks first, unless you allow it in Preferences →
 Network (for podcasts, in Podcast Settings). The bottom right shows each connection.</li>
 <li>What is sent: the names, artists, albums, and lengths of the songs you look up (to
 MusicBrainz, the Cover Art Archive, and LRCLIB), a CD's track lengths (to MusicBrainz), and a

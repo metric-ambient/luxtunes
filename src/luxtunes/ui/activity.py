@@ -18,7 +18,8 @@ screen (task_clicked).
 
 What showed at the bottom right (short messages, and how a task there ended)
 is kept, the newest HISTORY of them, for the ↑ button beside it
-(MessagesPopup): some go by too fast to read.
+(MessagesPopup): some go by too fast to read. That box also lists every task
+running now in full, and can be made bigger.
 """
 
 from __future__ import annotations
@@ -557,14 +558,20 @@ class StatusLine(QStackedWidget):
 
 
 class MessagesPopup(QWidget):
-    """The ↑ beside the stats: what showed there lately, newest first, in a
-    small box above it (an eighth of the screen wide, up to half its height).
-    A click anywhere else closes it."""
+    """The ↑ beside the stats: what is running now (each task's full title and
+    detail), then what showed there lately, newest first, in a box above it.
+    It starts a quarter of the screen wide (at least MIN_WIDTH), as tall as
+    the messages need up to half the screen; the grip at its top left makes
+    it bigger or smaller, and that size is kept while LuxTunes runs. A click
+    anywhere else closes it."""
+
+    MIN_WIDTH = 320
 
     def __init__(self, hub: ActivityHub, parent=None):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
-        from PySide6.QtWidgets import QFrame, QListWidget
+        from PySide6.QtWidgets import QFrame, QListWidget, QSizeGrip
         self.hub = hub
+        self.chosen_size: QSize | None = None       # set by dragging the grip
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         frame = QFrame(self)
         frame.setObjectName("messagesPopup")
@@ -574,9 +581,17 @@ class MessagesPopup(QWidget):
         column = QVBoxLayout(frame)
         column.setContentsMargins(8, 6, 8, 8)
         column.setSpacing(4)
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        # A grip at the top left resizes from that corner, so the box stays
+        # above the ↑ it opened from.
+        self.grip = QSizeGrip(frame)
+        self.grip.setToolTip("Drag to make this bigger or smaller")
+        top.addWidget(self.grip, 0, Qt.AlignmentFlag.AlignTop)
         title = QLabel("Recent Messages")
         title.setObjectName("messagesPopupTitle")
-        column.addWidget(title)
+        top.addWidget(title, 1)
+        column.addLayout(top)
         self.list = QListWidget()
         self.list.setObjectName("messagesList")
         self.list.setWordWrap(True)
@@ -584,36 +599,67 @@ class MessagesPopup(QWidget):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        column.addWidget(self.list)
+        self.list.setMinimumHeight(24)
+        column.addWidget(self.list, 1)
+        self._dragging = False
+        self.grip.installEventFilter(self)
 
-    def open_above(self, button: QWidget):
+    def eventFilter(self, watched, event):
+        from PySide6.QtCore import QEvent
+        if watched is self.grip:
+            if event.type() == QEvent.Type.MouseButtonPress:
+                self._dragging = True
+            elif event.type() == QEvent.Type.MouseButtonRelease:
+                self._dragging = False
+                self.chosen_size = self.size()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._dragging:
+            self.chosen_size = self.size()
+
+    def entries(self) -> list[str]:
+        """The lines shown: each task running now, then the messages, newest first."""
         from datetime import datetime
-        from PySide6.QtCore import QPoint
-        self.list.clear()
-        entries = list(reversed(self.hub.history))
-        if not entries:
-            self.list.addItem("No messages yet.")
-        for when, text in entries:
+        lines = []
+        for task in reversed(list(self.hub.tasks.values())):
+            if not task["done"]:
+                detail = f": {task['detail']}" if task.get("detail") else ""
+                lines.append(f"Now  {task['title']}{detail}")
+        for when, text in reversed(self.hub.history):
             at = datetime.fromtimestamp(when)
             stamp = f"{at.hour % 12 or 12}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
-            self.list.addItem(f"{stamp}  {text}")
+            lines.append(f"{stamp}  {text}")
+        return lines or ["No messages yet."]
+
+    def open_above(self, button: QWidget):
+        from PySide6.QtCore import QPoint
+        self.list.clear()
+        for line in self.entries():
+            self.list.addItem(line)
         screen = button.screen().availableGeometry()
-        width = max(160, screen.width() // 8)
-        # Set outright: a window sized to its contents is never narrower than
-        # Qt's own minimum for windows.
-        self.setFixedWidth(width)
-        self.list.setFixedWidth(width - 18)
-        # As tall as the messages need, up to half the screen (then it scrolls).
-        tallest = screen.height() // 2 - 40
-        rows = 0
-        for i in range(self.list.count()):
-            rows += self.list.sizeHintForRow(i)
-            if rows > tallest:
-                break
-        self.list.setFixedHeight(min(tallest, max(24, rows + 4)))
-        self.resize(width, self.sizeHint().height())
+        self.setMinimumSize(200, 80)
+        self.setMaximumSize(screen.width(), screen.height())
+        if self.chosen_size is not None:
+            width = min(self.chosen_size.width(), screen.width())
+            height = min(self.chosen_size.height(), screen.height())
+        else:
+            width = max(self.MIN_WIDTH, screen.width() // 4)
+            # As tall as the messages need, up to half the screen (then it scrolls).
+            self.resize(width, 200)
+            self.list.doItemsLayout()
+            tallest = screen.height() // 2 - 40
+            rows = 0
+            for i in range(self.list.count()):
+                rows += self.list.sizeHintForRow(i)
+                if rows > tallest:
+                    break
+            chrome = self.sizeHint().height() - self.list.sizeHint().height()
+            height = max(80, chrome + min(tallest, rows + 4))
+        self.resize(width, height)
         corner = button.mapToGlobal(QPoint(button.width(), 0))
-        x = max(screen.left(), min(corner.x() - self.width(), screen.right() - self.width()))
-        y = max(screen.top(), corner.y() - self.height() - 4)
+        x = max(screen.left(), min(corner.x() - width, screen.right() - width))
+        y = max(screen.top(), corner.y() - height - 4)
         self.move(x, y)
         self.show()

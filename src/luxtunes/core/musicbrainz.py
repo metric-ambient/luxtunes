@@ -276,8 +276,11 @@ def propose_album(release: dict, songs: list[dict]) -> AlbumProposal:
 # ---- Looking up -------------------------------------------------------------------
 
 def lookup_songs(tracks: list[dict], *, approved: bool, artwork: bool = True, progress=None,
-                 stop: threading.Event | None = None) -> LookupResult:
-    """Proposals for these songs. progress(done, total, text) is called as it goes."""
+                 stop: threading.Event | None = None, artwork_only: bool = False) -> LookupResult:
+    """Proposals for these songs. progress(done, total, text) is called as it goes.
+    artwork_only (Get Album Artwork): only covers, for albums with a song that
+    has none; no other changes are proposed, and songs with no album are left
+    out (a cover is found through the album)."""
     net.require(approved, "Looking up track info online")
     client = _Client()
     albums, loose = group_by_album(tracks)
@@ -289,6 +292,12 @@ def lookup_songs(tracks: list[dict], *, approved: bool, artwork: bool = True, pr
         if progress is not None:
             progress(done, total, text)
 
+    if artwork_only:
+        albums = {key: songs for key, songs in albums.items()
+                  if any(not s.get("artwork_count") for s in songs)}
+        result.not_found.extend(loose)
+        loose = []
+        total = len(albums)
     for songs in albums.values():
         if stop is not None and stop.is_set():
             result.stopped = True
@@ -315,6 +324,8 @@ def lookup_songs(tracks: list[dict], *, approved: bool, artwork: bool = True, pr
                         if isinstance(error, Offline):
                             raise
                 proposal = propose_album(release, songs)
+                if artwork_only:
+                    proposal.songs, proposal.unmatched = [], []
                 needs_art = [s["id"] for s in songs if not s.get("artwork_count")]
                 if artwork and needs_art:
                     group_id = (release.get("release-group") or {}).get("id", "")

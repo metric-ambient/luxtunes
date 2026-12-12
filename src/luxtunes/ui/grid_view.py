@@ -81,12 +81,15 @@ class TileDelegate(QStyledItemDelegate):
 
         view = option.widget
         art_track = group.get("art_track")
-        pixmap = ART_CACHE.get(art_track, ART, notify=view.viewport() if view else None)
+        ratio = painter.device().devicePixelRatioF()
+        pixmap = ART_CACHE.get(art_track, ART, notify=view.viewport() if view else None,
+                               ratio=ratio)
         if pixmap is not None:
-            x = art.x() + (ART - pixmap.width()) // 2
-            y = art.y() + (ART - pixmap.height())       # sit on the same baseline
+            shown = pixmap.deviceIndependentSize()
+            x = art.x() + round(ART - shown.width()) // 2
+            y = art.y() + round(ART - shown.height())   # sit on the same baseline
             painter.drawPixmap(x, y, pixmap)
-        elif ART_CACHE.loading(art_track, ART):         # still being read: a blank square
+        elif ART_CACHE.loading(art_track, ART, ratio):  # still being read: a blank square
             painter.fillRect(art, QColor(theme.grid_colors["grid_empty_art"]))
         else:
             painter.fillRect(art, QColor(theme.grid_colors["grid_empty_art"]))

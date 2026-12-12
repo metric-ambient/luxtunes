@@ -110,6 +110,25 @@ def test_lookup_songs(monkeypatch):
     assert seen and seen[-1][2] == "Done"
 
 
+def test_album_artwork_only(monkeypatch):
+    calls = fake_musicbrainz(monkeypatch, {
+        "/release?": {"releases": [{"id": "rel-1", "score": 100, "track-count": 3}]},
+        "/release/rel-1": RELEASE,
+        "/release-group/rg-1": {"genres": [{"name": "indie pop", "count": 2}]},
+    })
+    monkeypatch.setattr(musicbrainz, "cover_art", lambda *a, approved: b"\xff\xd8\xffcover")
+    songs = [song(1, "The Quay", track_number=2, artwork_count=1),
+             song(2, "stars", track_number=None, artwork_count=0),
+             song(3, "Elsewhere", album="Has A Cover", artwork_count=1),
+             song(4, "No Album", album=None, artwork_count=0)]
+    result = musicbrainz.lookup_songs(songs, approved=True, artwork_only=True)
+    assert len(result.albums) == 1
+    album = result.albums[0]
+    assert album.songs == [] and album.artwork_for == [2]           # the cover, nothing else
+    assert [s["id"] for s in result.not_found] == [4]                 # no album: no cover
+    assert not any("Has+A+Cover" in call for call in calls)           # every song has one
+
+
 def test_offline_stops_early(monkeypatch):
     def offline(url, timeout=15):
         raise OSError("Network is unreachable")
