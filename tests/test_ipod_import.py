@@ -67,6 +67,8 @@ def test_song_files_the_ipod_does_not_list_are_offered_too(tmp_path):
     loose.parent.mkdir(parents=True)
     loose.write_bytes(b"not really flac")                     # unreadable tags: by file name
     for ignored in (ipod / ".rockbox" / "beep.mp3", ipod / "iPod_Control" / "iTunes" / "x.mp3",
+                    ipod / "iPod_Control" / "Games_RO" / "Puzzle" / "audio" / "click.wav",
+                    ipod / "iPod_Control" / "Games_RO" / "Puzzle" / "theme.m4a",
                     ipod / "Music" / "._01 Track.mp3", ipod / "Notes" / "read me.txt"):
         ignored.parent.mkdir(parents=True, exist_ok=True)
         ignored.write_bytes(b"x")

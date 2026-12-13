@@ -38,9 +38,11 @@ from luxtunes.core import add_files, library, organize
 log = logging.getLogger(__name__)
 
 PROTECTED = (".m4p",)            # iTunes Store copy protection: can't play on Linux
-# Folders of the iPod's own files, never songs (lower case, from the iPod's root).
-NOT_SONGS = ("ipod_control/device", "ipod_control/itunes", "ipod_control/artwork",
-             "ipod_control/photos", "photos")
+# Inside iPod_Control only its Music folder holds songs: the rest is the iPod's
+# own (its database, artwork, and games, whose sound effects are .wav and .m4a
+# files). Photos at the iPod's root holds full-size photos. Lower case.
+SONG_FOLDERS_IN_CONTROL = ("music",)
+NOT_SONGS = ("photos",)
 
 # Why a song is left out (Skipped.reason).
 IN_LIBRARY = "already in the library (same song)"
@@ -150,7 +152,8 @@ def read_ipod(mountpoint: str, missing: list | None = None) -> list[IPodSong]:
 
 def unlisted_songs(mountpoint: str, listed: list[str]) -> list[IPodSong]:
     """Song files anywhere on the iPod that its database does not list
-    (hidden folders and the iPod's own folders aside), with their own tags."""
+    (hidden folders, Photos, and every folder in iPod_Control but Music aside),
+    with their own tags."""
     from luxtunes.core import tags
     known = {os.path.normcase(os.path.realpath(p)) for p in listed if p}
     root = os.path.realpath(mountpoint)
@@ -158,8 +161,10 @@ def unlisted_songs(mountpoint: str, listed: list[str]) -> list[IPodSong]:
     for folder, folders, files in os.walk(root):
         relative = os.path.relpath(folder, root).replace(os.sep, "/").lower()
         prefix = "" if relative == "." else f"{relative}/"
-        folders[:] = sorted(f for f in folders if not f.startswith(".")
-                            and f"{prefix}{f}".lower() not in NOT_SONGS)
+        folders[:] = sorted(
+            f for f in folders if not f.startswith(".")
+            and f"{prefix}{f}".lower() not in NOT_SONGS
+            and (relative != "ipod_control" or f.lower() in SONG_FOLDERS_IN_CONTROL))
         for name in sorted(files):
             extension = os.path.splitext(name)[1].lower()
             if name.startswith(".") or extension not in add_files.SUPPORTED:
