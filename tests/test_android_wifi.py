@@ -284,8 +284,19 @@ def test_only_tls_1_3_and_only_local_networks(tmp_path, monkeypatch):
     monkeypatch.undo()
     for address in ("192.168.1.20", "10.0.0.5", "172.16.3.4", "169.254.10.1", "fd00::1"):
         assert wifi.is_local(address), address
-    for address in ("8.8.8.8", "127.0.0.1", "0.0.0.0", "224.0.0.1", "not an address"):
+    for address in ("8.8.8.8", "127.0.0.1", "0.0.0.0", "224.0.0.1", "not an address",
+                    # Private to Python, but test and benchmark ranges, not home networks
+                    # (the LuxTunes app refuses them).
+                    "198.18.0.1", "192.0.2.7", "198.51.100.3", "203.0.113.9", "240.0.0.1"):
         assert not wifi.is_local(address), address
+    # A network is never wider than the private range its address is in.
+    from types import SimpleNamespace
+    monkeypatch.setattr(wifi.sys, "platform", "linux")
+    monkeypatch.setattr(wifi.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        stdout="2: eth0    inet 172.20.1.5/8 brd 172.255.255.255 scope global eth0\n"
+               "3: wlan0    inet 192.168.1.20/16 brd 192.168.255.255 scope global wlan0\n"))
+    assert wifi.local_network("172.20.1.5") == "172.16.0.0/12"
+    assert wifi.local_network("192.168.1.20") == "192.168.0.0/16"
 
 
 def test_turning_wifi_sync_on_asks_the_windows_firewall(monkeypatch):

@@ -85,6 +85,18 @@ class WifiError(OSError):
 
 # ---- The local network address ------------------------------------------------------
 
+# Home and office networks, as the LuxTunes app accepts them: the private IPv4
+# ranges and link-local. (Python's is_private also counts test and benchmark
+# ranges such as 198.18.0.0/15, which a phone cannot use.)
+LOCAL_V4 = tuple(ipaddress.ip_network(n) for n in
+                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"))
+LOCAL_V6 = tuple(ipaddress.ip_network(n) for n in ("fc00::/7", "fe80::/10"))
+
+
+def _local_range(ip):
+    return next((n for n in (LOCAL_V4 if ip.version == 4 else LOCAL_V6) if ip in n), None)
+
+
 def is_local(address: str) -> bool:
     """A private (home or office) network address, or a link-local one."""
     try:
@@ -93,8 +105,7 @@ def is_local(address: str) -> bool:
         return False
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return (ip.is_private or ip.is_link_local) and not ip.is_loopback \
-        and not ip.is_unspecified and not ip.is_multicast
+    return _local_range(ip) is not None
 
 
 def local_address() -> str | None:
@@ -137,6 +148,11 @@ def local_network(address: str) -> str:
         prefix = None
     if prefix is None or not 8 <= prefix <= 30:
         prefix = 24
+    # Never wider than the private range the address is in (a 172.16.x.x
+    # address with a /8 mask would name 172.0.0.0/8, which is not all private).
+    found = _local_range(ipaddress.ip_address(address))
+    if found is not None:
+        prefix = max(prefix, found.prefixlen)
     return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
 
 

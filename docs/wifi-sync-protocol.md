@@ -27,8 +27,9 @@ sync decisions stay on the computer, even when the phone starts the sync.
   its phones were paired. A connection that does not start with an opening
   message made with a paired phone's secret is closed without a single byte
   in reply.
-- **Nothing reaches the internet.** Addresses are on the local network (the
-  app refuses any address that is not a private or link-local one).
+- **Nothing reaches the internet.** Addresses are on the local network: both
+  sides accept only 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, and
+  169.254.0.0/16 (link-local).
 - **Only the LuxTunes folders.** The app answers requests about the
   `LuxTunes` folder of each storage, and refuses everything else.
 - **No accounts.** Each side is known only by its certificate.
@@ -69,8 +70,11 @@ LuxTunes reads that certificate and remembers it for this phone, and writes
 ```
 
 - `address`: the computer's address on the local network at that sync
-  (`null` if it was not on one). `port`: the port it listens on. `network`:
-  the local network it was on (IPv4, CIDR). All three are rewritten at every
+  (`null` if it was not on one of the ranges above, for example behind a
+  VPN). `port`: the port it listens on. `network`: the local network it was
+  on (IPv4, CIDR), never wider than the range its address is in (`null` with
+  the address). A file with a `null` address still pairs; the phone then
+  waits for a cable sync that brings a usable one. All three are rewritten at every
   USB sync, so a new address is picked up by syncing once by cable.
 - `secret`: made for this phone when it is paired, and kept until it is
   forgotten. It is used only for the opening message (section 2).
