@@ -1760,3 +1760,24 @@ def test_radio_mixes_the_phone_adds_while_syncing_wait_for_the_next_sync():
                         "radio_mixes": [first, later_entry]})
     assert changes.emptied(merged, later)["radio_mixes"] == [later_entry]
     assert changes.emptied(merged, text)["radio_mixes"] == []
+
+
+def test_two_logs_open_at_once_both_get_every_detail(tmp_path):
+    """A phone sync ending while an iPod's song check runs must not quiet the
+    check's log (the logger's level is set back only when the last one closes)."""
+    import logging
+
+    from luxtunes.core import sync_log
+    folder = tmp_path / "Sync logs"
+    logger = logging.getLogger("luxtunes")
+    before = logger.level
+    phone = sync_log.SyncLog(folder, "Phone")
+    check = sync_log.SyncLog(folder, "Old iPod", "song check")
+    phone.__enter__()
+    path = check.__enter__()
+    phone.__exit__(None, None, None)
+    logging.getLogger("luxtunes.core.ipod.import_songs").debug("left out: a detail")
+    check.__exit__(None, None, None)
+    text = path.read_text(encoding="utf-8")
+    assert "left out: a detail" in text and "[MainThread]" in text
+    assert logger.level == before

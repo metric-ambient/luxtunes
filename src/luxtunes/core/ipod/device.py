@@ -11,6 +11,7 @@ The system mounts an iPod like a USB stick (e.g. /media/you/IPOD on Linux,
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,8 @@ from pathlib import Path
 
 from luxtunes.core.ipod import models
 from luxtunes.core.paths import MAC, WINDOWS
+
+log = logging.getLogger(__name__)
 
 CONTROL = "iPod_Control"
 
@@ -90,9 +93,54 @@ class IPod:
 
 # ---- Finding iPods ----------------------------------------------------------------
 
+def looks_like_guid(text: str) -> bool:
+    """A FireWire GUID: 16 hexadecimal digits (with or without 0x)."""
+    text = (text or "").strip()
+    text = text[2:] if text[:2].lower() == "0x" else text
+    return len(text) == 16 and all(c in "0123456789abcdefABCDEF" for c in text)
+
+
 def usb_details(device_node: str) -> tuple[str, str]:
-    """(USB product id, USB serial) of the iPod behind e.g. /dev/sdb2, read
-    from /sys. An iPod's USB serial number is its FireWire GUID."""
+    """(USB product id, USB serial) of the iPod behind e.g. /dev/sdb2. While
+    Apple's software runs, an iPod's USB serial number is its FireWire GUID.
+    While Rockbox runs it is the disk's own serial number instead, so the
+    serial is given only when it is a GUID ("" otherwise)."""
+    product, serial = _usb_details(device_node)
+    return product, serial if looks_like_guid(serial) else ""
+
+
+def running_rockbox(device_node: str) -> bool:
+    """The iPod is connected while Rockbox runs: its USB manufacturer is
+    "Rockbox.org" (Linux; elsewhere False)."""
+    folder = _usb_folder(device_node)
+    try:
+        return folder is not None and "rockbox" in (folder / "manufacturer").read_text().lower()
+    except OSError:
+        return False
+
+
+def _usb_folder(device_node: str) -> Path | None:
+    """The /sys folder of the Apple USB device behind e.g. /dev/sdb2 (Linux)."""
+    if WINDOWS or MAC:
+        return None
+    name = os.path.basename(device_node or "")
+    if not name:
+        return None
+    try:
+        path = Path(os.path.realpath(f"/sys/class/block/{name}"))
+    except OSError:
+        return None
+    for folder in [path, *path.parents]:
+        vendor = folder / "idVendor"
+        if vendor.exists():
+            try:
+                return folder if vendor.read_text().strip() == "05ac" else None
+            except OSError:
+                return None
+    return None
+
+
+def _usb_details(device_node: str) -> tuple[str, str]:
     if WINDOWS:
         if not device_node:
             return "", ""
@@ -101,25 +149,37 @@ def usb_details(device_node: str) -> tuple[str, str]:
     if MAC:
         from luxtunes.core import mac_devices
         return mac_devices.ipod_usb_details()
-    name = os.path.basename(device_node or "")
-    if not name:
+    folder = _usb_folder(device_node)
+    if folder is None:
         return "", ""
     try:
-        path = Path(os.path.realpath(f"/sys/class/block/{name}"))
+        product = (folder / "idProduct").read_text().strip()
+        serial = (folder / "serial").read_text().strip() if (folder / "serial").exists() else ""
     except OSError:
         return "", ""
-    for folder in [path, *path.parents]:
-        vendor = folder / "idVendor"
-        if vendor.exists():
-            try:
-                if vendor.read_text().strip() != "05ac":
-                    return "", ""
-                product = (folder / "idProduct").read_text().strip()
-                serial = (folder / "serial").read_text().strip() if (folder / "serial").exists() else ""
-                return product, serial
-            except OSError:
-                return "", ""
-    return "", ""
+    return product, serial
+
+
+def remember_guid(ipod: "IPod") -> bool:
+    """Write the iPod's FireWire GUID into its SysInfo when SysInfo does not
+    have it yet, so it is known later also while Rockbox runs (which does not
+    give it over USB). True if it was written."""
+    guid = ipod.firewire_guid
+    if not looks_like_guid(guid) or ipod.sysinfo.get("FirewireGuid") \
+            or ipod.sysinfo.get("FireWireGUID"):
+        return False
+    path = Path(ipod.mountpoint) / "iPod_Control" / "Device" / "SysInfo"
+    try:
+        text = path.read_text(errors="replace") if path.exists() else ""
+        if text and not text.endswith("\n"):
+            text += "\n"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{text}FirewireGuid: 0x{guid.upper()}\n")
+    except OSError as error:
+        log.info("couldn't save the FireWire GUID in SysInfo: %s", error)
+        return False
+    ipod.sysinfo["FirewireGuid"] = f"0x{guid.upper()}"
+    return True
 
 
 def _unescape(path: str) -> str:

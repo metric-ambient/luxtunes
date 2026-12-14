@@ -1541,6 +1541,13 @@ def _finish(conn, root: Path, phone: Phone, record, report: SyncReport, manifest
     manifest["sent_playlists"] = [p["persistent_id"] for p in the_plan.playlists]
     report.playlists = len(lists_files)
 
+    # Its podcast episodes, older ones too, get their sponsor segments looked
+    # for here (core/podcast_skips.py), for the next sync's library.db.
+    from luxtunes.core import podcast_skips
+    podcast_skips.remember_on_phone(
+        conn, record.key, [pid for pid in placed
+                           if (by_pid.get(pid) or {}).get("media_kind") == "podcast"])
+
     # 7. The database for players that want everything.
     tell("Writing the library database…", can_stop=False)
     with tempfile.TemporaryDirectory(prefix="luxtunes-android-db-") as folder:

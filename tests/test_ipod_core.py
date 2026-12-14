@@ -515,3 +515,36 @@ def test_the_old_stand_in_model_number_is_not_believed(tmp_path, monkeypatch):
     assert ipod.model_name == "iPod classic (6th generation)" and ipod.identity.capacity_gb == 80
     assert not device.is_stand_in({"ModelNumStr": "xB147", "pszSerialNumber": "8K123"},
                                   159_760_000_000)
+
+
+def test_an_ipod_running_rockbox_and_its_firewire_id(tmp_path, monkeypatch):
+    """While Rockbox runs, the iPod's USB serial is its disk's, not its FireWire
+    ID: it is not used to sign with. Without an ID the sync says what to do;
+    once the ID is known (Apple's software running) it is saved in SysInfo,
+    so later syncs while Rockbox runs have it."""
+    import pytest
+
+    from luxtunes.core.ipod import models, sync
+    from luxtunes.core.ipod.errors import IPodDatabaseError
+    assert device.looks_like_guid("000A270012345678") and device.looks_like_guid("0x000a27001234abcd")
+    assert not device.looks_like_guid("MK6008GAH") and not device.looks_like_guid("")
+    monkeypatch.setattr(device, "_usb_details", lambda node: ("1261", "WD-WXA1A2B3C4D5"))
+    assert device.usb_details("/dev/sdb2") == ("1261", "")
+    mount, _ = make_ipod(tmp_path)
+    sysinfo = mount / "iPod_Control" / "Device" / "SysInfo"
+    sysinfo.write_text("ModelNumStr: xC297\n")                  # no FireWire ID in it
+    (mount / "iPod_Control" / "iTunes" / "iTunesDB").unlink()    # (a new, empty iPod)
+    ipod = device.IPod(str(mount), device="/dev/sdb2", other_firmware=["Rockbox"],
+                       sysinfo={"ModelNumStr": "xC297"}, identity=models.identify("xC297", ""))
+    monkeypatch.setattr(device, "running_rockbox", lambda node: True)
+    with pytest.raises(IPodDatabaseError, match="Rockbox is running"):
+        sync.open_database(ipod)
+    assert "FirewireGuid" not in sysinfo.read_text()
+    monkeypatch.setattr(device, "_usb_details", lambda node: ("1261", "000A270012345678"))
+    monkeypatch.setattr(sync, "usb_details", device.usb_details)
+    monkeypatch.setattr(device, "running_rockbox", lambda node: False)
+    with sync.open_database(ipod):                              # Apple's software: the ID
+        pass
+    assert sysinfo.read_text() == "ModelNumStr: xC297\nFirewireGuid: 0x000A270012345678\n"
+    assert device.read_sysinfo(sysinfo.parent)["FirewireGuid"] == "0x000A270012345678"
+    assert not device.remember_guid(ipod)                       # (once only)

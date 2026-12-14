@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -22,7 +23,15 @@ from luxtunes.core.paths import make_private
 
 FOLDER = "Sync logs"
 KEEP = 30
-FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s"
+# The thread is named on each line: two logs can be open at once (a phone sync
+# and an iPod's song check), and each file gets every line logged meanwhile.
+FORMAT = "%(asctime)s.%(msecs)03d %(levelname)s [%(threadName)s] %(name)s: %(message)s"
+
+# Open logs: the first one turns the "luxtunes" logger up to DEBUG, the last
+# one to close sets it back (one closing must not quiet another still open).
+_open = 0
+_level_before: int | None = None
+_open_lock = threading.Lock()
 
 
 def folder_for(db_path: str | None) -> Path | None:
@@ -54,7 +63,6 @@ class SyncLog:
         self.task = task
         self.path: Path | None = None
         self._handler: logging.Handler | None = None
-        self._old_level = None
 
     def __enter__(self) -> Path | None:
         if self.folder is None:
@@ -73,9 +81,13 @@ class SyncLog:
         handler.setFormatter(logging.Formatter(FORMAT, datefmt="%Y-%m-%d %H:%M:%S"))
         handler.setLevel(logging.DEBUG)
         logger = logging.getLogger("luxtunes")
-        self._old_level = logger.level
-        if logger.getEffectiveLevel() > logging.DEBUG:
-            logger.setLevel(logging.DEBUG)       # the file gets everything...
+        global _open, _level_before
+        with _open_lock:
+            if _open == 0:
+                _level_before = logger.level
+                if logger.getEffectiveLevel() > logging.DEBUG:
+                    logger.setLevel(logging.DEBUG)   # the file gets everything...
+            _open += 1
         for terminal in logging.getLogger().handlers:
             if terminal.level == logging.NOTSET:
                 terminal.setLevel(logging.INFO)  # ...the terminal stays as quiet as usual
@@ -94,8 +106,12 @@ class SyncLog:
             logger = logging.getLogger("luxtunes")
             logger.removeHandler(self._handler)
             self._handler.close()
-            if self._old_level is not None:
-                logger.setLevel(self._old_level)
+            self._handler = None
+            global _open
+            with _open_lock:
+                _open -= 1
+                if _open == 0 and _level_before is not None:
+                    logger.setLevel(_level_before)
         _keep_newest(self.folder)
         return False
 

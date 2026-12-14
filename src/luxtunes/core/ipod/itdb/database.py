@@ -54,6 +54,10 @@ from luxtunes.core.ipod.itdb.itunesdb import (  # noqa: F401  (MEDIATYPE_*: same
 log = logging.getLogger(__name__)
 
 GpodError = IPodDatabaseError               # what sync.py catches, whichever engine
+
+
+class MissingGuid(IPodDatabaseError):
+    """The iPod's FireWire GUID is not known, and its song list must be signed with it."""
 ART_INDEX = "LuxTunes artwork.json"         # picture fingerprint -> image id, to share pixels
 TEMP_SUFFIX = ".luxtunes-new"
 SQLITE_FAMILIES = ("nano_5", "nano_6", "nano_7")
@@ -154,8 +158,8 @@ class Database:
         self._art_index: dict[str, int] = {}
         self._images: dict[int, artwork.Image] = {}
         if self.signature != models.NO_SIGNATURE and self.guid is None and not read_only:
-            raise IPodDatabaseError("The iPod's FireWire ID could not be read, so its song list "
-                                    "cannot be signed.")
+            raise MissingGuid("The iPod's FireWire ID could not be read, so its song list "
+                              "cannot be signed.")
         self.hash_info = None
         if self.signature == models.HASH72 and not read_only:
             self.hash_info = self._hash_info()

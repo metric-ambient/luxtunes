@@ -27,6 +27,10 @@ Two ways, both offline:
    the same audio in both. The lookup (Index) is built once for all the
    episodes compared, and each episode's segments are saved as soon as they
    are found, so the library is never held up for long.
+   The newest MOST_EPISODES episodes are compared with each other. Older
+   episodes that are on a phone (remember_on_phone, after each phone sync)
+   are compared with those newest ones as well, once, so every episode on
+   a phone has a result for it.
 
    A show's own theme also repeats. It is told apart moment by moment: a
    moment heard only in the show's own episodes, in at least THEME_SHARE of
@@ -44,6 +48,7 @@ they can always be made again; the segments are kept in the library
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
@@ -364,18 +369,61 @@ def segments(conn: sqlite3.Connection, track_id: int) -> list[tuple[int, int]]:
     return [(int(a), int(b)) for a, b in rows]
 
 
+EPISODE_COLUMNS = ("SELECT t.id, t.persistent_id, t.location, t.album, t.total_time, t.size, "
+                   "a.version AS analyzed, a.file_size AS analyzed_size FROM tracks t "
+                   "LEFT JOIN podcast_analysis a ON a.track_id = t.id "
+                   "WHERE t.media_kind = 'podcast'")
+ON_PHONES = "podcast_skips_on_phones"     # setting: {phone's device key: [persistent ids]}
+
+
 def episodes(conn: sqlite3.Connection) -> list[dict]:
-    rows = conn.execute(
-        "SELECT t.id, t.persistent_id, t.location, t.album, t.total_time, t.size, "
-        "a.version AS analyzed, a.file_size AS analyzed_size FROM tracks t "
-        "LEFT JOIN podcast_analysis a ON a.track_id = t.id WHERE t.media_kind = 'podcast' "
-        "ORDER BY COALESCE(t.release_date, t.date_added) DESC LIMIT ?", (MOST_EPISODES,))
+    """The newest MOST_EPISODES episodes: each is compared with all the others."""
+    rows = conn.execute(EPISODE_COLUMNS + " ORDER BY COALESCE(t.release_date, t.date_added) "
+                        "DESC LIMIT ?", (MOST_EPISODES,))
     return [dict(r) for r in rows]
 
 
+def _stale(episode: dict) -> bool:
+    return episode["analyzed"] != VERSION or episode["analyzed_size"] != episode["size"]
+
+
+def remember_on_phone(conn: sqlite3.Connection, device_key: str, persistent_ids) -> None:
+    """The podcast episodes now on a phone (after its sync): each is looked
+    through even when it is not among the newest, so the phone gets its
+    segments with the next sync instead of looking through it itself."""
+    from luxtunes.core.db import get_setting, set_setting
+    try:
+        known = json.loads(get_setting(conn, ON_PHONES) or "{}")
+    except ValueError:
+        known = {}
+    if not isinstance(known, dict):
+        known = {}
+    known[device_key] = sorted(set(persistent_ids))
+    set_setting(conn, ON_PHONES, json.dumps(known))
+
+
+def older_on_phones(conn: sqlite3.Connection, newest: list[dict]) -> list[dict]:
+    """Episodes on a phone that are not among `newest` and have no result
+    from these rules yet. Each is compared with the newest ones (not they
+    with it), so it costs one comparison, once."""
+    from luxtunes.core.db import get_setting
+    try:
+        known = json.loads(get_setting(conn, ON_PHONES) or "{}")
+    except ValueError:
+        return []
+    wanted = {str(pid).upper() for pids in (known.values() if isinstance(known, dict) else ())
+              if isinstance(pids, list) for pid in pids}
+    if not wanted:
+        return []
+    shown = {e["id"] for e in newest}
+    return [dict(r) for r in conn.execute(EPISODE_COLUMNS)
+            if r["id"] not in shown and str(r["persistent_id"] or "").upper() in wanted
+            and _stale(dict(r))]
+
+
 def needs_work(conn: sqlite3.Connection) -> bool:
-    return any(e["analyzed"] != VERSION or e["analyzed_size"] != e["size"]
-               for e in episodes(conn))
+    newest = episodes(conn)
+    return any(_stale(e) for e in newest) or bool(older_on_phones(conn, newest))
 
 
 def analyze(conn: sqlite3.Connection, ffmpeg: str | None, progress=None, stop=None) -> int:
@@ -385,7 +433,9 @@ def analyze(conn: sqlite3.Connection, ffmpeg: str | None, progress=None, stop=No
     Each episode's segments are saved in a short write of their own, so the
     library is never held up for long."""
     from luxtunes.core.paths import find_file
-    found = episodes(conn)
+    newest = episodes(conn)
+    older = older_on_phones(conn, newest)        # compared with the newest, once
+    found = newest + older
     prints: dict[int, np.ndarray] = {}
     cache_folder().mkdir(parents=True, exist_ok=True)
     # A fingerprint is made again only when the file changed (its size): the
@@ -413,7 +463,7 @@ def analyze(conn: sqlite3.Connection, ffmpeg: str | None, progress=None, stop=No
             continue
         np.save(path, fp)
         prints[episode["id"]] = fp
-    ids = [e["id"] for e in found if e["id"] in prints]
+    ids = [e["id"] for e in newest if e["id"] in prints]
     place = {track_id: i for i, track_id in enumerate(ids)}
     index = Index([prints[i] for i in ids])
     shows = {e["id"]: e.get("album") or "" for e in found}
@@ -433,7 +483,7 @@ def analyze(conn: sqlite3.Connection, ffmpeg: str | None, progress=None, stop=No
             others = [(prints[i], shows[i] == show) for i in ids]
             skips += [(a, b, "repeat") for a, b in
                       repeated_segments(fp, others, duration_ms / 1000, index,
-                                        place[episode["id"]])]
+                                        place.get(episode["id"], -1))]
         with conn:                                # (one episode at a time: a short write)
             conn.execute("DELETE FROM podcast_skips WHERE track_id = ?", (episode["id"],))
             conn.executemany("INSERT INTO podcast_skips (track_id, start_ms, end_ms, source) "

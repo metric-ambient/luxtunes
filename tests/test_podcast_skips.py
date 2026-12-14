@@ -179,3 +179,31 @@ def test_analyze_saves_as_it_goes_and_reports_both_stages(tmp_path, monkeypatch)
     assert ps.analyze(conn, "ffmpeg", progress) == 0
     assert stages == ["read"] * 3 + ["compare"] * 3 and writes == [0, 1, 2]
     assert not ps.needs_work(conn)
+
+
+def test_older_episodes_on_a_phone_are_looked_through_too(tmp_path, monkeypatch):
+    """Beyond the newest episodes, those on a phone get a result as well
+    (compared with the newest ones, once); other older ones do not."""
+    from luxtunes.core import db
+    conn = db.connect(tmp_path / "library.db")
+    for i in range(5):
+        conn.execute("INSERT INTO tracks (persistent_id, name, album, media_kind, total_time, "
+                     "size, location, release_date) VALUES (?, ?, 'Show', 'podcast', 600000, "
+                     "1000, ?, ?)", (f"00000000000000B{i}", f"E{i}", f"/no/e{i}.mp3",
+                                     f"2026-01-0{i + 1}"))
+    conn.commit()
+    monkeypatch.setattr(ps, "MOST_EPISODES", 2)              # the newest: E4 and E3
+    monkeypatch.setattr(ps, "cache_folder", lambda: tmp_path / "prints")
+    rng = np.random.default_rng(5)
+    monkeypatch.setattr(ps, "fingerprint_file",
+                        lambda ffmpeg, location: rng.integers(0, 2**32, 4000, dtype=np.uint32))
+    monkeypatch.setattr("luxtunes.core.paths.find_file", lambda location: location)
+    ps.remember_on_phone(conn, "android:PHONE1", ["00000000000000B1", "00000000000000B4"])
+    assert ps.needs_work(conn)
+    ps.analyze(conn, "ffmpeg")
+    done = {r[0] for r in conn.execute(
+        "SELECT t.persistent_id FROM podcast_analysis a JOIN tracks t ON t.id = a.track_id")}
+    assert done == {"00000000000000B4", "00000000000000B3", "00000000000000B1"}
+    assert not ps.needs_work(conn)                           # (once only)
+    ps.remember_on_phone(conn, "android:PHONE1", ["00000000000000B0"])   # synced again
+    assert ps.needs_work(conn)

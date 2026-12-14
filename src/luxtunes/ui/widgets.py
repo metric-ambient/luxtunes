@@ -492,6 +492,11 @@ class _HeadingRow(QWidget):
         super().mousePressEvent(event)
 
 
+DRAG_SCROLL_EDGE = 40       # px from the top or bottom where a drag scrolls the sidebar
+DRAG_SCROLL_FASTEST = 18    # px per tick right at the edge
+DRAG_SCROLL_MS = 30
+
+
 class Sidebar(QTreeWidget):
     """LIBRARY / PLAYING / DEVICES (hidden: tabs and buttons choose them), then
     SMART PLAYLISTS / PLAYLISTS / RADIO MIXES. Emits the chosen source: ("library", "music"), ("library", "movie"), ("queue", "up_next"),
@@ -565,6 +570,15 @@ class Sidebar(QTreeWidget):
         self._folder_press: QTreeWidgetItem | None = None     # pressed, not yet let go
         self._folder_clicked: QTreeWidgetItem | None = None   # the folder last clicked
         self._folder_clicked_at = 0.0
+        # Dragging songs or a playlist and holding it near the top or bottom
+        # scrolls the list, faster the nearer the edge (_drag_scroll). Qt's own
+        # scrolling while dragging is turned off: it needs the pointer within a
+        # few pixels of the edge, and never runs for a playlist dragged here.
+        self.setAutoScrollMargin(0)
+        self._drag_pos = None                    # where the drag is (viewport), or None
+        self._drag_scroll_timer = QTimer(self)
+        self._drag_scroll_timer.setInterval(DRAG_SCROLL_MS)
+        self._drag_scroll_timer.timeout.connect(self._drag_scroll)
 
     def populate(self, playlists: list[dict], has_movies: bool, section_color, queue_length=0,
                  devices: list[tuple[str, str]] = (), has_tv_shows: bool = False,
@@ -770,12 +784,57 @@ class Sidebar(QTreeWidget):
             self.viewport().update()
 
     def dragEnterEvent(self, event):
+        self._follow_drag(event.position().toPoint())
         if event.mimeData().hasFormat(PLAYLIST_MIME):
             event.acceptProposedAction()
             return
         super().dragEnterEvent(event)
 
+    def _follow_drag(self, pos) -> None:
+        """Near the top or bottom edge: keep scrolling while the drag stays there."""
+        self._drag_pos = pos
+        if self._drag_speed(pos):
+            if not self._drag_scroll_timer.isActive():
+                self._drag_scroll_timer.start()
+        else:
+            self._drag_scroll_timer.stop()
+
+    def _drag_speed(self, pos) -> int:
+        """Pixels to scroll each tick: up (negative) or down, 0 away from the edges."""
+        height = self.viewport().height()
+        edge = min(DRAG_SCROLL_EDGE, height // 4)
+        if edge <= 0:
+            return 0
+        if pos.y() < edge:
+            nearness = (edge - max(pos.y(), 0)) / edge
+            return -max(2, round(nearness * DRAG_SCROLL_FASTEST))
+        if pos.y() > height - edge:
+            nearness = (pos.y() - (height - edge)) / edge
+            return max(2, round(min(nearness, 1.0) * DRAG_SCROLL_FASTEST))
+        return 0
+
+    def _drag_scroll(self) -> None:
+        if self._drag_pos is None:
+            self._drag_scroll_timer.stop()
+            return
+        speed = self._drag_speed(self._drag_pos)
+        bar = self.verticalScrollBar()
+        before = bar.value()
+        bar.setValue(before + speed)
+        if not speed or bar.value() == before:          # away from the edge, or at the end
+            self._drag_scroll_timer.stop()
+            return
+        if self._drop_target is not None:               # a playlist: the folder under it now
+            ok, folder = self._playlist_target(self._drag_pos)
+            self._set_drop_target(folder if ok else None)
+        self.viewport().update()
+
+    def _stop_drag_scroll(self) -> None:
+        self._drag_pos = None
+        self._drag_scroll_timer.stop()
+
     def dragMoveEvent(self, event):
+        self._follow_drag(event.position().toPoint())
         if event.mimeData().hasFormat(PLAYLIST_MIME):
             ok, folder = self._playlist_target(event.position().toPoint())
             self._set_drop_target(folder if ok else None)
@@ -787,10 +846,12 @@ class Sidebar(QTreeWidget):
         super().dragMoveEvent(event)
 
     def dragLeaveEvent(self, event):
+        self._stop_drag_scroll()
         self._set_drop_target(None)
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
+        self._stop_drag_scroll()
         data = event.mimeData()
         if data.hasFormat(PLAYLIST_MIME):
             self._set_drop_target(None)
@@ -827,6 +888,7 @@ class Sidebar(QTreeWidget):
         if not icon.isNull():
             drag.setPixmap(icon.pixmap(16, 16))
         drag.exec(Qt.DropAction.MoveAction)
+        self._stop_drag_scroll()
         self._set_drop_target(None)
 
     # ---- Receiving dropped songs -------------------------------------------

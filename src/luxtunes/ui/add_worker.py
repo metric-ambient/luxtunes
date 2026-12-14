@@ -67,6 +67,7 @@ class IPodCheckWorker(QThread):
         self.name = name or getattr(ipod, "name", "") or "iPod"
 
     def run(self):
+        threading.current_thread().name = "iPod song check"     # (named in the log)
         songs, protected = [], 0
         try:
             with sync_log.SyncLog(sync_log.folder_for(self.db_path), self.name, "song check"):
@@ -111,6 +112,7 @@ class IPodImportWorker(QThread):
         from luxtunes.core.ipod import import_songs
         conn = None
         result = import_songs.ImportResult()
+        threading.current_thread().name = "adding iPod songs"    # (named in the log)
         try:
             with sync_log.SyncLog(sync_log.folder_for(self.db_path), self.name, "adding songs"):
                 conn = db.connect(self.db_path)
