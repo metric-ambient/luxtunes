@@ -13,6 +13,10 @@
 # website's download buttons use these).
 # Help → Check for Updates… in LuxTunes downloads whichever one it needs.
 #
+# The Mac apps can be built again for a release already made (Actions → Release
+# → Run workflow, with its tag, e.g. v1.0.1): only the Mac jobs run, from that
+# tag's code, and replace the release's Mac apps.
+#
 # Safety: actions are pinned to exact commits (a tag can be moved), every
 # package is pinned in packaging/build-constraints.txt, appimagetool is pinned
 # with its checksum (build.sh), FFmpeg and what it's built with are checked
@@ -23,12 +27,18 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, to build its Mac apps again (e.g. v1.0.1)"
+        required: true
 
 permissions:
   contents: read           # each job asks for what it needs
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write      # to create the release
@@ -167,6 +177,8 @@ jobs:
 
   mac:
     needs: release
+    # (Run by itself for a release already made, too: see the top.)
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') }}
     strategy:
       fail-fast: false
       matrix:
@@ -180,13 +192,36 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065   # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Get the build tools and libmtp
-        run: brew install libmtp nasm pkg-config gnupg
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew install libmtp nasm pkg-config gnupg
+            exit 0
+          fi
+          # Intel: Homebrew makes no ready-built packages for Intel Macs any more
+          # (it builds them all from source, for hours), so MacPorts' are used.
+          # The installer is checked against its SHA-256 (the file whose SHA-1 is
+          # in MacPorts-2.12.7.chk.txt, beside it on MacPorts' release page).
+          curl -fsSL -o "$RUNNER_TEMP/macports.pkg" \
+            https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          echo "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63  $RUNNER_TEMP/macports.pkg" \
+            | shasum -a 256 -c -
+          sudo installer -pkg "$RUNNER_TEMP/macports.pkg" -target /
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          sudo port -N selfupdate
+          sudo port -N install libmtp nasm pkgconfig gnupg2
+          echo /opt/local/sbin >> "$GITHUB_PATH"
+          echo /opt/local/bin >> "$GITHUB_PATH"
+          # Also where an older build.py looks for libmtp (brew --prefix libmtp),
+          # for building an earlier release's Mac app again.
+          mkdir -p "$(brew --prefix)/opt/libmtp/lib"
+          ln -sf /opt/local/lib/libmtp.9.dylib "$(brew --prefix)/opt/libmtp/lib/libmtp.9.dylib"
 
       - name: Build FFmpeg for the Mac
         run: bash packaging/appimage/build_ffmpeg.sh build/ffmpeg-mac
@@ -203,4 +238,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/LuxTunes-macOS-*.zip --clobber
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" dist/LuxTunes-macOS-*.zip --clobber

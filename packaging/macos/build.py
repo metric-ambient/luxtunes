@@ -1,8 +1,9 @@
 """Builds dist/LuxTunes-macOS-<processor>.zip, the Mac app (LuxTunes.app, zipped).
 
 Used by the Mac jobs in .github/workflows; it can also be run by hand on a
-Mac with Python 3.12, the Xcode command line tools and Homebrew, from the
-project folder:
+Mac with Python 3.12, the Xcode command line tools and Homebrew (or, on an
+Intel Mac, MacPorts: sudo port install libmtp nasm pkgconfig gnupg2), from
+the project folder:
     brew install libmtp nasm pkg-config gnupg
     bash packaging/appimage/build_ffmpeg.sh build/ffmpeg-mac
     python3.12 -m venv build/venv && source build/venv/bin/activate
@@ -11,7 +12,8 @@ project folder:
 
   FFmpeg (ffmpeg and ffprobe, for converting songs and importing CDs) comes
   from the folder given, made on this Mac by packaging/appimage/build_ffmpeg.sh.
-  libmtp (Android phones over USB, core/android/mtp.py) comes from Homebrew.
+  libmtp (Android phones over USB, core/android/mtp.py) comes from Homebrew,
+  or from MacPorts (/opt/local) where Homebrew does not have it.
   Both are tried first, and the build stops if either does not work.
 
   1. PyInstaller bundles LuxTunes, Python and libmtp into LuxTunes.app.
@@ -20,7 +22,7 @@ project folder:
      (ad hoc: it runs, but macOS asks the first time whether to open it).
   3. The app is zipped with ditto, which keeps what a Mac app needs.
 The app is built for the processor of the Mac that builds it, and runs on
-the macOS version of that Mac's Homebrew libraries, or later.
+the macOS version of that Mac's Homebrew (or MacPorts) libraries, or later.
 Everything it makes goes into build/macos and dist.
 """
 
@@ -90,13 +92,22 @@ def make_icon(target: Path) -> Path:
     return target
 
 
+MACPORTS_LIBMTP = Path("/opt/local/lib/libmtp.9.dylib")
+
+
 def libmtp() -> Path:
-    """Homebrew's libmtp, loaded once to be sure it works."""
-    prefix = subprocess.run(["brew", "--prefix", "libmtp"], capture_output=True,
-                            text=True).stdout.strip()
-    library = Path(prefix) / "lib" / "libmtp.9.dylib"
+    """Homebrew's libmtp (or MacPorts'), loaded once to be sure it works."""
+    try:
+        prefix = subprocess.run(["brew", "--prefix", "libmtp"], capture_output=True,
+                                text=True).stdout.strip()
+    except OSError:                              # no Homebrew
+        prefix = ""
+    library = Path(prefix) / "lib" / "libmtp.9.dylib" if prefix else MACPORTS_LIBMTP
     if not library.is_file():
-        raise SystemExit("libmtp isn't installed (brew install libmtp).")
+        library = MACPORTS_LIBMTP
+    if not library.is_file():
+        raise SystemExit("libmtp isn't installed (brew install libmtp, or on an Intel Mac "
+                         "sudo port install libmtp).")
     import ctypes
     try:
         ctypes.CDLL(str(library)).LIBMTP_Init()

@@ -57,7 +57,25 @@ jobs:
           python-version: "3.12"
 
       - name: Get the build tools and libmtp
-        run: brew install libmtp nasm pkg-config gnupg
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew install libmtp nasm pkg-config gnupg
+            exit 0
+          fi
+          # Intel: Homebrew makes no ready-built packages for Intel Macs any more
+          # (it builds them all from source, for hours), so MacPorts' are used.
+          # The installer is checked against its SHA-256 (the file whose SHA-1 is
+          # in MacPorts-2.12.7.chk.txt, beside it on MacPorts' release page).
+          curl -fsSL -o "$RUNNER_TEMP/macports.pkg" \
+            https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          echo "87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63  $RUNNER_TEMP/macports.pkg" \
+            | shasum -a 256 -c -
+          sudo installer -pkg "$RUNNER_TEMP/macports.pkg" -target /
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          sudo port -N selfupdate
+          sudo port -N install libmtp nasm pkgconfig gnupg2
+          echo /opt/local/sbin >> "$GITHUB_PATH"
+          echo /opt/local/bin >> "$GITHUB_PATH"
 
       - name: Build FFmpeg for the Mac
         run: bash packaging/appimage/build_ffmpeg.sh build/ffmpeg-mac
