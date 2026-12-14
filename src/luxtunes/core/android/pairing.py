@@ -181,6 +181,11 @@ def exchange(conn: sqlite3.Connection, root, phone, problems: list) -> None:
             data[phone.key] = {"on": True, "name": entry.get("name") or phone.name}
             _save(conn, data)
             log.info("Wi-Fi sync: %s has no certificate any more", phone.name)
+        else:
+            log.info("Wi-Fi sync: %s has no certificate from the app yet", phone.name)
+        problems.append("Wi-Fi sync is not paired yet: the LuxTunes app has not put its key "
+                        "on the phone. Open the LuxTunes app on the phone, then sync by cable "
+                        "again.")
         return
     cert, fingerprint, forgotten = theirs
     if own_fingerprint in forgotten:             # forgotten in the app: untick it here
@@ -208,3 +213,5 @@ def exchange(conn: sqlite3.Connection, root, phone, problems: list) -> None:
                        "network": network or entry.get("network")}
     _save(conn, data)
     sync._write(root, COMPUTER_FILE, json.dumps(info, indent=1).encode("utf-8"))
+    log.info("Wi-Fi sync: wrote this computer's details for the app on %s (%s, port %s)",
+             phone.name, address, number)

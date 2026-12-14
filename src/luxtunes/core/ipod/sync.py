@@ -73,6 +73,7 @@ class SyncReport:
     rockbox_playlists: int = 0         # …playlists written for it
     rockbox_fixed: int = 0             # …song files given tags or a cover it can show
     gapless_added: int = 0             # iPod: songs already on it given gapless details
+    adopted: int = 0                   # iPod: songs on it under another ID, kept (not copied again)
 
 
 @dataclass
@@ -132,6 +133,69 @@ def dbid_of(track: dict) -> int:
         return int(track["persistent_id"], 16)
     except (KeyError, TypeError, ValueError):
         return 0
+
+
+# ---- Songs already on the iPod under another ID ---------------------------------
+
+ADOPT_LENGTH_MS = 2000      # the same recording: lengths within this much
+
+
+def _adopt_key(name, artist, album) -> tuple:
+    return tuple((value or "").strip().casefold() for value in (name, artist, album))
+
+
+def adopt_matching(db, on_ipod: dict, wanted: dict, settings, alac_ok: bool) -> int:
+    """Songs on the iPod whose ID is not a library song's, but that are a
+    library song the sync wants there (same name, artist, album, and length,
+    in the kind of file the sync would copy): given that song's ID, so the
+    sync keeps the iPod's file instead of removing it and copying it again
+    (an iPod last synced from another library, or from the same music added
+    again). on_ipod (ID -> track) is updated. Returns how many."""
+    wanting: dict[tuple, list] = {}
+    for dbid, song in wanted.items():
+        if dbid in on_ipod:
+            continue
+        for name in {song.get("name"), name_with_featured(song)}:
+            for artist in {song.get("artist"), song.get("album_artist")}:
+                key = _adopt_key(name, artist, song.get("album"))
+                if key[0]:
+                    wanting.setdefault(key, []).append((dbid, song))
+    if not wanting:
+        return 0
+    adopted = 0
+    taken: set[int] = set()
+    for dbid, pointer in list(on_ipod.items()):
+        if dbid in wanted:
+            continue
+        t = pointer.contents
+        path = db.file_of(pointer) or ""
+        found = None
+        for artist in {get_str(t, "artist"), get_str(t, "albumartist")}:
+            for new_id, song in wanting.get(_adopt_key(get_str(t, "title"), artist,
+                                                       get_str(t, "album")), ()):
+                if new_id in taken or abs((song.get("total_time") or 0) - (t.tracklen or 0)) \
+                        > ADOPT_LENGTH_MS:
+                    continue
+                converted = ipod_plan.transfer_kbps(song, settings, alac_ok=alac_ok) is not None
+                ours = os.path.splitext(song.get("location") or "")[1].lower()
+                theirs = os.path.splitext(path)[1].lower()
+                if theirs == (".m4a" if converted else ours) and theirs:
+                    found = (new_id, song)
+                    break
+            if found:
+                break
+        if found is None:
+            continue
+        new_id, song = found
+        t.dbid = new_id
+        del on_ipod[dbid]
+        on_ipod[new_id] = pointer
+        taken.add(new_id)
+        adopted += 1
+        log.debug("kept the iPod's copy of %s (was ID %016X)", song.get("persistent_id"), dbid)
+    if adopted:
+        log.info("kept %d songs already on the iPod under another ID", adopted)
+    return adopted
 
 
 # ---- Copying details from the library to an iPod track -------------------------
@@ -588,6 +652,9 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                                            "(the copy on the iPod is kept)")
                 else:
                     report.problems.append(f"{t.get('name')}: file not found")
+        # Songs on the iPod under another ID that are library songs: kept.
+        if not settings.manual:
+            report.adopted = adopt_matching(db, on_ipod, wanted, settings, ipod.supports_alac)
         # Unwanted songs, plus any second copy of a song (same ID twice).
         to_remove = [] if settings.manual else [
             p for p in all_tracks

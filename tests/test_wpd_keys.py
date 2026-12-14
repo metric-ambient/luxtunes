@@ -91,7 +91,7 @@ def test_a_busy_phone_is_asked_again(monkeypatch):
         wpd._patiently(job)
         raise AssertionError("still busy after every wait: the error should come through")
     except wpd.WpdError as error:                   # said once, and not waited for again
-        assert "in use by another program" in str(error)
+        assert "stayed busy for two minutes" in str(error)
         assert getattr(error, "hresult", None) is None
 
     def broken():
@@ -190,3 +190,33 @@ def test_everything_asked_of_a_device_runs_on_its_own_thread():
         assert str(error) == "not there"
     ask("device-b", 1)
     assert seen[-1] is not seen[0]                      # another device: its own thread
+
+
+def test_a_phone_that_left_file_transfer_mode_is_not_waited_for(monkeypatch):
+    """Windows says "busy" for a phone set back to charging only: the wait
+    stops once the phone is no longer in Windows' list of devices."""
+    import time
+
+    import pytest
+
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    class Busy(Exception):
+        hresult = 0x800700AA
+
+    def ask():
+        raise Busy()
+
+    there = [True]
+    monkeypatch.setattr(wpd, "device_ids", lambda: ["phone-1"] if there[0] else [])
+    with pytest.raises(wpd.WpdError, match="no longer in File transfer mode"):
+        there[0] = False
+        wpd._patiently(ask, device="phone-1")
+    assert clock[0] < 30                                   # not the full two minutes
+    # Still there: the whole wait, then the busy message.
+    clock[0], there[0] = 0.0, True
+    with pytest.raises(wpd.WpdError, match="stayed busy for two minutes"):
+        wpd._patiently(ask, device="phone-1")
+    assert clock[0] > 100

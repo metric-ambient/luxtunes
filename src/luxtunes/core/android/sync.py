@@ -1587,6 +1587,8 @@ def _finish(conn, root: Path, phone: Phone, record, report: SyncReport, manifest
         pairing.exchange(conn, root, phone, report.problems)
     except OSError as error:
         log.warning("Wi-Fi sync pairing was not finished: %s", error)
+        report.problems.append("Wi-Fi sync pairing could not be finished "
+                               f"({error.strerror or error}). Sync by cable again.")
     if not stopped:
         ipod_settings.mark_synced(conn, record.id)      # a rename stays in LuxTunes
     log.info("%s %s: +%d -%d, %d playlists", "stopped syncing" if stopped else "synced",

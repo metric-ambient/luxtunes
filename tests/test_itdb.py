@@ -530,3 +530,29 @@ def test_sort_keys_for_the_nanos_own_sql():
     assert iphone_sort_key(b"") == bytes([0x31, 1, 1, 0])
     assert iphone_sort_section(iphone_sort_key(b"Zoo")) == 25
     assert iphone_sort_section(iphone_sort_key(b"123")) == 26
+
+
+def test_songs_on_the_ipod_under_other_ids_are_kept_not_copied_again(tmp_path):
+    """An iPod last synced from another library (or the same music added again):
+    its songs are library songs under other IDs. The sync gives them the
+    library's IDs and keeps the files, instead of removing and copying them."""
+    mount, conn = fake_ipod(tmp_path), small_library(tmp_path)
+    do_sync(conn, mount)
+    files = sorted(str(p) for p in (mount / "iPod_Control" / "Music").rglob("*.mp3"))
+    # The same songs, as another library knows them.
+    for i, (track_id,) in enumerate(conn.execute("SELECT id FROM tracks ORDER BY id").fetchall()):
+        conn.execute("UPDATE tracks SET persistent_id = ? WHERE id = ?",
+                     (f"FEDC00000000{i:04d}", track_id))
+    conn.commit()
+    report = do_sync(conn, mount)
+    assert (report.adopted, report.added, report.removed) == (3, 0, 0)
+    assert sorted(str(p) for p in (mount / "iPod_Control" / "Music").rglob("*.mp3")) == files
+    with open_ipod(mount) as ipod_db:
+        assert sorted(f"{t.dbid:016X}" for t in ipod_db.tracks()) == [
+            "FEDC000000000000", "FEDC000000000001", "FEDC000000000002"]
+    # A different song of the same name is not taken for it.
+    conn.execute("UPDATE tracks SET persistent_id = 'AAAA000000000001', total_time = 99000 "
+                 "WHERE persistent_id = 'FEDC000000000000'")
+    conn.commit()
+    report = do_sync(conn, mount)
+    assert (report.adopted, report.added, report.removed) == (0, 1, 1)

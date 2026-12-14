@@ -301,7 +301,9 @@ FFmpeg do). Songs already on the iPod get them on the next sync.</li>
 <li><b>An iPod from another computer?</b> LuxTunes offers to copy its songs into your
 library. Do this before syncing, since a sync removes songs that aren't in your library. To
 do it later: <b>⋯</b> at the bottom right of the iPod's page → <b>Add Songs to
-Library…</b>. Song files put on the iPod by other software, which its song list does not
+Library…</b>. Songs on the iPod that are already in your library (same name, artist, album,
+and length) are kept by the next sync, not copied again. Song files put on the iPod by other
+software, which its song list does not
 include, are offered too. Songs that are left out, and why, are listed in the log of the
 check (<b>Help → Show Sync Logs</b>).</li>
 <li>While it syncs, <b>Sync</b> becomes <b>Stop Sync</b>. Click <b>Eject</b> before unplugging

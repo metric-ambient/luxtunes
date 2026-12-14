@@ -1255,8 +1255,8 @@ class DevicePage(QWidget):
             answer = QMessageBox.question(
                 self, "Allow Wi-Fi Sync",
                 "Wi-Fi sync is turned off, so this computer cannot reach the phone. Turn it on "
-                f"now?\n\n{network_prefs.SENDS['wifi_sync']}\n\nYou can turn it off in "
-                "Preferences → Network at any time.",
+                f"now?\n\n{network_prefs.SENDS['wifi_sync']}\n\nYou can turn it off at any time "
+                "in Edit → Preferences… → Network.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes)
             if answer == QMessageBox.StandardButton.Yes:
@@ -1275,7 +1275,7 @@ class DevicePage(QWidget):
             and not network_prefs.allowed(self.conn, "wifi_sync")
         self.wifi_note.set_note(
             "Wi-Fi sync is turned off, so this computer cannot reach the phone. Turn it on in "
-            "Preferences → Network." if off else "")
+            "Edit → Preferences… → Network." if off else "")
         self.wifi_note.setVisible(off)
 
     def hidden_tabs(self) -> set[str]:

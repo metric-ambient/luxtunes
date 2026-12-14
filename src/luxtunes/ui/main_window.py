@@ -4762,11 +4762,21 @@ class MainWindow(QMainWindow):
         Preferences → Network allows Wi-Fi sync."""
         from luxtunes.core import network_prefs
         if not network_prefs.allowed(self.conn, "wifi_sync"):
-            QMessageBox.information(
-                self, "Sync Phone over Wi-Fi",
-                "Wi-Fi sync is turned off. To use it, tick “Sync phones over Wi-Fi” in "
-                "Preferences → Network.")
-            return
+            box = QMessageBox(QMessageBox.Icon.Question, "Sync Phone over Wi-Fi",
+                              "Wi-Fi sync is turned off. Turn it on now?", parent=self)
+            box.setInformativeText(
+                f"{network_prefs.SENDS['wifi_sync']}\n\nYou can turn it off at any time in "
+                "Edit → Preferences… → Network.")
+            turn_on = box.addButton("Turn On", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(turn_on)
+            box.exec()
+            if box.clickedButton() is not turn_on:
+                return
+            network_prefs.set_allowed(self.conn, "wifi_sync", True)
+            from luxtunes.ui.preferences import ask_windows_firewall
+            ask_windows_firewall(self.conn)
+            self.network_page.update_listening()
         self.reload_library()
         if not self.sidebar.select_source(("device", NETWORK_DEVICE)):
             # A phone is connected over Wi-Fi already: show it.

@@ -219,9 +219,10 @@ def _error(what: str, error: Exception) -> WpdError:
         return WpdError(5, f"{what}: the phone stopped answering. Unplug it, plug it in again, "
                            "unlock it, and sync again.")
     if code is not None and code & 0xFFFFFFFF in BUSY:
-        return WpdError(5, f"{what}: the phone stayed in use by another program for two "
-                           "minutes. Close File Explorer and the Photos app if they show the "
-                           "phone, then sync again.")
+        return WpdError(5, f"{what}: the phone stayed busy for two minutes. Unlock it, check "
+                           "that its USB notification says File transfer, and close File "
+                           "Explorer and the Photos app if they show the phone. Then sync "
+                           "again.")
     text = getattr(error, "text", None) or str(error)
     if code is not None:
         text = f"{text} (0x{code & 0xFFFFFFFF:08X})"
@@ -349,10 +350,17 @@ def _watch() -> None:
             phonepath.waiting(what, seconds)
 
 
-def _patiently(job, *args, what: str | None = None):
+GONE_CHECK = 6.0       # seconds of "busy" before checking the phone is still there
+GONE_EVERY = 10.0      # ...and again this often
+
+
+def _patiently(job, *args, what: str | None = None, device: str | None = None):
     """job(*args), asked again a few times while the phone says it is busy
     (as it does for a moment after a folder is made, or while it is still
-    indexing new files)."""
+    indexing new files). device: the phone's Plug and Play id. Windows answers
+    "busy" too for a phone that has left File transfer mode (set back to
+    charging only), so while it waits it checks the phone is still in
+    Windows' list of devices, and stops at once if it is not."""
     import time
     global _last_change, _watchdog
     what = what or getattr(job, "__name__", "a request")
@@ -364,6 +372,7 @@ def _patiently(job, *args, what: str | None = None):
         if _watchdog is None:
             _watchdog = threading.Thread(target=_watch, name="phone watchdog", daemon=True)
             _watchdog.start()
+    next_check = GONE_CHECK
     try:
         for wait in (*BUSY_WAITS, None):
             try:
@@ -385,11 +394,18 @@ def _patiently(job, *args, what: str | None = None):
                 if code in BUSY and wait is None:
                     # Given up: said once, as a WpdError, so a request around
                     # this one does not wait all over again.
-                    raise _error("The phone stayed busy", error) from error
+                    raise _error("The sync waited", error) from error
                 if code not in BUSY:
                     raise
                 log.info("the phone is busy (0x%08X); asking again in %.1f s", code, wait)
                 time.sleep(wait)
+                if device and time.monotonic() - started >= next_check:
+                    next_check += GONE_EVERY
+                    if not _still_there(device):
+                        log.info("the phone is no longer in Windows' list of devices")
+                        raise WpdError(5, "The phone is no longer in File transfer mode. Unlock "
+                                          "it, choose File transfer in its USB notification, "
+                                          "and sync again.") from error
     finally:
         with _lock:
             entries = [e for e in _asking.get(me, []) if e is not entry]
@@ -404,7 +420,16 @@ def _properties(pnp_id: str, object_id: str):
         content = _open(pnp_id).Content()
         return content.Properties().GetValues(object_id, None)
     with device_lock(pnp_id):
-        return _patiently(ask)
+        return _patiently(ask, device=pnp_id)
+
+
+def _still_there(pnp_id: str) -> bool:
+    """The phone is still in Windows' list of portable devices (True when
+    that cannot be told)."""
+    try:
+        return pnp_id in device_ids()
+    except Exception:
+        return True
 
 
 _read_problems: set[str] = set()
@@ -456,7 +481,7 @@ def _raw(target, method: str):
 @_on_device
 def _children(pnp_id: str, object_id: str) -> list[str]:
     with device_lock(pnp_id):
-        return _patiently(_children_now, pnp_id, object_id)
+        return _patiently(_children_now, pnp_id, object_id, device=pnp_id)
 
 
 def _children_now(pnp_id: str, object_id: str) -> list[str]:
@@ -595,7 +620,7 @@ class WpdBackend(phonepath.Backend):
 
     def read(self, parts):
         with self._lock:                      # (the whole file: nothing else meanwhile)
-            return _patiently(self._read_now, parts)
+            return _patiently(self._read_now, parts, device=self.pnp_id)
 
     def _read_now(self, parts):
         with self._lock:
@@ -650,7 +675,7 @@ class WpdBackend(phonepath.Backend):
             cookie = ctypes.c_wchar_p()
             _patiently(_raw(content, "CreateObjectWithPropertiesAndData"),
                        values, ctypes.byref(stream), ctypes.byref(optimal), ctypes.byref(cookie),
-                       what="new file")
+                       what="new file", device=self.pnp_id)
             block = optimal.value or BLOCK
             write_from = _raw(stream, "RemoteWrite")
         except Exception as error:
@@ -704,7 +729,7 @@ class WpdBackend(phonepath.Backend):
             try:
                 new_id = ctypes.c_wchar_p()
                 _patiently(_raw(_open(self.pnp_id).Content(), "CreateObjectWithPropertiesOnly"),
-                           values, ctypes.byref(new_id), what="new folder")
+                           values, ctypes.byref(new_id), what="new folder", device=self.pnp_id)
             except Exception as error:
                 raise _error(f"The folder {name} could not be made on the phone", error) \
                     from error
@@ -732,7 +757,7 @@ class WpdBackend(phonepath.Backend):
                 ids.Add(ctypes.byref(value))
             try:
                 _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None,
-                           what="remove")
+                           what="remove", device=self.pnp_id)
             except Exception as error:
                 self._changed(parent)             # (read again: it may or may not be gone)
                 raise _error(f"{parts[-1]} could not be removed from the phone", error) \
@@ -772,7 +797,7 @@ class WpdBackend(phonepath.Backend):
                     ids.Add(ctypes.byref(value))
             try:
                 _patiently(_raw(_open(self.pnp_id).Content(), "Delete"), 0, ids, None,
-                           what=f"remove {len(found)} items")
+                           what=f"remove {len(found)} items", device=self.pnp_id)
             except Exception:
                 log.info("removing %d items at once failed; removing them one at a time",
                          len(found), exc_info=True)

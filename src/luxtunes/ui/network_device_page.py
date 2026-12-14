@@ -124,7 +124,8 @@ class NetworkDevicePage(QWidget):
                 "phone over Wi-Fi” on its Summary, and sync it by cable."), 0, 0)
         for row, (key, name, done) in enumerate(found):
             label = QLabel(f"<b>{name}</b><br>" + (
-                "Paired." if done else "Pairs at its next sync by cable."))
+                "Paired." if done else "Not paired yet: sync it by cable once, with the "
+                "LuxTunes app installed on it."))
             label.setTextFormat(Qt.TextFormat.RichText)
             label.setWordWrap(True)
             button = QPushButton("Forget")
@@ -175,7 +176,7 @@ class NetworkDevicePage(QWidget):
     def _show_status(self, allowed: bool, address, on_paired_network: bool):
         firewall = ""
         if not allowed:
-            text = "Wi-Fi sync is turned off. Turn it on in Preferences → Network."
+            text = "Wi-Fi sync is turned off. Turn it on in Edit → Preferences… → Network."
         elif not self._paired:
             text = "No phone is paired for Wi-Fi sync yet: see below."
         elif self.server is not None:

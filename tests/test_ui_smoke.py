@@ -3871,14 +3871,20 @@ def test_network_device(window, monkeypatch):
     from luxtunes.core.android import pairing, wifi
     from luxtunes.ui.widgets import NETWORK_DEVICE
 
-    told = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: told.append(args))
+    # Turned off: asked whether to turn it on, with where it is in Preferences.
+    told, answer = [], ["Cancel"]
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: told.append(
+        (self.text(), self.informativeText())) or 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text().replace("&", "") == answer[0]))
     window._wifi_sync()
-    assert told and "turned off" in told[0][2]
+    assert told and "turned off" in told[0][0] and "Edit → Preferences… → Network" in told[0][1]
+    assert not network_prefs.allowed(window.conn, "wifi_sync")
     assert not window.sidebar.select_source(("device", NETWORK_DEVICE))
 
-    network_prefs.set_allowed(window.conn, "wifi_sync", True)
+    answer[0] = "Turn On"                                  # Turn On: on, and the page shows
     window._wifi_sync()
+    assert network_prefs.allowed(window.conn, "wifi_sync")
     QApplication.instance().processEvents()
     page = window.network_page
     assert window.views.currentWidget() is page

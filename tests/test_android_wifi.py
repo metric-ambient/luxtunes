@@ -531,3 +531,15 @@ def test_an_unused_connection_is_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(wifi, "IDLE", 0)
     time.sleep(0.01)
     assert wifi.names() == set() and wifi.connected_phones() == []
+
+
+def test_a_ticked_phone_whose_app_has_no_key_yet_says_so(tmp_path):
+    """Ticked for Wi-Fi sync, but the app has not put its certificate on the
+    phone: the sync says what to do, instead of the phone staying unpaired
+    without a word."""
+    conn = test_android.small_library(tmp_path)
+    usb = usb_phone(tmp_path)
+    pairing.set_on(conn, usb.key, True, "Phone 1")
+    report = test_android.run(conn, usb)
+    assert any("not paired yet" in problem for problem in report.problems)
+    assert pairing.phones(conn) == [(usb.key, "Phone 1", False)]
