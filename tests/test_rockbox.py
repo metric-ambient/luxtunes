@@ -130,3 +130,82 @@ def test_state_on_the_ipod(tmp_path):
     assert rockbox.load_state(str(tmp_path)) == {}
     rockbox.save_state(str(tmp_path), {"checked": {"A1": "1:2|x"}})
     assert rockbox.load_state(str(tmp_path)) == {"checked": {"A1": "1:2|x"}}
+
+
+# ---- FLAC, Ogg, and Opus as they are, for Rockbox only ---------------------------------------
+
+def test_which_songs_go_to_rockbox_only():
+    from luxtunes.core.ipod import plan
+    from luxtunes.core.ipod.settings import SyncSettings
+    on = SyncSettings(rockbox_originals=True)
+    flac = {"location": "/m/a.flac", "media_kind": "music", "total_time": 1000, "size": 900}
+    assert plan.rockbox_only(flac, on) and plan.transfer_kbps(flac, on) is None
+    assert plan.transfer_size(flac, on) == 900                       # the file as it is
+    assert not plan.rockbox_only(flac, SyncSettings())
+    assert plan.transfer_kbps(flac, SyncSettings()) is not None      # converted, as before
+    assert not plan.rockbox_only({"location": "/m/a.mp3", "media_kind": "music"}, on)
+    assert not plan.rockbox_only({"location": "/m/a.flac", "media_kind": "movie"}, on)
+
+
+def test_music_path():
+    song = {"name": "North: South?", "album_artist": "The Example Band", "album": "Wide/Open",
+            "track_number": 3, "disc_number": 2, "disc_count": 2}
+    assert rockbox.music_path(song, ".flac") == \
+        "Rockbox Music/The Example Band/Wide_Open/2-03 North_ South_.flac"
+    assert rockbox.music_path({}, ".ogg") == "Rockbox Music/Unknown Artist/Unknown Album/Untitled.ogg"
+
+
+def test_files_for_rockbox_are_copied_once_and_removed_when_unwanted(tmp_path):
+    ipod = tmp_path / "IPOD"
+    ipod.mkdir()
+    source = tmp_path / "song.flac"
+    source.write_bytes(b"fLaC" + bytes(100))
+    song = {"persistent_id": "AB00000000000001", "name": "Glow", "artist": "Example",
+            "album": "Album", "location": str(source)}
+    state = {}
+    copied, present = rockbox.sync_files(str(ipod), [song], state, None)
+    target = ipod / "Rockbox Music" / "Example" / "Album" / "Glow.flac"
+    assert copied == 1 and present == {song["persistent_id"]: str(target)}
+    assert target.read_bytes() == source.read_bytes()
+    assert state["files"][song["persistent_id"]]["path"] == "Rockbox Music/Example/Album/Glow.flac"
+    assert rockbox.sync_files(str(ipod), [song], state, None)[0] == 0          # already there
+    source.write_bytes(b"fLaC" + bytes(200))                                     # changed
+    assert rockbox.sync_files(str(ipod), [song], state, None)[0] == 1
+    assert target.stat().st_size == 204
+    # Someone else's file of the same name is never overwritten.
+    other = dict(song, persistent_id="AB00000000000002")
+    rockbox.sync_files(str(ipod), [song, other], state, None)
+    assert (ipod / "Rockbox Music" / "Example" / "Album" / "Glow (2).flac").is_file()
+    assert rockbox.remove_files(str(ipod), state, {song["persistent_id"]}) == 1
+    assert not (ipod / "Rockbox Music" / "Example" / "Album" / "Glow (2).flac").exists()
+    assert rockbox.remove_files(str(ipod), state, set()) == 1
+    assert not (ipod / "Rockbox Music").exists()                 # empty folders go too
+
+
+def test_a_sync_copies_flac_for_rockbox_only(tmp_path, monkeypatch):
+    import test_itdb
+    from luxtunes.core import library
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    mount, conn = test_itdb.fake_ipod(tmp_path), test_itdb.small_library(tmp_path)
+    (mount / ".rockbox").mkdir()
+    flac = tmp_path / "4.flac"
+    flac.write_bytes(b"fLaC" + bytes(500))
+    conn.execute("INSERT INTO tracks (persistent_id, name, artist, album, location, size, kind, "
+                 "total_time) VALUES ('ABCDEF0000000099', 'Lossless One', 'The Example Band', "
+                 "'Open Country', ?, 504, 'FLAC audio file', 2600)", (str(flac),))
+    conn.commit()
+    flac_id = conn.execute("SELECT id FROM tracks WHERE persistent_id = 'ABCDEF0000000099'"
+                           ).fetchone()[0]
+    road_mix = next(p for p in library.load_playlists(conn) if p["name"] == "Road Mix")
+    library.add_to_playlist(conn, road_mix["id"], [flac_id])
+    report = test_itdb.do_sync(conn, mount, rockbox_originals=True)
+    copy = mount / "Rockbox Music" / "The Example Band" / "Open Country" / "Lossless One.flac"
+    assert copy.read_bytes() == flac.read_bytes() and report.added == 4
+    with test_itdb.open_ipod(mount) as ipod_db:
+        assert "Lossless One" not in [t.title for t in ipod_db.tracks()]    # not Apple's
+    playlist = (mount / "Playlists" / "Road Mix.m3u8").read_text(encoding="utf-8")
+    assert "/Rockbox Music/The Example Band/Open Country/Lossless One.flac" in playlist
+    assert test_itdb.do_sync(conn, mount, rockbox_originals=True).added == 0
+    # Turned off: the copy goes, and the song is converted into Apple's list instead.
+    test_itdb.do_sync(conn, mount, rockbox_originals=False)
+    assert not copy.exists()

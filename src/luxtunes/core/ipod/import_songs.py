@@ -40,9 +40,10 @@ log = logging.getLogger(__name__)
 PROTECTED = (".m4p",)            # iTunes Store copy protection: can't play on Linux
 # Inside iPod_Control only its Music folder holds songs: the rest is the iPod's
 # own (its database, artwork, and games, whose sound effects are .wav and .m4a
-# files). Photos at the iPod's root holds full-size photos. Lower case.
+# files). Photos at the iPod's root holds full-size photos, and Reprise (or
+# Revola) RepriseOS's extensions, apps, and games. Lower case.
 SONG_FOLDERS_IN_CONTROL = ("music",)
-NOT_SONGS = ("photos",)
+NOT_SONGS = ("photos", "reprise", "revola")
 
 # Why a song is left out (Skipped.reason).
 IN_LIBRARY = "already in the library (same song)"
@@ -244,6 +245,8 @@ def log_left_out(found: list[IPodSong], skipped: list[Skipped]) -> None:
     if types:
         log.info("file types left out: %s",
                  ", ".join(f"{kind} ({count})" for kind, count in types.most_common()))
+    for song in found:
+        log.debug("can be added: %s", describe(song))
     for skip in skipped:
         copy_of = f", library song {skip.track_id}" if skip.track_id is not None else ""
         log.debug("left out (%s%s): %s", skip.reason, copy_of, describe(skip.song))

@@ -322,9 +322,16 @@ iPod's Summary. Removing LuxTunes removes it too.</li>
 work in Rockbox too</b> on, LuxTunes also copies your playlists and the songs' details for
 Rockbox, and adds Rockbox plays to your library (with its Last.fm scrobbler plugin on).
 In Rockbox, browse with the <b>Database</b> menu, and update the database after each
-sync. The first sync needs Apple's software (or Disk Mode) running on the iPod, not Rockbox:
-it gives the iPod's ID that its song list is signed with, and LuxTunes saves it on the iPod
-for the syncs after that, which can be done while Rockbox runs.</li>
+sync. The first sync of an iPod classic or a nano needs Apple's software (or Disk Mode)
+running on the iPod, not Rockbox: it gives the iPod's ID that its song list is signed with,
+and LuxTunes saves it on the iPod for the syncs after that, which can be done while Rockbox
+runs.</li>
+<li><b>FLAC, Ogg, and Opus in Rockbox:</b> Apple's software cannot play these, so they are
+converted as they sync. Tick <b>Copy FLAC, Ogg, and Opus songs as they are, for Rockbox
+only</b> to copy them unchanged into the <i>Rockbox Music</i> folder instead. They then play
+in Rockbox but not in Apple's software, and take more space.</li>
+<li><b>RepriseOS</b> uses Apple's song list, so a sync works the same as for Apple's
+software.</li>
 </ul>"""),
 
     ("Syncing an Android phone", "Put your music on your phone", """

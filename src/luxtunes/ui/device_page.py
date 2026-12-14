@@ -800,6 +800,7 @@ class DevicePage(QWidget):
         self.summary_labels["Also Runs"].setVisible(bool(others))
         self.summary_values["Also Runs"].setVisible(bool(others))
         self.rockbox.setVisible("Rockbox" in others)
+        self.rockbox_originals.setVisible("Rockbox" in others)
         self.storage_label.setVisible(android)
         self.storage.setVisible(android)
         self.delete_unselected.setVisible(android)
@@ -1193,6 +1194,12 @@ class DevicePage(QWidget):
         self.rockbox.setToolTip(
             "Also makes songs and playlists work in Rockbox,\n"
             "and adds Rockbox plays to your library.")
+        self.rockbox_originals = QCheckBox("Copy FLAC, Ogg, and Opus songs as they are, for "
+                                           "Rockbox only")
+        self.rockbox_originals.setToolTip(
+            "Instead of being converted, these songs are copied as they are into the\n"
+            "Rockbox Music folder on the iPod. They play in Rockbox, but not in Apple's\n"
+            "software or RepriseOS. They take more space than converted copies.")
         # Phones only (an iPod's database is always kept to the selection).
         self.delete_unselected = QCheckBox("Delete media not in this selection")
         self.delete_unselected.setToolTip(
@@ -1216,17 +1223,21 @@ class DevicePage(QWidget):
         inner.addWidget(self.manual)
         inner.addWidget(self.disk_use)
         inner.addWidget(self.rockbox)
+        indent = QHBoxLayout()
+        indent.setContentsMargins(24, 0, 0, 0)
+        indent.addWidget(self.rockbox_originals)
+        inner.addLayout(indent)
         # Every option row as tall as the one with the bit rate menu, so they are
         # evenly spaced (a checkbox alone is shorter than a menu).
         row_height = max(self.convert_kbps.sizeHint().height(),
                          self.only_checked.sizeHint().height())
         for widget in (self.only_checked, self.convert, self.delete_unselected, self.wifi_pair,
-                       self.manual, self.disk_use, self.rockbox):
+                       self.manual, self.disk_use, self.rockbox, self.rockbox_originals):
             widget.setMinimumHeight(row_height)
         column.addWidget(frame)
         column.addStretch(1)
         for widget in (self.only_checked, self.manual, self.disk_use, self.delete_unselected,
-                       self.rockbox):
+                       self.rockbox, self.rockbox_originals):
             widget.toggled.connect(self._changed)
         return page
 
@@ -2069,6 +2080,7 @@ class DevicePage(QWidget):
         self.manual.setChecked(s.manual)
         self.disk_use.setChecked(s.disk_use)
         self.rockbox.setChecked(s.rockbox)
+        self.rockbox_originals.setChecked(s.rockbox_originals)
         self.delete_unselected.setChecked(s.android_delete_unselected)
         self.sync_music.setChecked(s.sync_music)
         {"library_playlists": self.music_library_lists,
@@ -2104,6 +2116,7 @@ class DevicePage(QWidget):
         s.manual = self.manual.isChecked()
         s.disk_use = self.disk_use.isChecked()
         s.rockbox = self.rockbox.isChecked()
+        s.rockbox_originals = self.rockbox_originals.isChecked()
         if self.is_android:
             s.android_delete_unselected = self.delete_unselected.isChecked()
         s.sync_music = self.sync_music.isChecked()
@@ -2144,6 +2157,12 @@ class DevicePage(QWidget):
     def _enable_controls(self):
         s = self.settings
         self.convert_kbps.setEnabled(s.convert)
+        self.rockbox_originals.setEnabled(s.rockbox)
+        self.convert_note.setText(
+            "FLAC, Ogg, and Opus songs are copied as they are, for Rockbox only."
+            if self._rockbox_originals_on() else
+            "Songs the iPod cannot play as they are (FLAC, Ogg, Opus) are converted while they "
+            "sync.")
         music_on = s.sync_music and not s.manual
         for widget in (self.music_all, self.music_library_lists, self.music_selected,
                        self.music_videos, self.autofill):
@@ -2197,6 +2216,13 @@ class DevicePage(QWidget):
 
     # ---- Counts and the capacity bar -------------------------------------------------------
 
+    def _rockbox_originals_on(self) -> bool:
+        """FLAC, Ogg, and Opus go as they are, for Rockbox only: the option is
+        ticked, with Rockbox's, on an iPod that has Rockbox."""
+        others = [] if self.is_android else list(getattr(self.ipod, "other_firmware", None) or [])
+        s = self.settings
+        return "Rockbox" in others and s.rockbox and s.rockbox_originals
+
     def current_plan(self):
         if self.conn is None:
             return None
@@ -2209,7 +2235,13 @@ class DevicePage(QWidget):
             kbps_for = android_sync.transfer_kbps
         else:
             alac_ok = getattr(self.ipod, "supports_alac", True)
-            kbps_for = lambda song, settings: ipod_plan.transfer_kbps(song, settings, alac_ok)
+            originals = self._rockbox_originals_on()
+
+            def kbps_for(song, settings):
+                if settings.rockbox_originals and not originals:     # (no Rockbox here)
+                    from dataclasses import replace
+                    settings = replace(settings, rockbox_originals=False)
+                return ipod_plan.transfer_kbps(song, settings, alac_ok)
         video = self.is_android or getattr(self.ipod, "supports_video", True)
         # The same settings on the same library: the plan worked out last time.
         depends = (self.library_stamp(), self.settings.to_json(), free, self.is_android, video,

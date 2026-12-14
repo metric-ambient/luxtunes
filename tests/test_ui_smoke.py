@@ -1027,6 +1027,7 @@ def test_ipod_page_shows_rockbox_and_repriseos(window, tmp_path):
     QApplication.instance().processEvents()
     page = window.device_page
     assert page.summary_labels["Also Runs"].isHidden() and page.rockbox.isHidden()
+    assert page.rockbox_originals.isHidden()
     (mount / ".rockbox").mkdir()
     (mount / "osos-cfw.bin").write_bytes(b"x")
     [both] = device.find_ipods(mounts)
@@ -1038,8 +1039,14 @@ def test_ipod_page_shows_rockbox_and_repriseos(window, tmp_path):
     assert page.summary_values["Also Runs"].text() == "Rockbox, RepriseOS"
     assert not page.summary_labels["Also Runs"].isHidden() and not page.rockbox.isHidden()
     assert page.rockbox.isChecked()                     # on by default
+    # FLAC, Ogg, and Opus as they are, for Rockbox only: off by default, and
+    # only with Rockbox's own option on.
+    assert not page.rockbox_originals.isHidden() and not page.rockbox_originals.isChecked()
+    page.rockbox_originals.setChecked(True)
+    assert page.settings.rockbox_originals and "copied as they are" in page.convert_note.text()
     page.rockbox.setChecked(False)
     assert page.dirty and not page.settings.rockbox
+    assert not page.rockbox_originals.isEnabled() and "converted" in page.convert_note.text()
 
 
 def test_background_sync(window, tmp_path, monkeypatch):

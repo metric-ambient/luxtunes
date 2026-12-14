@@ -69,6 +69,7 @@ def test_song_files_the_ipod_does_not_list_are_offered_too(tmp_path):
     for ignored in (ipod / ".rockbox" / "beep.mp3", ipod / "iPod_Control" / "iTunes" / "x.mp3",
                     ipod / "iPod_Control" / "Games_RO" / "Puzzle" / "audio" / "click.wav",
                     ipod / "iPod_Control" / "Games_RO" / "Puzzle" / "theme.m4a",
+                    ipod / "Reprise" / "Games" / "puzzle" / "sfx.wav",
                     ipod / "Music" / "._01 Track.mp3", ipod / "Notes" / "read me.txt"):
         ignored.parent.mkdir(parents=True, exist_ok=True)
         ignored.write_bytes(b"x")
@@ -116,7 +117,7 @@ def test_each_song_left_out_is_logged_with_why(tmp_path, caplog):
     text = caplog.text
     assert "1 songs can be added" in text and "6 left out" in text
     assert ".wma (1)" in text and f"library song {have}" in text
-    assert "BBBB.mp3 (0:00)" in text
+    assert "BBBB.mp3 (0:00)" in text and "can be added: " in text and "CCCC.mp3" in text
     assert "Mine" not in text                                   # no song names in the log
 
 

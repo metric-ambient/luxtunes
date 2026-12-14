@@ -95,6 +95,10 @@ class SyncSettings:
     # iPods that also run Rockbox: plays from its log, playlists, and tags and
     # covers it can read on the iPod's copies (core/ipod/rockbox.py)
     rockbox: bool = True
+    # ...and songs Apple's software cannot play (FLAC, Ogg, Opus) copied as they
+    # are into a folder of their own, for Rockbox only, instead of converted
+    # into Apple's song list (core/ipod/rockbox.py, sync_files)
+    rockbox_originals: bool = False
     # Android devices: which storage the LuxTunes folder goes on (its name, e.g.
     # "Internal shared storage" or the SD card's; empty = the phone's own), and
     # whether that's the phone's own ("internal") or a removable card, so the

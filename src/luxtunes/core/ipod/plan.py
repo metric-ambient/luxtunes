@@ -23,6 +23,9 @@ IPOD_VIDEO_EXTENSIONS = (".m4v", ".mp4", ".mov")   # what an iPod Classic can pl
 # into AAC on its way to the iPod; the library's file is never changed.
 IPOD_AUDIO_EXTENSIONS = (".mp3", ".m4a", ".m4b", ".m4p", ".aac", ".wav", ".aif", ".aiff",
                          ".aa", ".aax")
+# What Rockbox plays that Apple's software cannot: with "rockbox_originals",
+# these go to the iPod as they are, for Rockbox only (rockbox_only).
+ROCKBOX_ORIGINALS = (".flac", ".ogg", ".oga", ".opus")
 UNPLAYABLE_KBPS = 256          # for files the iPod can't play, when no rate is chosen
 ALAC = "alac"                  # transfer_kbps: convert to Apple Lossless instead of AAC
 LOSSLESS_EXTENSIONS = (".flac", ".wav", ".aif", ".aiff", ".wv", ".ape")
@@ -155,6 +158,14 @@ def is_lossless(song: dict) -> bool:
     return location.endswith(LOSSLESS_EXTENSIONS) or "lossless" in kind or "flac" in kind
 
 
+def rockbox_only(song: dict, settings: SyncSettings) -> bool:
+    """A song copied as it is for Rockbox only, outside Apple's song list
+    (settings.rockbox_originals, for an iPod that has Rockbox)."""
+    return (bool(getattr(settings, "rockbox_originals", False))
+            and (song.get("media_kind") or "music") in library.AUDIO_KINDS
+            and (song.get("location") or "").lower().endswith(ROCKBOX_ORIGINALS))
+
+
 def transfer_kbps(song: dict, settings: SyncSettings, alac_ok: bool = True) -> int | str | None:
     """How a song goes to the iPod: an AAC bit rate to convert it to, ALAC
     (convert it to Apple Lossless), or None to copy it as it is.
@@ -164,11 +175,12 @@ def transfer_kbps(song: dict, settings: SyncSettings, alac_ok: bool = True) -> i
       * With "Convert higher bit rate songs to …" on, songs above that rate are
         converted to it, and WAV/AIFF (and Apple Lossless when AAC is chosen)
         too: to Apple Lossless or AAC, as lossless_format says.
-    Protected (.m4p) and Audible songs never are."""
+    Protected (.m4p) and Audible songs never are, nor songs copied as they
+    are for Rockbox only (rockbox_only)."""
     if (song.get("media_kind") or "music") not in library.AUDIO_KINDS:
         return None
     location = (song.get("location") or "").lower()
-    if location.endswith((".m4p", ".aa", ".aax")):
+    if location.endswith((".m4p", ".aa", ".aax")) or rockbox_only(song, settings):
         return None
     lossless = is_lossless(song)
     to_alac = alac_ok and settings.lossless_format == ALAC and lossless

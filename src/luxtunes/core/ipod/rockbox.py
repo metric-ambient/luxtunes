@@ -18,6 +18,12 @@ So when the iPod has Rockbox, LuxTunes also:
     given their tags and art too (the stock firmware doesn't need them).
     Each song is checked once (again after its details are edited, so Rockbox
     shows the new ones); STATE remembers which.
+  * with "Copy FLAC, Ogg, and Opus songs as they are, for Rockbox only"
+    (SyncSettings.rockbox_originals), copies those songs as they are into
+    MUSIC ("Rockbox Music/<album artist>/<album>/<song>") instead of
+    converting them into Apple's song list, which cannot play them
+    (sync_files). STATE lists the files it copied, so only those are ever
+    replaced or removed; a song whose file changed is copied again.
   * reads plays from Rockbox's scrobbler log (.scrobbler.log, written when
     Rockbox's "Last.fm scrobbler" plugin is on). The log isn't changed (other
     tools may want it): STATE remembers how much of it was read already.
@@ -42,6 +48,8 @@ from luxtunes.core.ipod import stats
 log = logging.getLogger(__name__)
 
 ROCKBOX_FOLDER = ".rockbox"
+MUSIC = "Rockbox Music"  # songs copied as they are, for Rockbox only
+ROOM_TO_SPARE = 32 * 1024 * 1024
 REPRISE_MARKERS = ("osos-cfw.bin", "Reprise")
 PLAYLISTS = "Playlists"
 MARK = "#LuxTunes"
@@ -170,6 +178,136 @@ def write_playlists(mountpoint: str, playlists: list[tuple[str, list[dict]]]) ->
             except OSError as error:
                 log.warning("couldn't remove the old Rockbox playlist %s: %s", path, error)
     return count
+
+
+# ---- Songs for Rockbox only --------------------------------------------------------------------
+
+def music_path(song: dict, extension: str) -> str:
+    """Where a song copied for Rockbox only goes, from the iPod's root:
+    "Rockbox Music/<album artist>/<album>/<disc-track name><extension>"."""
+    artist = song.get("album_artist") or song.get("artist") or "Unknown Artist"
+    album = song.get("album") or "Unknown Album"
+    number = ""
+    if song.get("track_number"):
+        number = f"{int(song['track_number']):02d} "
+        if (song.get("disc_count") or 0) > 1 and song.get("disc_number"):
+            number = f"{int(song['disc_number'])}-{number}"
+    name = safe_name(f"{number}{song.get('name') or 'Untitled'}")[:90]
+    return "/".join((MUSIC, safe_name(artist)[:60], safe_name(album)[:60], name + extension))
+
+
+def _source_key(path: str) -> str:
+    try:
+        status = os.stat(path)
+    except OSError:
+        return ""
+    return f"{status.st_size}:{status.st_mtime_ns}"
+
+
+def _remove_empty_folders(root: Path, path: Path) -> None:
+    folder = path.parent
+    top = root / MUSIC
+    while folder == top or top in folder.parents:     # up to Rockbox Music itself
+        try:
+            folder.rmdir()                       # only if empty
+        except OSError:
+            return
+        folder = folder.parent
+
+
+def remove_files(mountpoint: str, state: dict, wanted: set[str]) -> int:
+    """Delete the files copied for Rockbox only whose song (persistent ID) is
+    not in `wanted`. Returns how many went."""
+    root = Path(mountpoint)
+    files = state.setdefault("files", {})
+    removed = 0
+    for pid in [pid for pid in files if pid not in wanted]:
+        path = root / files[pid].get("path", "")
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            log.warning("couldn't remove %s from the iPod: %s", path, error)
+            continue
+        _remove_empty_folders(root, path)
+        del files[pid]
+        removed += 1
+    if removed:
+        log.info("removed %d songs copied for Rockbox only", removed)
+    return removed
+
+
+def sync_files(mountpoint: str, songs: list[dict], state: dict, ffmpeg: str | None,
+               tell=None, problems: list | None = None) -> tuple[int, dict]:
+    """Copy these songs as they are for Rockbox only (those not there yet, or
+    whose library file changed since). tell(text, done, total) is told before
+    each copy and may raise to stop (what was copied is kept in `state`).
+    Returns (songs copied, {persistent ID: the file on the iPod}) for every
+    song that is there now."""
+    from luxtunes.core.paths import find_file
+    root = Path(mountpoint)
+    files = state.setdefault("files", {})
+    taken = {entry.get("path", "").lower() for entry in files.values()}
+    present: dict[str, str] = {}
+    todo = []
+    for song in songs:
+        pid = song.get("persistent_id")
+        source = find_file(song.get("location"))
+        if not pid or not source:
+            if problems is not None:
+                problems.append(f"{song.get('name')}: file not found")
+            continue
+        entry = files.get(pid)
+        if entry and (root / entry["path"]).is_file() and entry.get("source") == _source_key(source):
+            present[pid] = str(root / entry["path"])
+        else:
+            todo.append((song, pid, source))
+    copied = 0
+    for i, (song, pid, source) in enumerate(todo):
+        if tell is not None:
+            tell(f"Copying “{song.get('name')}” for Rockbox", i, len(todo))
+        old = files.get(pid) or {}
+        mine = old.get("path", "").lower()       # its earlier copy may be replaced
+        relative = music_path(song, Path(source).suffix.lower())
+        stem, extension = os.path.splitext(relative)
+        number = 2
+        while relative.lower() != mine and (relative.lower() in taken
+                                            or (root / relative).exists()):
+            relative = f"{stem} ({number}){extension}"
+            number += 1
+        target = root / relative
+        try:
+            size = os.path.getsize(source)
+            if shutil.disk_usage(mountpoint).free < size + ROOM_TO_SPARE:
+                if problems is not None:
+                    problems.append(f"{song.get('name')}: not enough room on the iPod")
+                break
+            target.parent.mkdir(parents=True, exist_ok=True)
+            partial = target.with_name(target.name + ".luxtunes-part")
+            shutil.copyfile(source, partial)
+            os.replace(partial, target)
+        except OSError as error:
+            if problems is not None:
+                problems.append(f"{song.get('name')}: could not be copied for Rockbox "
+                                f"({error.strerror or error})")
+            continue
+        if mine and mine != relative.lower():
+            taken.discard(mine)
+            stale = root / old["path"]
+            try:
+                stale.unlink()
+                _remove_empty_folders(root, stale)
+            except OSError:
+                pass
+        fix_file(str(target), song, source, ffmpeg)     # a cover Rockbox can show
+        files[pid] = {"path": relative, "source": _source_key(source)}
+        taken.add(relative.lower())
+        present[pid] = str(target)
+        copied += 1
+    if copied:
+        log.info("copied %d songs as they are for Rockbox only", copied)
+    return copied, present
 
 
 # ---- Album art and tags -----------------------------------------------------------------------

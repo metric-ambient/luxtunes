@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -552,6 +552,10 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
     log.info("syncing %s", ipod.identity.name)
     with open_database(ipod) as db:
         settings = record.settings
+        with_rockbox = settings.rockbox and rockbox.has_rockbox(ipod.mountpoint)
+        if settings.rockbox_originals and not with_rockbox:
+            settings = replace(settings, rockbox_originals=False)   # (no Rockbox to play them)
+        rockbox_state = rockbox.load_state(ipod.mountpoint) if with_rockbox else {}
         all_tracks = db.tracks()
         on_ipod = {}
         for pointer in all_tracks:
@@ -559,8 +563,10 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
 
         library_by_dbid = {dbid_of(song): song for song in library.load_tracks(conn)}
 
-        # What should be on the iPod.
+        # What should be on the iPod: in Apple's song list (wanted), and copied
+        # as they are for Rockbox only (rockbox_songs, see rockbox.sync_files).
         keep = set()
+        rockbox_songs: dict = {}
         if settings.manual:
             wanted = {}
         else:
@@ -570,6 +576,10 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
             the_plan = ipod_plan.build_plan(conn, settings, free_space=capacity,
                                             video=ipod.supports_video)
             wanted = {dbid_of(t): t for t in the_plan.tracks if dbid_of(t)}
+            rockbox_songs = {dbid: t for dbid, t in wanted.items()
+                             if ipod_plan.rockbox_only(t, settings)}
+            for dbid in rockbox_songs:
+                del wanted[dbid]
             keep = set(wanted)
             for t in the_plan.missing:
                 if dbid_of(t) in on_ipod:     # can't be copied again, so don't take it off
@@ -584,9 +594,14 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
             if p.contents.dbid not in keep or not same_track(on_ipod[p.contents.dbid], p)]
         to_add = [t for dbid, t in wanted.items() if dbid not in on_ipod]
 
+        copied_for_rockbox = rockbox_state.get("files", {})
+        rockbox_new = [t for t in rockbox_songs.values()
+                       if t.get("persistent_id") not in copied_for_rockbox]
+        # (A song moving from Apple's song list to the Rockbox folder is not "removed".)
+        going = [p for p in to_remove if p.contents.dbid not in rockbox_songs]
         if confirm is not None and not confirm(
-                len(to_add), len(to_remove),
-                describe_removals(to_remove, on_ipod, set(library_by_dbid))):
+                len(to_add) + len(rockbox_new), len(going),
+                describe_removals(going, on_ipod, set(library_by_dbid))):
             report.cancelled = True
             return report
 
@@ -596,8 +611,6 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
         first_sync = record.last_sync is None
         report.stats = stats.merge(conn, read_ipod_stats(db, ratings_too=not first_sync))
         set_aside_play_counts(ipod)
-        with_rockbox = settings.rockbox and rockbox.has_rockbox(ipod.mountpoint)
-        rockbox_state = rockbox.load_state(ipod.mountpoint) if with_rockbox else {}
         if with_rockbox:
             _merge_rockbox_plays(conn, ipod, rockbox_state, report)
         ffmpeg = ffmpeg_path() if with_rockbox else None
@@ -645,6 +658,13 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                     pass
                 except OSError as error:
                     log.warning("couldn't delete %s from the iPod: %s", path, error)
+
+        # 3c'. Songs copied for Rockbox only that are no longer wanted there (all
+        # of them once that option is off: they go into Apple's song list instead).
+        if with_rockbox and not settings.manual:
+            report.removed += rockbox.remove_files(
+                ipod.mountpoint, rockbox_state,
+                {t.get("persistent_id") for t in rockbox_songs.values()})
 
         # 3d. If the new songs won't fit while the removed ones' files are still
         # there, save the database without them first, then delete their files.
@@ -718,6 +738,21 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
         finally:
             scratch.cleanup()
 
+        # 4a. Songs copied as they are for Rockbox only (FLAC, Ogg, Opus).
+        rockbox_files: dict = {}
+        if rockbox_songs and not report.cancelled:
+            try:
+                copied, rockbox_files = rockbox.sync_files(
+                    ipod.mountpoint, list(rockbox_songs.values()), rockbox_state, ffmpeg,
+                    tell=tell, problems=report.problems)
+                report.added += copied
+            except SyncCancelled:
+                report.cancelled = True
+        if report.cancelled:                 # what is there now, for the playlists
+            rockbox_files = {pid: os.path.join(ipod.mountpoint, entry["path"])
+                             for pid, entry in rockbox_state.get("files", {}).items()
+                             if os.path.isfile(os.path.join(ipod.mountpoint, entry["path"]))}
+
         # 4b. Rockbox: songs already on the iPod get tags and a cover it can
         # show, if they lack them (each song is checked once).
         if with_rockbox and not report.cancelled:
@@ -745,10 +780,11 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
                     db.add_to_playlist(podcasts, pointer)
             for entry in the_plan.playlists:
                 songs = [t for t in library.load_tracks_by_ids(conn, entry["track_ids"])
-                         if dbid_of(t) in present]
+                         if dbid_of(t) in present or t.get("persistent_id") in rockbox_files]
                 playlist = db.new_playlist(entry["name"])
                 for song in songs:
-                    db.add_to_playlist(playlist, present[dbid_of(song)])
+                    if dbid_of(song) in present:
+                        db.add_to_playlist(playlist, present[dbid_of(song)])
                 report.playlists += 1
                 rockbox_playlists.append((entry["name"], songs))
 
@@ -776,7 +812,9 @@ def sync(conn, ipod: IPod, record: ipod_settings.DeviceRecord, progress=None,
         if with_rockbox:
             if not settings.manual:
                 report.rockbox_playlists = rockbox.write_playlists(ipod.mountpoint, [
-                    (name, [{"path": db.file_of(present[dbid_of(song)]),
+                    (name, [{"path": (db.file_of(present[dbid_of(song)])
+                                      if dbid_of(song) in present
+                                      else rockbox_files[song["persistent_id"]]),
                              "seconds": (song.get("total_time") or 0) / 1000,
                              "artist": song.get("artist"), "name": song.get("name")}
                             for song in songs])
