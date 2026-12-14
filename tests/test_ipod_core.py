@@ -548,3 +548,16 @@ def test_an_ipod_running_rockbox_and_its_firewire_id(tmp_path, monkeypatch):
     assert sysinfo.read_text() == "ModelNumStr: xC297\nFirewireGuid: 0x000A270012345678\n"
     assert device.read_sysinfo(sysinfo.parent)["FirewireGuid"] == "0x000A270012345678"
     assert not device.remember_guid(ipod)                       # (once only)
+    # Known only from the iPod details helper (Linux), not from SysInfo: it is
+    # still saved, since under Rockbox the helper has nothing to say.
+    sysinfo.write_text("ModelNumStr: xC297\n")
+    ipod.sysinfo = {"ModelNumStr": "xC297", "FireWireGUID": "000A270012345678"}
+    assert device.remember_guid(ipod)
+    assert "FirewireGuid: 0x000A270012345678" in sysinfo.read_text()
+    # A value there that is not a GUID (a disk's serial) is replaced.
+    sysinfo.write_text("ModelNumStr: xC297\nFirewireGuid: WD-WXA1A2B3C4D5\n")
+    assert device.remember_guid(ipod)
+    assert sysinfo.read_text() == "ModelNumStr: xC297\nFirewireGuid: 0x000A270012345678\n"
+    monkeypatch.setattr(device, "_usb_details", lambda node: ("1261", "WD-WXA1A2B3C4D5"))
+    under_rockbox = device.read_ipod(str(mount), "/dev/sdb2")   # (USB serial: the disk's)
+    assert under_rockbox.firewire_guid == "000A270012345678"

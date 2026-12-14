@@ -160,24 +160,34 @@ def _usb_details(device_node: str) -> tuple[str, str]:
     return product, serial
 
 
+GUID_KEYS = ("FirewireGuid", "FireWireGUID")
+
+
 def remember_guid(ipod: "IPod") -> bool:
-    """Write the iPod's FireWire GUID into its SysInfo when SysInfo does not
-    have it yet, so it is known later also while Rockbox runs (which does not
-    give it over USB). True if it was written."""
+    """Write the iPod's FireWire GUID into its SysInfo file when the file does
+    not hold it yet, so it is known later also while Rockbox runs (which does
+    not give it over USB). Only the files on the iPod count: what the iPod
+    details helper read while Apple's software ran is not there under Rockbox.
+    A value there that is not a GUID is replaced. True if it was written."""
     guid = ipod.firewire_guid
-    if not looks_like_guid(guid) or ipod.sysinfo.get("FirewireGuid") \
-            or ipod.sysinfo.get("FireWireGUID"):
+    if not looks_like_guid(guid):
         return False
-    path = Path(ipod.mountpoint) / "iPod_Control" / "Device" / "SysInfo"
+    folder = Path(ipod.mountpoint) / "iPod_Control" / "Device"
+    on_disk = read_sysinfo(folder)
+    if any(looks_like_guid(on_disk.get(key, "")) for key in GUID_KEYS):
+        return False
+    path = folder / "SysInfo"
     try:
         text = path.read_text(errors="replace") if path.exists() else ""
-        if text and not text.endswith("\n"):
-            text += "\n"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{text}FirewireGuid: 0x{guid.upper()}\n")
+        lines = [line for line in text.splitlines()
+                 if line.partition(":")[0].strip() not in GUID_KEYS]
+        lines.append(f"FirewireGuid: 0x{guid.upper()}")
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n")
     except OSError as error:
-        log.info("couldn't save the FireWire GUID in SysInfo: %s", error)
+        log.warning("couldn't save the FireWire ID in SysInfo: %s", error)
         return False
+    log.info("saved the iPod's FireWire ID in its SysInfo (for syncs while Rockbox runs)")
     ipod.sysinfo["FirewireGuid"] = f"0x{guid.upper()}"
     return True
 
@@ -266,7 +276,7 @@ def read_ipod(mountpoint: str, device: str = "", filesystem: str = "") -> IPod:
     ipod.model_name = ipod.identity.name
     ipod.color = ipod.identity.color
     ipod.serial = info.get("pszSerialNumber") or info.get("SerialNumber", "")
-    guid = info.get("FirewireGuid") or info.get("FireWireGUID", "")
+    guid = next((info[key] for key in GUID_KEYS if looks_like_guid(info.get(key, ""))), "")
     if not guid and usb_serial:
         guid = usb_serial            # an iPod's USB serial number is its FireWire GUID
     ipod.firewire_guid = (guid[2:] if guid.lower().startswith("0x") else guid).upper()

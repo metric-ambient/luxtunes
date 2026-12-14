@@ -567,6 +567,7 @@ def open_database(ipod: IPod):
     from luxtunes.core.ipod import device
     from luxtunes.core.ipod.itdb import database
     guid = ipod.firewire_guid or usb_details(ipod.device)[1] or ""
+    log.info("FireWire ID: %s", "known" if guid else "not known (no SysInfo entry or USB serial)")
     try:
         db = database.Database(ipod.mountpoint, ipod.identity.family_key, guid,
                                ipod.identity.family.signature)
