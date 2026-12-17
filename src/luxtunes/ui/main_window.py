@@ -811,6 +811,8 @@ class MainWindow(QMainWindow):
         songs_layout.addWidget(self.featured)
 
         self.grid = GridView()
+        # New podcast episodes: a dot by the name in the list, a badge in the Grid.
+        self.model.new_ids_changed.connect(lambda: self.grid.set_new_ids(self.model.new_ids))
         self.views = QStackedWidget()
         self.views.addWidget(songs_page)    # 0: List / Album List / Cover Flow
         self.views.addWidget(self.grid)     # 1: Grid

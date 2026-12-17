@@ -6,6 +6,8 @@ Tabs at the top choose the grouping: Albums, Artists, Genres or Composers.
 - Double-click a tile: opens it (the window shows just those songs in the
   Album List style, with an "◀ All Albums" bar to come back).
 - Single click: selects it (the album art pane shows it).
+- A podcast with new episodes (downloaded since Podcasts was last shown) has
+  their number in a badge at the bottom right of its art.
 """
 
 from __future__ import annotations
@@ -37,6 +39,13 @@ class GroupModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.groups: list[dict] = []
+        self.new_ids: set[int] = set()          # new podcast episodes (track ids)
+
+    def new_count(self, group: dict) -> int:
+        """How many of the group's songs are new podcast episodes."""
+        if not self.new_ids:
+            return 0
+        return sum(1 for track in group.get("tracks") or () if track.get("id") in self.new_ids)
 
     def set_groups(self, groups: list[dict]):
         self.beginResetModel()
@@ -84,11 +93,13 @@ class TileDelegate(QStyledItemDelegate):
         ratio = painter.device().devicePixelRatioF()
         pixmap = ART_CACHE.get(art_track, ART, notify=view.viewport() if view else None,
                                ratio=ratio)
+        drawn = art                                     # where the picture is, for the badge
         if pixmap is not None:
             shown = pixmap.deviceIndependentSize()
             x = art.x() + round(ART - shown.width()) // 2
             y = art.y() + round(ART - shown.height())   # sit on the same baseline
             painter.drawPixmap(x, y, pixmap)
+            drawn = QRect(x, y, round(shown.width()), round(shown.height()))
         elif ART_CACHE.loading(art_track, ART, ratio):  # still being read: a blank square
             painter.fillRect(art, QColor(theme.grid_colors["grid_empty_art"]))
         else:
@@ -105,6 +116,9 @@ class TileDelegate(QStyledItemDelegate):
             painter.setPen(QPen(option.palette.highlight().color(), 4))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(art.adjusted(-3, -3, 3, 3), 5, 5)
+        new = index.model().new_count(group) if hasattr(index.model(), "new_count") else 0
+        if new:
+            new_badge(painter, drawn, new, option.font)
         if hovered:    # round play button
             button = play_button_rect(tile)
             painter.setPen(QPen(QColor(255, 255, 255, 220), 2))
@@ -129,6 +143,26 @@ class TileDelegate(QStyledItemDelegate):
         painter.drawText(title_rect.translated(0, option.fontMetrics.height() + 1), Qt.AlignmentFlag.AlignHCenter,
                          option.fontMetrics.elidedText(group["subtitle"], Qt.TextElideMode.ElideRight, width))
         painter.restore()
+
+
+BADGE_HEIGHT = 22
+
+
+def new_badge(painter: QPainter, art: QRect, count: int, font: QFont) -> None:
+    """The number of new episodes, white on the accent color, in a rounded
+    badge just inside the art's bottom-right corner."""
+    text = str(count) if count < 1000 else "999+"
+    bold = QFont(font)
+    bold.setBold(True)
+    painter.setFont(bold)
+    width = max(BADGE_HEIGHT, painter.fontMetrics().horizontalAdvance(text) + 14)
+    badge = QRect(art.right() - 6 - width, art.bottom() - 6 - BADGE_HEIGHT, width, BADGE_HEIGHT)
+    color = theme.now_playing_color()
+    painter.setPen(QPen(QColor(0, 0, 0, 90), 1))
+    painter.setBrush(color)
+    painter.drawRoundedRect(badge, BADGE_HEIGHT / 2, BADGE_HEIGHT / 2)
+    painter.setPen(QColor("#1e1e1e") if color.lightnessF() > 0.65 else QColor("white"))
+    painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
 
 
 class GridView(QWidget):
@@ -238,6 +272,13 @@ class GridView(QWidget):
 
     def all_label(self) -> str:
         return f"All {self.TAB_TITLES[self.grouping]}"
+
+    def set_new_ids(self, track_ids) -> None:
+        """The new podcast episodes (track ids), counted in a badge on their podcast."""
+        track_ids = set(track_ids)
+        if track_ids != self.model.new_ids:
+            self.model.new_ids = track_ids
+            self.list.viewport().update()
 
     def set_tracks(self, tracks: list[dict], keep_place: bool = False):
         """Show these songs' tiles. keep_place: the same screen refreshed (an

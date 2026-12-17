@@ -4112,8 +4112,23 @@ def test_new_podcast_episodes_show_on_the_podcasts_tab(window, monkeypatch):
     assert window.model.new_ids == {101, 102, 104}
     window._episode_seen(102)                           # played: its dot goes
     assert window.model.new_ids == {101, 104}
+    # Grid view: the podcast's art has a badge with its number of new episodes.
+    grid = window.grid.model
+    assert grid.new_ids == {101, 104}
+    show = {"title": "A Show", "tracks": [{"id": 101}, {"id": 103}, {"id": 104}]}
+    assert grid.new_count(show) == 2 and grid.new_count({"tracks": [{"id": 9}]}) == 0
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from luxtunes.ui import grid_view
+    image = QImage(160, 160, QImage.Format.Format_ARGB32)
+    image.fill(QColor("black"))
+    painter = QPainter(image)
+    grid_view.new_badge(painter, QRect(0, 0, 150, 150), 2, window.font())
+    painter.end()
+    assert image.pixelColor(130, 132) != QColor("black")       # bottom right: the badge
+    assert image.pixelColor(20, 132) == QColor("black")
     window.show_source(SOURCE_MUSIC)                    # another screen: gone
-    assert window.model.new_ids == set()
+    assert window.model.new_ids == set() and grid.new_ids == set()
     window.show_source(SOURCE_PODCASTS)
     assert window.model.new_ids == set()
     window.show_source(SOURCE_MUSIC)                    # played before Podcasts is shown:

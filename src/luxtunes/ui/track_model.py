@@ -156,6 +156,7 @@ class TrackTableModel(QAbstractTableModel):
     rating_edited = Signal(int, int)        # track id, new rating (0-100)
     field_edited = Signal(int, str, object)  # track id, field, typed value (saved by the window)
     enabled_edited = Signal(int, bool)      # track id, checked?
+    new_ids_changed = Signal()              # set_new_ids: other views show them too
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -276,6 +277,7 @@ class TrackTableModel(QAbstractTableModel):
         if track_ids == self._new_ids:
             return
         self._new_ids = track_ids
+        self.new_ids_changed.emit()
         if self._rows:
             column = NAME_COLUMN
             self.dataChanged.emit(self.index(0, column), self.index(len(self._rows) - 1, column),

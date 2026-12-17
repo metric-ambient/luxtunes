@@ -409,7 +409,8 @@ All</b> goes back.</li>
 Episodes…</b>, and <b>Settings…</b>. The same four are in <b>File → Podcasts</b>.</li>
 <li>A number on the <b>Podcasts</b> tab says how many new episodes were downloaded since you
 last opened it. It goes away when you open the tab, and the new episodes have a dot by
-their name until you go to another screen. Playing a new episode takes its dot away too.</li>
+their name until you go to another screen. In Grid view, a podcast with new episodes shows
+how many in a badge on its art. Playing a new episode takes its dot away too.</li>
 <li><b>Subscribe…</b>: paste the podcast's feed address (the "RSS" link on its website). No
 account is needed. Its newest episode is downloaded.</li>
 <li><b>Refresh</b> checks every podcast for new episodes and downloads them. While it works,
