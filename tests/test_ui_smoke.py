@@ -155,9 +155,19 @@ def test_get_info(window, tmp_path, monkeypatch):
     dialog.start_time.setText("0:01.500")
     dialog.rating.setValue(80)
     dialog.artwork.set_images([PNG])
+    # Lyrics: the words, and a time typed beside a line.
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    dialog.lyrics.set_lyrics("First line\nSecond line")
+    dialog.lyrics.set_time(0, 1000)
+    dialog.lyrics.edit_time(dialog.lyrics.document().findBlockByNumber(1))
+    QTest.keyClicks(dialog.lyrics._cell, "0:07.5")
+    QTest.keyClick(dialog.lyrics._cell, Qt.Key.Key_Return)
     dialog._ok()
     saved = library.load_track(conn, first)
     assert saved["name"] == "Edited Name" and saved["start_time"] == 1500 and saved["rating"] == 80
+    assert saved["lyrics"] == "First line\nSecond line"
+    assert saved["synced_lyrics"] == "[00:01.00]First line\n[00:07.50]Second line"
     assert saved["artwork_count"] == 1 and not saved["tags_dirty"]
     assert tags.read_details(str(song))["artworks"] == [PNG]
     assert window.model.track_at(window.model.row_of(first))["name"] == "Edited Name"
@@ -4363,3 +4373,42 @@ def test_album_art_is_made_for_the_screens_scaling(window, tmp_path, monkeypatch
     plain = cache.get(track, 90)
     assert (plain.width(), plain.deviceIndependentSize().width()) == (90, 90)
     assert cache.get(track, 180).devicePixelRatio() == 1.0       # shares the 180-pixel picture
+
+
+def test_lyrics_editor_times_beside_each_line(window):
+    """Get Info → Lyrics: timed lyrics show as plain lines with a time beside
+    each; a cell takes a time, Enter goes on to the next line, a wrong time
+    keeps the cell open, Esc leaves it as it was, and a line added without
+    a time is left out of the timed lyrics."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from luxtunes.ui.lyrics_editor import LyricsEditor
+    editor = LyricsEditor()
+    editor.resize(400, 300)
+    editor.show()
+    QApplication.processEvents()
+    editor.set_lyrics("Verse one\n\nChorus here\nThe end",
+                      "[00:02.00]Verse one\n[00:10.00]Chorus here")
+    assert editor.line_times() == [2000, None, 10000, None]
+    editor.edit_time(editor.document().findBlockByNumber(2))
+    cell = editor._cell
+    cell.selectAll()
+    QTest.keyClicks(cell, "0:11")
+    QTest.keyClick(cell, Qt.Key.Key_Return)                 # on to "The end"
+    assert editor.line_times()[2] == 11000 and editor._cell is not None
+    QTest.keyClicks(editor._cell, "not a time")
+    QTest.keyClick(editor._cell, Qt.Key.Key_Return)         # stays open
+    assert editor._cell is not None and editor.line_times()[3] is None
+    QTest.keyClick(editor._cell, Qt.Key.Key_Escape)         # as it was
+    assert editor._cell is None and editor.line_times()[3] is None
+    cursor = editor.textCursor()
+    cursor.movePosition(cursor.MoveOperation.End)
+    cursor.insertText("\nAn extra line")                  # (no time yet: left out)
+    assert editor.timed_lyrics() == "[00:02.00]Verse one\n[00:11.00]Chorus here"
+    editor.set_lyrics("[00:01.50]Timed in the file\n[00:04.00]Second")   # LRC as the words
+    assert editor.lyrics() == "Timed in the file\nSecond"
+    assert editor.line_times() == [1500, 4000]
+    editor.grab()                                           # (paints)
+    editor.close()

@@ -101,6 +101,10 @@ the line being sung.</li>
 <li>No lyrics? Right-click songs → <b>Get Lyrics Online…</b> (also in the File menu) to fetch
 them from LRCLIB, a free lyrics library. If some of the songs already have lyrics, LuxTunes always asks first:
 replace them, or skip those songs.</li>
+<li><b>Fixing lyrics or their timing:</b> Get Info → <b>Lyrics</b>. Type or paste the words on
+the left. On the right is the time each line is sung (minutes:seconds, like 01:23 or
+01:23.45): click one to change it, and press Enter to go on to the next line. Lines without a
+time are simply not highlighted.</li>
 <li>To see a song's art without playing it, right-click the art → <b>View Full Size Album
 Art</b>.</li>
 </ul>"""),

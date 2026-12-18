@@ -337,6 +337,8 @@ def clean_field_value(key: str, value):
         return number
     if key == "lyrics":
         return str(value).replace("\r\n", "\n") if value else None   # keep line breaks
+    if key == "synced_lyrics":                 # timed lyrics (LRC), in the library only
+        return str(value).replace("\r\n", "\n").strip() or None if value else None
     if key in NAME_LIST_FIELDS:
         return names.clean(text)
     if key in EDITABLE_TEXT_FIELDS:
@@ -380,7 +382,8 @@ def update_track_fields(conn: sqlite3.Connection, track_id: int, fields: dict) -
         pending = set(json.loads(row["dirty_fields"])) if row["dirty_fields"] else set()
         clean["dirty_fields"] = json.dumps(sorted(pending | tag_keys))
         clean["tags_dirty"] = 1
-    if "lyrics" in clean and "synced_lyrics" in row.keys() and row["synced_lyrics"]:
+    if "lyrics" in clean and "synced_lyrics" not in clean and "synced_lyrics" in row.keys() \
+            and row["synced_lyrics"]:
         from luxtunes.core import lrc
         if not lrc.same_words(clean["lyrics"], row["synced_lyrics"]):
             clean["synced_lyrics"] = None       # the timed lyrics no longer fit these words

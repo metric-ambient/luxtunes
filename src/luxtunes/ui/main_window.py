@@ -2436,6 +2436,8 @@ class MainWindow(QMainWindow):
             self.player.apply_equalizer()       # and a new Equalizer Preset
             if self._eq_window is not None:
                 self._eq_window.show_song(current)
+            if self._art_window is not None:        # edited lyrics and times show at once
+                self._art_window.set_lyrics(self._lyrics_for(track), track.get("synced_lyrics"))
 
     def _resort_after_edit(self):
         """Edited songs jump to their new place in the sorted list,

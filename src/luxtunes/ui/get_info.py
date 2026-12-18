@@ -44,6 +44,7 @@ from luxtunes.core import genres, library
 from luxtunes.core.paths import find_file
 from luxtunes.core.tags import UNCHANGED, TagError, read_details
 from luxtunes.ui import formatting, genre_completer
+from luxtunes.ui.lyrics_editor import LyricsEditor
 from luxtunes.ui.pill_box import PillBox
 from luxtunes.ui.tab_memory import remember_tab
 
@@ -418,8 +419,8 @@ class InfoDialog(QDialog):
         self.tabs.addTab(self._sorting_tab(), "Sorting")
         self.tabs.addTab(self._options_tab(), "Options")
         self.media_kind.currentIndexChanged.connect(lambda _: self._show_video_tab())
-        self.lyrics = QPlainTextEdit()
-        self.tabs.addTab(self.lyrics, "Lyrics")
+        self.lyrics = LyricsEditor()
+        self.tabs.addTab(self._lyrics_tab(), "Lyrics")
         self.artwork = ArtworkEditor()
         self.tabs.addTab(self.artwork, "Artwork")
         self.tabs.currentChanged.connect(lambda _: self._sync_sorting_names())
@@ -613,6 +614,25 @@ class InfoDialog(QDialog):
         grid.setRowStretch(10, 1)
         return page
 
+    def _lyrics_tab(self) -> QWidget:
+        """The words, and beside each line the time it is sung (LyricsEditor)."""
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 4, 0, 0)
+        column.setSpacing(2)
+        heads = QHBoxLayout()
+        heads.setContentsMargins(4, 0, 4, 0)
+        heads.addWidget(QLabel("Lyrics"))
+        heads.addStretch(1)
+        when = QLabel("Time")
+        when.setToolTip(self.lyrics.times.toolTip())
+        when.setFixedWidth(self.lyrics.times_width())
+        when.setAlignment(Qt.AlignmentFlag.AlignRight)
+        heads.addWidget(when)
+        column.addLayout(heads)
+        column.addWidget(self.lyrics, 1)
+        return page
+
     def _options_tab(self) -> QWidget:
         page = QWidget()
         self.volume = VolumeSlider()
@@ -716,7 +736,8 @@ class InfoDialog(QDialog):
         self.gapless.setChecked(bool(track.get("part_of_gapless_album")))
         self.description.setPlainText(_text(track.get("description")))
         self._show_video_tab()
-        self.lyrics.setPlainText(details.get("lyrics") or _text(track.get("lyrics")))
+        self.lyrics.set_lyrics(details.get("lyrics") or _text(track.get("lyrics")),
+                               track.get("synced_lyrics"))
         self.artwork.set_images(details.get("artworks", []))
         self._fill_summary(track, details, path)
         self._sync_sorting_names()
@@ -779,7 +800,8 @@ class InfoDialog(QDialog):
         values["bookmarkable"] = self.bookmarkable.isChecked()
         values["skip_when_shuffling"] = self.skip_shuffle.isChecked()
         values["part_of_gapless_album"] = self.gapless.isChecked()
-        values["lyrics"] = self.lyrics.toPlainText()
+        values["lyrics"] = self.lyrics.lyrics()
+        values["synced_lyrics"] = self.lyrics.timed_lyrics()
         return values
 
     def _save(self) -> bool:

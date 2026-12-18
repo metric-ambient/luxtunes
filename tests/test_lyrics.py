@@ -114,3 +114,32 @@ def test_upgrade_to_schema_11_adds_timed_lyrics(tmp_path):
     conn = db.connect(tmp_path / "library.db")
     assert "synced_lyrics" in {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+
+
+def test_editing_times():
+    assert lrc.parse_time("1:23") == 83000 and lrc.parse_time("01:23.45") == 83450
+    assert lrc.parse_time("0:07.5") == 7500
+    for wrong in ("", "1:75", "abc", "1.23"):
+        assert lrc.parse_time(wrong) is None, wrong
+    assert lrc.format_time(83450) == "01:23.45" and lrc.format_time(83000) == "01:23"
+    assert lrc.build([(1000, "One"), (None, "Two"), (2500, "")]) == "[00:01.00]One\n[00:02.50]"
+    assert lrc.build([(None, "No times")]) == ""
+    # Times found for the song's own lines: a blank line or a line the timed
+    # lyrics lack gets none, and a line sung twice gets each time in turn.
+    timed = "[00:01.00]Hello there\n[00:05.00]Second line\n[00:09.50]Chorus\n[00:20.00]Chorus"
+    assert lrc.times_for_lines(["Hello there", "", "Second line!", "Chorus", "Chorus", "Extra"],
+                               timed) == [1000, None, 5000, 9500, 20000, None]
+
+
+def test_edited_timed_lyrics_are_saved_with_the_words(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    conn.execute("INSERT INTO tracks (persistent_id, name, lyrics) VALUES ('P1', 'Song', ?)",
+                 (lrc.plain(TIMED),))
+    conn.commit()
+    library.set_synced_lyrics(conn, 1, TIMED)
+    new = "[00:03.00]Completely new words"
+    library.update_track_fields(conn, 1, {"lyrics": "Completely new words",
+                                          "synced_lyrics": new})
+    assert library.load_track(conn, 1)["synced_lyrics"] == new      # given with them: kept
+    library.update_track_fields(conn, 1, {"synced_lyrics": ""})
+    assert library.load_track(conn, 1)["synced_lyrics"] is None
