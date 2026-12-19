@@ -474,6 +474,8 @@ class MainWindow(QMainWindow):
             tab = LibraryTab(source, label)
             tab.setProperty("shape", shape)
             tab.clicked.connect(lambda checked=False, s=source: self._pick_library_tab(s))
+            # Items dragged from the Home tab's page onto a tab are copied here.
+            tab.items_dropped.connect(lambda items: self.home_sync.copy_here(items))
             tabs.addWidget(tab)
             self.library_tabs[source] = tab
         # Podcast episodes downloaded since the Podcasts tab was last opened: a
@@ -949,7 +951,6 @@ class MainWindow(QMainWindow):
         from luxtunes.ui.home_page import HomePage
         self.home_page = HomePage()
         self.body.addWidget(self.home_page)         # 2: the Home Library (Home, top left)
-        self.home_page.back_requested.connect(self._leave_home)
         self.home_page.copy_requested.connect(lambda items: self.home_sync.copy_here(items))
         self.home_page.sync_requested.connect(lambda: self.home_sync.sync_now())
         self.home_page.show_requested.connect(self._show_home_item)

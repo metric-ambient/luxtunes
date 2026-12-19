@@ -479,6 +479,8 @@ class HomeSync(QObject):
             pass                                     # (said on the Home tab's page)
         if self.window is not None:
             self.window._refresh_home_column()
+            if self.window.home_page.loaded:          # (its list, playlists too, as it is now)
+                self.load_library(self.window.home_page.version)
         self.changed.emit()
 
     # -- reading the Home Library's songs (the Home tab) --

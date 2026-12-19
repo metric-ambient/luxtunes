@@ -120,6 +120,7 @@ class TopBar(QWidget):
 
 class LibraryTab(QToolButton):
     tracks_dropped = Signal(object, list)    # this tab's source, track ids
+    items_dropped = Signal(list)             # Home Library items (home_page.py), to copy here
 
     def __init__(self, source, label: str, parent=None):
         super().__init__(parent)
@@ -145,10 +146,17 @@ class LibraryTab(QToolButton):
         paint_count_badge(self, self.count)
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasFormat(TRACK_IDS_MIME):
+        from luxtunes.ui.home_page import ITEMS_MIME
+        if event.mimeData().hasFormat(TRACK_IDS_MIME) or event.mimeData().hasFormat(ITEMS_MIME):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        from luxtunes.ui.home_page import items_from_mime
+        items = items_from_mime(event.mimeData())
+        if items:
+            self.items_dropped.emit(items)
+            event.acceptProposedAction()
+            return
         ids = track_ids_from_mime(event.mimeData())
         if ids:
             self.tracks_dropped.emit(self.source, ids)

@@ -4,9 +4,10 @@ browsed like the library here, with its own column of lists on the left.
   - A band across the top says it is the Home Library (in its own color, so
     it is never mistaken for the library here), with Sync Now and Copy to My
     Library.
-  - The lists: My Library (click to go back; drop items on it to copy them
-    here), All, Recently Added, Not in My Library, and the Home Library's
-    playlists.
+  - The lists, set out like the sidebar (a heading, then its lists under
+    it): HOME LIBRARY (All, Recently Added, Not in My Library), and the Home
+    Library's SMART PLAYLISTS and PLAYLISTS. Items dragged onto a library tab
+    at the top of the window are copied here (main_window.py).
   - Its own Music, Movies, TV Shows, Podcasts, and Audiobooks tabs, under
     the band, choose which kind of item is shown (set_section; a kind with
     nothing in it has no tab); the search box filters it. The library tabs
@@ -58,7 +59,7 @@ RECENT_DAYS = 30
 COLUMNS = (("have", "✓", 28), ("name", "Name", 280), ("total_time", "Time", 55),
            ("artist", "Artist", 180), ("album", "Album", 230), ("genre", "Genre", 100),
            ("year", "Year", 50), ("date_added", "Date Added", 130))
-LIST_ALL, LIST_RECENT, LIST_MISSING, LIST_MINE = "all", "recent", "missing", "mine"
+LIST_ALL, LIST_RECENT, LIST_MISSING = "all", "recent", "missing"
 SECTIONS = (("music", "Music"), ("movie", "Movies"), ("tvshow", "TV Shows"),
             ("podcast", "Podcasts"), ("audiobook", "Audiobooks"))
 
@@ -191,53 +192,37 @@ class HomeFilter(QSortFilterProxyModel):
             model.sort_value(right.row(), right.column())
 
 
-class _Lists(QTreeWidget):
-    """The Home page's lists. Items dropped on My Library are copied here."""
+def items_from_mime(data) -> list[dict]:
+    """Home Library items dragged from the Home page: [{"id", "name"}]."""
+    if not data.hasFormat(ITEMS_MIME):
+        return []
+    try:
+        items = json.loads(bytes(data.data(ITEMS_MIME)).decode("utf-8"))
+    except ValueError:
+        return []
+    return [i for i in items if isinstance(i, dict) and isinstance(i.get("id"), str)]
 
-    dropped = Signal(list)
+
+class _Lists(QTreeWidget):
+    """The Home page's lists, drawn as the sidebar is (its style and indents)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        from luxtunes.ui.widgets import SidebarDelegate
         self.setObjectName("sidebar")
         self.setHeaderHidden(True)
         self.setRootIsDecorated(False)
-        self.setIndentation(10)
-        self.setAcceptDrops(True)
-        self.setDropIndicatorShown(True)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+        self.setIndentation(0)              # (SidebarDelegate indents)
+        self.setItemDelegate(SidebarDelegate(self))
+        self.setItemsExpandable(False)
 
-    def _mine_at(self, pos) -> bool:
-        item = self.itemAt(pos)
-        return item is not None and item.data(0, Qt.ItemDataRole.UserRole) == LIST_MINE
-
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasFormat(ITEMS_MIME):
-            event.acceptProposedAction()
-
-    def dragMoveEvent(self, event):
-        if event.mimeData().hasFormat(ITEMS_MIME) and self._mine_at(event.position().toPoint()):
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dropEvent(self, event):
-        if not (event.mimeData().hasFormat(ITEMS_MIME) and
-                self._mine_at(event.position().toPoint())):
-            event.ignore()
-            return
-        try:
-            items = json.loads(bytes(event.mimeData().data(ITEMS_MIME)).decode("utf-8"))
-        except ValueError:
-            items = []
-        event.acceptProposedAction()
-        if items:
-            self.dropped.emit(items)
+    def is_busy(self, key) -> bool:         # (asked by SidebarDelegate for devices only)
+        return False
 
 
 class HomePage(QWidget):
     """See the module's docstring."""
 
-    back_requested = Signal()
     copy_requested = Signal(list)           # [{"id", "name"}]
     sync_requested = Signal()
     reload_requested = Signal()
@@ -306,7 +291,6 @@ class HomePage(QWidget):
         split.setHandleWidth(1)
         self.lists = _Lists()
         self.lists.itemClicked.connect(self._list_chosen)
-        self.lists.dropped.connect(self.copy_requested)
         split.addWidget(self.lists)
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -355,40 +339,49 @@ class HomePage(QWidget):
 
     # ---- What is shown ---------------------------------------------------------------
 
+    def _heading(self, title: str) -> QTreeWidgetItem:
+        """A heading, as the sidebar's: bold, smaller, in the section color."""
+        from luxtunes.ui import theme
+        heading = QTreeWidgetItem(self.lists, [title])
+        heading.setFlags(Qt.ItemFlag.ItemIsEnabled)            # (not selectable)
+        font = heading.font(0)
+        font.setBold(True)
+        font.setPointSizeF(max(6.0, self.lists.font().pointSizeF() - 1))
+        heading.setFont(0, font)
+        heading.setForeground(0, theme.section_color())
+        return heading
+
     def _build_lists(self, chosen: str | None = None):
+        from luxtunes.ui import line_icons, theme
+        text, accent = theme.current["text"], theme.current["highlight"]
         self.lists.clear()
-        mine = QTreeWidgetItem(["My Library"])
-        mine.setData(0, Qt.ItemDataRole.UserRole, LIST_MINE)
-        mine.setToolTip(0, "Back to the library on this computer. Drop items here to copy them.")
-        self.lists.addTopLevelItem(mine)
-        heading = QTreeWidgetItem(["HOME LIBRARY"])
-        heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        self.lists.addTopLevelItem(heading)
-        for key, label in ((LIST_ALL, "All"), (LIST_RECENT, "Recently Added"),
-                           (LIST_MISSING, "Not in My Library")):
-            item = QTreeWidgetItem([label])
+        rows = [(None, "HOME LIBRARY")]
+        rows += [(key, label, line_icons.icon(shape, text, 16)) for key, label, shape in (
+            (LIST_ALL, "All", "music"), (LIST_RECENT, "Recently Added", "plus"),
+            (LIST_MISSING, "Not in My Library", "download_circle"))]
+        for title, smart in (("SMART PLAYLISTS", True), ("PLAYLISTS", False)):
+            lists = [p for p in self.playlists if bool(p.get("smart")) == smart]
+            if lists:
+                rows.append((None, title))
+                icon = line_icons.icon("bolt", accent, 16) if smart else \
+                    line_icons.icon("queue_music", text, 16)
+                rows += [(f"playlist:{p['id']}", p["name"], icon) for p in lists]
+        heading = None
+        for row in rows:
+            if row[0] is None:
+                heading = self._heading(row[1])
+                continue
+            key, label, icon = row
+            item = QTreeWidgetItem(heading, [label])
             item.setData(0, Qt.ItemDataRole.UserRole, key)
-            self.lists.addTopLevelItem(item)
+            item.setIcon(0, icon)
             if key == (chosen or LIST_ALL):
-                item.setSelected(True)
                 self.lists.setCurrentItem(item)
-        if self.playlists:
-            heading = QTreeWidgetItem(["PLAYLISTS"])
-            heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            self.lists.addTopLevelItem(heading)
-            for playlist in self.playlists:
-                item = QTreeWidgetItem([playlist["name"]])
-                item.setData(0, Qt.ItemDataRole.UserRole, f"playlist:{playlist['id']}")
-                self.lists.addTopLevelItem(item)
-                if chosen == f"playlist:{playlist['id']}":
-                    item.setSelected(True)
-                    self.lists.setCurrentItem(item)
+                item.setSelected(True)
+        self.lists.expandAll()
 
     def _list_chosen(self, item: QTreeWidgetItem):
         key = item.data(0, Qt.ItemDataRole.UserRole)
-        if key == LIST_MINE:
-            self.back_requested.emit()
-            return
         if not key:
             return
         if key.startswith("playlist:"):

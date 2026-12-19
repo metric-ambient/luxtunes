@@ -4543,13 +4543,22 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     window.search.setText("only at")
     assert page.filter.rowCount() == 1
     window.search.setText("")
-    missing = next(page.lists.topLevelItem(i) for i in range(page.lists.topLevelItemCount())
-                   if page.lists.topLevelItem(i).data(0, 256) == LIST_MISSING)
+    # The lists are set out as the sidebar: headings, with their lists under them.
+    headings = [page.lists.topLevelItem(i) for i in range(page.lists.topLevelItemCount())]
+    assert [h.text(0) for h in headings] == ["HOME LIBRARY", "PLAYLISTS"]
+    assert [headings[0].child(i).text(0) for i in range(headings[0].childCount())] == [
+        "All", "Recently Added", "Not in My Library"]
+    assert headings[1].child(0).text(0) == "Dinner"
+    missing = next(headings[0].child(i) for i in range(headings[0].childCount())
+                   if headings[0].child(i).data(0, 256) == LIST_MISSING)
     page._list_chosen(missing)
     assert page.filter.rowCount() == 1
     page.table.selectAll()
     page._copy_selected()
     assert copied == [[{"id": "2222222222222222", "name": "Only at Home"}]]
+    # Dragged onto a library tab at the top: copied too.
+    window.library_tabs[("library", "music")].items_dropped.emit([{"id": "3333333333333333"}])
+    assert copied[-1] == [{"id": "3333333333333333"}]
     window.grab()
     # Home again (or My Library on the page, or a library tab at the top) goes back.
     window.home_button.click()

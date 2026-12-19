@@ -405,8 +405,8 @@ on the Home tab does it at once.</li>
 <li><b>Home</b>, at the top left, shows the Home Library's songs, with its own Music,
 Movies, TV Shows, Podcasts, and Audiobooks tabs under the Home Library's band (the tabs at
 the top of the window go back to this computer's library). Songs you have already are greyed.
-Select songs and click <b>Copy to My Library</b> (or drag them onto <b>My Library</b>) to
-copy them here.</li>
+Select songs and click <b>Copy to My Library</b> (or drag them onto a library tab at the
+top) to copy them here.</li>
 <li>Right-click songs on the Home tab for <b>Get Info</b>, <b>Get Track Info Online…</b>,
 <b>Get Album Artwork…</b>, and <b>Get Lyrics Online…</b>: what you change is saved on the
 Home Library, even for songs that are not on this computer.</li>
