@@ -406,15 +406,24 @@ on the Home tab does it at once.</li>
 Movies, TV Shows, Podcasts, and Audiobooks tabs under the Home Library's band (the tabs at
 the top of the window go back to this computer's library). Songs you have already are greyed.
 Select songs and click <b>Copy to My Library</b> (or drag them onto a library tab at the
-top) to copy them here.</li>
+top) to copy them here. The totals at the bottom of the window are the Home Library's while
+it is shown.</li>
+<li>The Home Library's playlists, smart playlists, and Radio Mixes are listed on the left;
+those you have already are greyed. Right-click one for <b>Copy to My Library</b> (its songs
+you don't have are copied first; a smart playlist brings its rules and fills itself from your
+songs) or <b>Delete from Home Library…</b>.</li>
 <li>Right-click songs on the Home tab for <b>Get Info</b>, <b>Get Track Info Online…</b>,
 <b>Get Album Artwork…</b>, and <b>Get Lyrics Online…</b>: what you change is saved on the
-Home Library, even for songs that are not on this computer.</li>
+Home Library, even for songs that are not on this computer. <b>Delete from Home
+Library…</b> deletes them there.</li>
 <li>The ⌂ column shows where each song is: ⌂ on the Home Library, ↑ waiting to be sent, ○
 only on this computer. Right-click a song for <b>Send to Home Library</b> or <b>Delete from
 Home Library…</b>.</li>
 <li>Deleting a song here never deletes it from the Home Library. If it has not been sent
 yet, LuxTunes offers to send it first.</li>
+<li>Deleting from the Home Library also deletes the song, playlist, or mix from this
+computer if you have it (the Home Library keeps everything in the libraries linked to it).
+LuxTunes says so before it deletes anything.</li>
 <li>On the Home Library, timed lyrics are also saved beside each song as a .lrc file, so
 other players (such as a media server) can show them.</li>
 </ul>"""),

@@ -955,6 +955,11 @@ class MainWindow(QMainWindow):
         self.home_page.sync_requested.connect(lambda: self.home_sync.sync_now())
         self.home_page.show_requested.connect(self._show_home_item)
         self.home_page.edit_requested.connect(self._edit_home_items)
+        self.home_page.delete_requested.connect(self._delete_home_items)
+        self.home_page.list_copy_requested.connect(self._copy_home_list)
+        self.home_page.list_delete_requested.connect(self._delete_home_list)
+        self.home_page.summary_changed.connect(
+            lambda: self._home_shown and self._update_summary())
         self._home_lookup: dict[str, dict] = {}     # Home Library items being looked up online
         layout.addWidget(self.body, 1)
         layout.addWidget(self.media_bar)
@@ -1554,6 +1559,9 @@ class MainWindow(QMainWindow):
             self.player.rescope(self.model.visible_tracks())
 
     def _update_summary(self):
+        if getattr(self, "_home_shown", False):
+            self._set_summary(self.home_page.summary())     # (the Home Library's totals)
+            return
         self._refresh_empty_note()
         if self.view_mode == "grid" and not self._drilled:
             # Grid counts tiles: "3 albums, 54.8 minutes, 127.7 MB".
@@ -7048,13 +7056,20 @@ class MainWindow(QMainWindow):
                 have.add(home_id)
         return have
 
+    def _home_lists_have(self) -> set[str]:
+        """The playlists and saved mixes here (their ids, the same on the Home
+        Library for those sent to it or copied from it)."""
+        return {r[0] for r in self.conn.execute(
+            "SELECT persistent_id FROM playlists UNION SELECT persistent_id FROM radio_mixes")
+            if r[0]}
+
     def _home_library_loaded(self, data: dict):
-        self.home_page.set_library(data, self._home_have())
+        self.home_page.set_library(data, self._home_have(), self._home_lists_have())
         self._show_home_state()
 
     def _refresh_home_have(self):
         if self.home_page.loaded:
-            self.home_page.set_have(self._home_have())
+            self.home_page.set_have(self._home_have(), self._home_lists_have())
 
     def _refresh_home_column(self, track_ids=None):
         """Where songs are on the Home Library changed: the ⌂ column follows."""
@@ -7099,20 +7114,144 @@ class MainWindow(QMainWindow):
         self.home_sync.sync_now()
 
     def _delete_from_home(self, tracks: list[dict]):
-        count = len(tracks)
-        answer = QMessageBox.question(
-            self, "Delete from Home Library",
-            f"Delete {'this item' if count == 1 else f'these {count:,} items'} from the Home "
-            f"Library? {'Its file goes' if count == 1 else 'Their files go'} to the Trash on "
-            "that computer. The copy on this computer stays.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel)
-        if answer != QMessageBox.StandardButton.Yes:
+        """The library's right-click: songs here deleted from the Home Library
+        (and so from here too)."""
+        items = [r[0] for r in (self.conn.execute(
+            "SELECT home_id FROM tracks WHERE id = ?", (t["id"],)).fetchone()
+            for t in tracks) if r is not None and r[0]]
+        self._delete_on_home(items, [], [t.get("name") for t in tracks])
+
+    def _delete_home_items(self, items: list[dict]):
+        """The Home tab's right-click: items deleted from the Home Library."""
+        self._delete_on_home([i["id"] for i in items], [], [i.get("name") for i in items])
+
+    def _delete_home_list(self, kind: str, entry: dict):
+        self._delete_on_home([], [(kind, entry["id"])], [entry.get("name")])
+
+    def _delete_on_home(self, items: list[str], lists: list, names: list):
+        """Delete items and playlists or mixes (("playlist" or "mix", id)) from
+        the Home Library, once asked. The Home Library keeps everything in the
+        libraries linked to it, so those here are deleted here too, after."""
+        if not (items or lists):
             return
-        fresh = [dict(r) for r in (self.conn.execute(
-            "SELECT id, name, home_id FROM tracks WHERE id = ?", (t["id"],)).fetchone()
-            for t in tracks) if r is not None]
-        self.home_sync.delete_from_home(fresh)
+        from luxtunes.core import home_library
+        here = home_library.local_tracks_for(self.conn, items)
+        lists_here = self._home_lists_have()
+        lists_here = [entry for entry in lists if entry[1].upper() in
+                      {i.upper() for i in lists_here}]
+        name = names[0] if len(names) == 1 and names[0] else None
+        if lists:
+            kind = "playlist" if lists[0][0] == "playlist" else "Radio Mix"
+            what = f"the {kind} “{name}”" if name else f"this {kind}"
+            detail = "The songs in it stay."
+            if lists_here:
+                detail += (f" The {kind} is also deleted from this computer, because the Home "
+                           "Library keeps everything in the libraries linked to it.")
+        else:
+            count = len(items)
+            what = f"“{name}”" if count == 1 and name else \
+                "this item" if count == 1 else f"these {count:,} items"
+            detail = ("Its file goes" if count == 1 else "Their files go") + \
+                " to the Trash on that computer."
+            if here:
+                n = len(here)
+                detail += (" The Home Library keeps everything in the libraries linked to it, so "
+                           + ("it is" if count == 1 else "all of them are" if n == count
+                              else "one of them is" if n == 1 else f"{n:,} of them are")
+                           + " also deleted from this computer, and "
+                           + ("its file goes" if n == 1 else "their files go") + " to the Trash.")
+        box = QMessageBox(self)
+        box.setWindowTitle("Delete from Home Library")
+        box.setIcon(QMessageBox.Icon.Warning if here or lists_here else
+                    QMessageBox.Icon.Question)
+        box.setText(f"Delete {what} from the Home Library?")
+        box.setInformativeText(detail)
+        delete = box.addButton("Delete", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is not delete:
+            return
+        self.home_sync.delete_from_home(items, lists, then=self._deleted_on_home)
+
+    def _deleted_on_home(self, gone: list[str], gone_lists: list, _problems: list[str]):
+        """What the Home Library deleted is deleted here too (files to the Trash)."""
+        from luxtunes.core import home_library
+        ids = home_library.local_tracks_for(self.conn, gone)
+        changed = False
+        for kind, pid in gone_lists:
+            table = "playlists" if kind == "playlist" else "radio_mixes"
+            row = self.conn.execute(f"SELECT id FROM {table} WHERE upper(persistent_id) = ?",
+                                    (pid.upper(),)).fetchone()
+            if row is None:
+                continue
+            if kind == "playlist":
+                library.delete_playlist(self.conn, row[0])
+                if self._current_source == ("playlist", row[0]):
+                    self._current_source = SOURCE_MUSIC
+            else:
+                radio.delete_mix(self.conn, row[0])
+            changed = True
+        failures = []
+        if ids:
+            tracks = [t for t in (library.load_track(self.conn, i) for i in ids) if t]
+            self.player.forget_tracks(set(ids))
+            for track in tracks:
+                failure = trash.move_to_trash(track.get("location"))
+                if failure is not None and failure[0] != trash.MISSING:
+                    failures.append((track, *failure))
+            library.delete_tracks(self.conn, ids)
+            self._undo_stack.clear()             # (earlier steps may refer to these songs)
+            self._redo_stack.clear()
+            changed = True
+        if changed:
+            self.reload_library()
+            self._refresh_home_have()
+        if failures:
+            self._report_trash_failures(
+                failures, "Delete from Home Library",
+                f"{len(failures):,} of the deleted items still "
+                f"{'has its file' if len(failures) == 1 else 'have their files'} on this "
+                "computer. They are no longer in your library.")
+
+    def _copy_home_list(self, kind: str, entry: dict):
+        """A Home Library playlist or Radio Mix copied here: its songs that are
+        not here first (a smart playlist: its rules only)."""
+        from luxtunes.core import home_library
+        if kind == "mix":
+            wanted = [entry.get("seed")] + list(entry.get("tracks") or [])
+        else:
+            wanted = [] if entry.get("smart") else list(entry.get("items") or [])
+        have = {h.upper() for h in self._home_have()}
+        names = {i["id"].upper(): i.get("name") for i in self.home_page.model.items}
+        missing = [{"id": i, "name": names.get(i.upper())}
+                   for i in dict.fromkeys(w for w in wanted if isinstance(w, str))
+                   if i.upper() not in have]
+        noun = "Radio Mix" if kind == "mix" else "playlist"
+        if missing:
+            n = len(missing)
+            answer = QMessageBox.question(
+                self, "Copy to My Library",
+                f"Copy the {noun} “{entry.get('name')}” to My Library? "
+                f"{'One of its songs is' if n == 1 else f'{n:,} of its songs are'} not on this "
+                f"computer, and {'is' if n == 1 else 'are'} copied first.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        def make():
+            made = home_library.copy_mix_here(self.conn, entry) if kind == "mix" else \
+                home_library.copy_playlist_here(self.conn, entry)
+            if made is None:
+                QMessageBox.warning(self, "Copy to My Library",
+                                    f"The Radio Mix “{entry.get('name')}” was not copied: the "
+                                    "song it starts from is not on this computer.")
+                return
+            self.reload_library()
+            self._refresh_home_have()
+            self._show_status_message(f"Copied the {noun} “{entry.get('name')}” to My Library.")
+        self.home_sync.copy_here(missing, then=make)
 
     def _delete_after_sending(self, track_id: int):
         """A song marked Send First reached the Home Library: deleted here now

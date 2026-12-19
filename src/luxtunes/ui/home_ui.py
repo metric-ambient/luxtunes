@@ -253,6 +253,8 @@ class HomeSync(QObject):
         self._edits: queue.Queue = queue.Queue()
         self._editing = False
         self._lists_refused = ""            # the playlists the Home Library could not take
+        self._updated = 0                   # songs here changed by the sync running
+        self._manual = False                # Sync Now was clicked
         self._poster = _Poster(self)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.tick)
@@ -286,6 +288,7 @@ class HomeSync(QObject):
     # -- syncing --
     def sync_now(self):
         self._wanted = True
+        self._manual = True
         self.tick()
 
     def tick(self):
@@ -345,6 +348,8 @@ class HomeSync(QObject):
                         problems.append(f"{edit['name']}: {error}")
                     continue
                 edits += 1
+                log.info("Home Library: sent the changes to %r (%s)", edit["name"],
+                         ", ".join(sorted(edit["values"]) + (["artwork"] if artworks else [])))
                 self.post(home_library.edit_sent, self.conn, edit["track_id"], edit["values"],
                           artworks is not None)
             for song in work["songs"]:
@@ -365,12 +370,15 @@ class HomeSync(QObject):
                     problems.append(f"{song['name']}: {error}")
                     continue
                 sent += 1
+                log.info("Home Library: sent %r", song["name"])
                 self.post(self._song_sent, song["track_id"], home_id)
             if not self._stop.is_set():
                 pulled = self._catch_up(client, work)
             if work.get("lists") is not None and not self._stop.is_set():
                 try:
-                    client.send_lists(work["lists"])
+                    answer = client.send_lists(work["lists"])
+                    log.info("Home Library: sent %s playlists and %s mixes (%s deleted there)",
+                             answer.get("playlists"), answer.get("mixes"), answer.get("deleted"))
                     self.post(home_library.lists_sent, self.conn, work["lists"])
                     self._lists_refused = ""
                 except home_library.RequestError as error:
@@ -443,6 +451,8 @@ class HomeSync(QObject):
 
     def _pulled(self, track_id: int, values: dict, artworks):
         changes = home_library.apply_pulled(self.conn, track_id, values)
+        if changes:
+            self._updated += 1
         if self.window is None:
             return
         if artworks is not None and artworks == home_library.artworks_here(self.conn, track_id):
@@ -466,17 +476,21 @@ class HomeSync(QObject):
             parts.append(f"{sent} song{'s' if sent != 1 else ''} sent")
         if edits:
             parts.append(f"{edits} change{'s' if edits != 1 else ''} sent")
-        if pulled:
-            parts.append(f"{pulled} song{'s' if pulled != 1 else ''} updated from the Home Library")
+        updated, self._updated = self._updated, 0
+        if updated:
+            parts.append(f"{updated} song{'s' if updated != 1 else ''} updated from the "
+                         "Home Library")
         text = ", ".join(parts)
         if problems:
             log.warning("Home Library: %s", "; ".join(problems[:20]))
             text = (text + ". " if text else "") + problems[0]
+        log.info("Home Library: sync done: %s", text or "nothing to send or bring back")
         self.last_result = text
+        manual, self._manual = self._manual, False
         if started:
             self.activity.finish_task("home", text or "Up to date with the Home Library.")
-        elif problems and not self.reachable:
-            pass                                     # (said on the Home tab's page)
+        elif text or manual:                         # (a sync with nothing to send says so too)
+            self.activity.show_message(text or "Up to date with the Home Library.")
         if self.window is not None:
             self.window._refresh_home_column()
             if self.window.home_page.loaded:          # (its list, playlists too, as it is now)
@@ -500,10 +514,15 @@ class HomeSync(QObject):
         threading.Thread(target=work, daemon=True, name="Home Library list").start()
 
     # -- copying songs here --
-    def copy_here(self, items: list[dict]):
-        """items: the Home Library's items ({"id", "name"}) to copy here."""
+    def copy_here(self, items: list[dict], then=None):
+        """items: the Home Library's items ({"id", "name"}) to copy here; then():
+        called on the window's thread once they are (a playlist made of them)."""
         found = home_library.server(self.conn)
-        if found is None or not items:
+        if found is None:
+            return
+        if not items:
+            if then is not None:
+                then()
             return
         if self.copying:
             QMessageBox.information(self.window, "Copy to My Library",
@@ -511,6 +530,7 @@ class HomeSync(QObject):
                                     "finished.")
             return
         self.copying = True
+        self._copy_then = then
         self._copy_stop.clear()
         folder = organize.media_folder(self.conn) / home_library.INCOMING
         self.activity.start_task("home_copy", "Copying from the Home Library", "Starting…",
@@ -569,6 +589,9 @@ class HomeSync(QObject):
             log.warning("Home Library: copying: %s", "; ".join(problems[:20]))
             text += f". {problems[0]}"
         self.activity.finish_task("home_copy", text + ".")
+        then, self._copy_then = getattr(self, "_copy_then", None), None
+        if then is not None:
+            then()
         if self.window is not None and done:
             self.window.reload_library()
         self.copied.emit()
@@ -645,40 +668,56 @@ class HomeSync(QObject):
             self.load_library(self.window.home_page.version)
 
     # -- deleting from the Home Library --
-    def delete_from_home(self, tracks: list[dict]):
+    def delete_from_home(self, items: list[str], lists=(), then=None):
+        """Delete items (their ids on the Home Library) and playlists or mixes
+        (("playlist" or "mix", id)) from the Home Library, on a thread; then
+        then(items gone, lists gone, problems) on the window's thread."""
         found = home_library.server(self.conn)
-        linked = [t for t in tracks if t.get("home_id")]
-        if found is None or not linked:
+        if found is None or not (items or lists):
             return
 
         def work():
             client = home_library.Client(found)
-            gone, problems = [], []
-            for track in linked:
-                try:
-                    client.delete(track["home_id"])
-                    gone.append(track["id"])
-                except home_library.RequestError as error:
-                    if error.answer.get("status") == 404:
-                        gone.append(track["id"])
-                    else:
-                        problems.append(f"{track.get('name')}: {error}")
-                except home_library.HomeError as error:
-                    problems.append(str(error))
-                    break
-            self.post(self._deleted_from_home, gone, problems)
+            gone, gone_lists, problems = [], [], []
+            try:
+                for item in items:
+                    try:
+                        client.delete(item)
+                        gone.append(item)
+                    except home_library.RequestError as error:
+                        if error.answer.get("status") == 404:
+                            gone.append(item)               # (not there already)
+                        else:
+                            problems.append(str(error))
+                for kind, pid in lists:
+                    try:
+                        client.delete_list(kind, pid)
+                        gone_lists.append((kind, pid))
+                    except home_library.RequestError as error:
+                        if error.answer.get("status") == 404:
+                            gone_lists.append((kind, pid))
+                        else:
+                            problems.append(str(error))
+            except home_library.HomeError as error:
+                problems.append(str(error))
+            log.info("Home Library: deleted %d items and %d lists there", len(gone),
+                     len(gone_lists))
+            self.post(self._deleted_from_home, gone, gone_lists, problems, then)
         threading.Thread(target=work, daemon=True, name="Home Library delete").start()
 
-    def _deleted_from_home(self, gone: list[int], problems: list[str]):
-        if gone:
-            self._unlink(gone)
+    def _deleted_from_home(self, gone: list[str], gone_lists: list, problems: list[str], then):
+        if then is not None:
+            then(gone, gone_lists, problems)
         if problems:
             QMessageBox.warning(self.window, "Delete from Home Library",
-                                "Some items could not be deleted from the Home Library:\n\n"
-                                + "\n".join(problems[:10]))
-        elif gone and self.window is not None:
+                                "Some could not be deleted from the Home Library:\n\n"
+                                + "\n".join(dict.fromkeys(problems[:10])))
+        elif (gone or gone_lists) and self.window is not None:
+            count = len(gone) + len(gone_lists)
             self.window._show_status_message(
-                f"{len(gone)} item{'s' if len(gone) != 1 else ''} deleted from the Home Library.")
+                f"{count} deleted from the Home Library.")
+        if self.window is not None and self.window.home_page.loaded:
+            self.load_library(self.window.home_page.version)
 
     def forget(self):
         home_library.forget_server(self.conn)

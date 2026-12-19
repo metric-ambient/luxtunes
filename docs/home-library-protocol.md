@@ -72,7 +72,7 @@ Items are named by their 16-hex-digit id (the library's persistent id).
 | Request | Answer |
 |---|---|
 | `GET /home/v1/hello` | `{"protocol": 1, "computer", "library", "app", "seq", "items"}`: `seq` is the newest change |
-| `GET /home/v1/library?since=<version>` | `{"version", "unchanged": false, "items": [...], "playlists": [...]}`, or `{"version", "unchanged": true}` |
+| `GET /home/v1/library?since=<version>` | `{"version", "unchanged": false, "items": [...], "playlists": [...], "mixes": [...]}`, or `{"version", "unchanged": true}` |
 | `GET /home/v1/changes?since=<seq>` | `{"seq", "more", "full", "changes": {"<item>": ["genre", ...]}}` |
 | `POST /home/v1/details` `{"items": [...]}` (up to 200) | `{"items": {"<item>": {details..., "artwork_count"}}}` |
 | `GET /home/v1/artwork/<item>` | `{"images": ["<base64>", ...]}` (front cover first) |
@@ -81,14 +81,18 @@ Items are named by their 16-hex-digit id (the library's persistent id).
 | `POST /home/v1/songs` (an offer) | `{"exists": "<item>"}` or `{"upload": "<token>"}` |
 | `PUT /home/v1/upload/<token>` (the file) | `{"id": "<item>"}` |
 | `POST /home/v1/edit` | `{"saved": true}` |
-| `POST /home/v1/delete` `{"id": "<item>"}` | `{"deleted": true}` |
+| `POST /home/v1/delete` `{"id": "<item>"}`, `{"playlist": "<id>"}`, or `{"mix": "<id>"}` | `{"deleted": true}` (`404`: not there) |
 | `POST /home/v1/lists` `{"playlists": [...], "mixes": [...]}` | `{"playlists", "mixes", "deleted"}` (how many) |
 
 **Library.** Each item has its id and, when they are set: `media_kind`, `name`, `artist`,
 `album_artist`, `album`, `genre`, `year`, `track_number`, `track_count`, `disc_number`,
 `disc_count`, `total_time` (ms), `size`, `date_added`, `kind`, `compilation`, `show`,
 `season`, `episode_number`, the sort fields, `bit_rate`, `artwork_count`. No file paths and
-no lyrics. Playlists: `{"id", "name", "smart", "items": [<item>, ...]}`, without folders.
+no lyrics. Playlists: `{"id", "name", "smart", "items": [<item>, ...]}`, without folders
+(a smart playlist with its rules too, `info` and `criteria`, as under Lists). Saved Radio
+Mixes: as under Lists. A connected computer can copy a playlist or mix to its own library:
+it copies the songs it lacks first, then makes it with the same id (a smart playlist from
+its rules, filled from its own songs).
 
 **Changes.** Every change to an item's kept details on the Home Library (from any computer,
 or made there) is numbered in order. An answer covers at most 5,000 changes (`more`: ask
@@ -121,7 +125,9 @@ used. The Home Library saves them, writes them into the file, and files it where
 belongs.
 
 **Delete.** The Home Library moves the item's file to its Trash and removes it from its
-library.
+library. A playlist or saved mix is deleted (its songs stay). The Home Library keeps
+everything in the libraries linked to it, so the computer that asked deletes its own copy
+too, once the Home Library has.
 
 **Lists.** All of the connected computer's playlists and saved Radio Mixes, each time they
 change (folders left out; their playlists are sent on their own). A playlist:

@@ -13,8 +13,15 @@ browsed like the library here, with its own column of lists on the left.
     nothing in it has no tab); the search box filters it. The library tabs
     at the top of the window go back to this computer's library.
   - Right-click: Get Info, Get Track Info Online, Get Album Artwork, and Get
-    Lyrics Online change the item on the Home Library (edit_requested).
-  - Items that are in the library here already are greyed, with a check.
+    Lyrics Online change the item on the Home Library (edit_requested);
+    Delete from Home Library deletes it there (delete_requested).
+  - The Home Library's RADIO MIXES are listed too. Right-click a playlist or
+    mix: Copy to My Library (list_copy_requested) or Delete from Home Library
+    (list_delete_requested).
+  - Items, playlists, and mixes that are in the library here already are
+    greyed (items with a check).
+  - The totals at the bottom of the window are the Home Library's while its
+    page is shown (summary, summary_changed).
 
 Items are only listed and copied here: they are not played from the Home
 Library.
@@ -228,11 +235,17 @@ class HomePage(QWidget):
     reload_requested = Signal()
     show_requested = Signal(str)            # an item that is in My Library already
     edit_requested = Signal(str, list)      # "info", "online", "artwork", or "lyrics"; items
+    delete_requested = Signal(list)         # items
+    list_copy_requested = Signal(str, dict)     # "playlist" or "mix"; its entry
+    list_delete_requested = Signal(str, dict)   # "playlist" or "mix"; its entry
+    summary_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.version = ""
         self.playlists: list[dict] = []
+        self.mixes: list[dict] = []
+        self.lists_here: set[str] = set()   # playlists and mixes here (their ids)
         self.loaded = False
         self.name, self.state = "", ""
         outer = QVBoxLayout(self)
@@ -291,6 +304,8 @@ class HomePage(QWidget):
         split.setHandleWidth(1)
         self.lists = _Lists()
         self.lists.itemClicked.connect(self._list_chosen)
+        self.lists.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.lists.customContextMenuRequested.connect(self._list_menu)
         split.addWidget(self.lists)
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -324,6 +339,8 @@ class HomePage(QWidget):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
         self.table.doubleClicked.connect(lambda _index: self._copy_selected())
+        self.table.selectionModel().selectionChanged.connect(
+            lambda *_: self.summary_changed.emit())
         right_layout.addWidget(self.table, 1)
         self.note = QLabel()
         self.note.setWordWrap(True)
@@ -352,7 +369,7 @@ class HomePage(QWidget):
         return heading
 
     def _build_lists(self, chosen: str | None = None):
-        from luxtunes.ui import line_icons, theme
+        from luxtunes.ui import line_icons, theme, widgets
         text, accent = theme.current["text"], theme.current["highlight"]
         self.lists.clear()
         rows = [(None, "HOME LIBRARY")]
@@ -366,6 +383,11 @@ class HomePage(QWidget):
                 icon = line_icons.icon("bolt", accent, 16) if smart else \
                     line_icons.icon("queue_music", text, 16)
                 rows += [(f"playlist:{p['id']}", p["name"], icon) for p in lists]
+        if self.mixes:
+            rows.append((None, "RADIO MIXES"))
+            rows += [(f"mix:{m['id']}", m["name"], widgets.radio_icon()) for m in self.mixes]
+        faded = QColor(text)
+        faded.setAlpha(120)
         heading = None
         for row in rows:
             if row[0] is None:
@@ -375,6 +397,9 @@ class HomePage(QWidget):
             item = QTreeWidgetItem(heading, [label])
             item.setData(0, Qt.ItemDataRole.UserRole, key)
             item.setIcon(0, icon)
+            if ":" in key and key.split(":", 1)[1].upper() in self.lists_here:
+                item.setForeground(0, faded)
+                item.setToolTip(0, "In My Library")
             if key == (chosen or LIST_ALL):
                 self.lists.setCurrentItem(item)
                 item.setSelected(True)
@@ -388,6 +413,10 @@ class HomePage(QWidget):
             found = next((p for p in self.playlists if p["id"] == key[9:]), None)
             self.filter.set_rules(listing=LIST_ALL,
                                   playlist=set(found["items"]) if found else set())
+        elif key.startswith("mix:"):
+            found = next((m for m in self.mixes if m["id"] == key[4:]), None)
+            self.filter.set_rules(listing=LIST_ALL,
+                                  playlist=set(found.get("tracks") or []) if found else set())
         else:
             since = (datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")
@@ -400,7 +429,7 @@ class HomePage(QWidget):
         for key, tab in self.section_tabs.items():
             tab.setChecked(key == kind)
         self.filter.set_rules(section=kind, playlist=None)
-        if getattr(self, "_chosen", LIST_ALL).startswith("playlist:"):
+        if getattr(self, "_chosen", LIST_ALL).startswith(("playlist:", "mix:")):
             self._chosen = LIST_ALL
             self._build_lists(LIST_ALL)
         self._show_count()
@@ -409,21 +438,28 @@ class HomePage(QWidget):
         self.filter.set_rules(text=text or "")
         self._show_count()
 
-    def set_have(self, have: set[str]):
+    def set_have(self, have: set[str], lists: set[str] | None = None):
+        """have: the items here; lists: the playlists and mixes here (ids)."""
         self.model.set_have(have)
+        if lists is not None and {i.upper() for i in lists} != self.lists_here:
+            self.lists_here = {i.upper() for i in lists}
+            self._build_lists(getattr(self, "_chosen", LIST_ALL))
         self.filter.invalidate()
         self._show_count()
 
-    def set_library(self, data: dict, have: set[str]):
+    def set_library(self, data: dict, have: set[str], lists: set[str] | None = None):
         """The Home Library's list (as Client.library gives it)."""
         self.loaded = True
         self.note.hide()
         self.table.show()
         if data.get("unchanged"):
-            self.set_have(have)
+            self.set_have(have, lists)
             return
         self.version = data.get("version", "")
         self.playlists = data.get("playlists") or []
+        self.mixes = data.get("mixes") or []
+        if lists is not None:
+            self.lists_here = {i.upper() for i in lists}
         chosen = getattr(self, "_chosen", LIST_ALL)
         self.model.set_items(data.get("items") or [], have)
         self._build_lists(chosen)
@@ -458,6 +494,23 @@ class HomePage(QWidget):
         if self.state:
             parts.append(self.state)
         self.detail.setText(" · ".join(parts))
+        self.summary_changed.emit()
+
+    def summary(self) -> str:
+        """The totals for the bottom of the window: the items shown, or the
+        selection if more than one is selected."""
+        if not self.loaded:
+            return ""
+        selected = self.selected_items()
+        if len(selected) > 1:
+            items, of_total = selected, self.filter.rowCount()
+        else:
+            items = [self.model.items[self.filter.mapToSource(self.filter.index(r, 0)).row()]
+                     for r in range(self.filter.rowCount())]
+            of_total = None
+        return formatting.library_summary(
+            len(items), sum(i.get("total_time") or 0 for i in items),
+            sum(i.get("size") or 0 for i in items), of_total)
 
     # ---- Copying ----------------------------------------------------------------------
 
@@ -500,4 +553,28 @@ class HomePage(QWidget):
         if len(items) == 1 and self.model.has(items[0]):
             menu.addAction("Show in My Library",
                            lambda: self.show_requested.emit(items[0]["id"]))
+        menu.addSeparator()
+        menu.addAction("Delete from Home Library…", lambda: self.delete_requested.emit(chosen))
         menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def list_entry(self, key: str) -> tuple[str, dict] | None:
+        """("playlist" or "mix", its entry) for a list's key, or None."""
+        kind, _, pid = (key or "").partition(":")
+        found = self.playlists if kind == "playlist" else self.mixes if kind == "mix" else []
+        entry = next((e for e in found if e["id"] == pid), None)
+        return (kind, entry) if entry is not None else None
+
+    def _list_menu(self, pos):
+        row = self.lists.itemAt(pos)
+        chosen = self.list_entry(row.data(0, Qt.ItemDataRole.UserRole)) if row else None
+        if chosen is None:
+            return
+        kind, entry = chosen
+        menu = QMenu(self)
+        copy = menu.addAction("Copy to My Library",
+                              lambda: self.list_copy_requested.emit(kind, dict(entry)))
+        copy.setEnabled(entry["id"].upper() not in self.lists_here)
+        menu.addSeparator()
+        menu.addAction("Delete from Home Library…",
+                       lambda: self.list_delete_requested.emit(kind, dict(entry)))
+        menu.exec(self.lists.viewport().mapToGlobal(pos))

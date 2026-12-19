@@ -4495,7 +4495,10 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
                        "artist": "Example Band", "date_added": "2026-01-02T00:00:00Z"},
                       {"id": "3333333333333333", "name": "A Film", "media_kind": "movie"}],
             "playlists": [{"id": "4444444444444444", "name": "Dinner", "smart": False,
-                           "items": ["2222222222222222"]}]}
+                           "items": ["2222222222222222"]}],
+            "mixes": [{"id": "5555555555555555", "name": "Already Here", "kind": "song",
+                       "seed": "1111111111111111", "discover": False, "title": "Already Here",
+                       "genres": [], "tracks": ["1111111111111111", "2222222222222222"]}]}
     monkeypatch.setattr(window.home_sync, "load_library",
                         lambda version="": window.home_sync.library_loaded.emit(data))
     monkeypatch.setattr(window.home_sync, "tick", lambda: None)
@@ -4545,7 +4548,7 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     window.search.setText("")
     # The lists are set out as the sidebar: headings, with their lists under them.
     headings = [page.lists.topLevelItem(i) for i in range(page.lists.topLevelItemCount())]
-    assert [h.text(0) for h in headings] == ["HOME LIBRARY", "PLAYLISTS"]
+    assert [h.text(0) for h in headings] == ["HOME LIBRARY", "PLAYLISTS", "RADIO MIXES"]
     assert [headings[0].child(i).text(0) for i in range(headings[0].childCount())] == [
         "All", "Recently Added", "Not in My Library"]
     assert headings[1].child(0).text(0) == "Dinner"
@@ -4553,6 +4556,12 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
                    if headings[0].child(i).data(0, 256) == LIST_MISSING)
     page._list_chosen(missing)
     assert page.filter.rowCount() == 1
+    # The totals at the bottom are the Home Library's.
+    assert page.summary().startswith("1 song,")
+    window._update_summary()
+    page._list_chosen(headings[2].child(0))
+    assert page.filter.rowCount() == 2 and page.summary().startswith("2 songs,")
+    page._list_chosen(missing)
     page.table.selectAll()
     page._copy_selected()
     assert copied == [[{"id": "2222222222222222", "name": "Only at Home"}]]
@@ -4584,6 +4593,55 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     assert library.load_track(conn, mine[1])["home_send"] == 2 and synced
     window._refresh_home_column([mine[1]])
     assert window.model.data(window.model.index(window.model.row_of(mine[1]), home)) == "↑"
+
+    # A playlist or mix of the Home Library's: greyed if it is here; copied here
+    # (its songs that are not here first); deleted there, and so here too.
+    from luxtunes.core import trash
+    page = window.home_page
+    dinner = page.playlists[0]
+    calls = []
+
+    def copy_here(items, then=None):
+        calls.append(items)
+        if then is not None:
+            then()
+    monkeypatch.setattr(window.home_sync, "copy_here", copy_here)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    window._copy_home_list("playlist", dinner)
+    assert calls[-1] == [{"id": "2222222222222222", "name": "Only at Home"}]
+    made = conn.execute("SELECT id FROM playlists WHERE persistent_id = ?",
+                        (dinner["id"],)).fetchone()
+    assert made is not None
+    window._refresh_home_have()
+    item = page.lists.topLevelItem(1).child(0)
+    assert item.text(0) == "Dinner" and item.toolTip(0) == "In My Library"
+    assert item.foreground(0).color().alpha() == 120
+    deleting = []
+
+    def delete_from_home(items, lists=(), then=None):
+        deleting.append((items, list(lists)))
+        then(items, list(lists), [])
+    monkeypatch.setattr(window.home_sync, "delete_from_home", delete_from_home)
+    monkeypatch.setattr(trash, "move_to_trash", lambda path: None)
+    asked = []
+
+    def answer(box):
+        asked.append(box.informativeText())
+        return next(b for b in box.buttons()
+                    if box.buttonRole(b) == QMessageBox.ButtonRole.DestructiveRole)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    monkeypatch.setattr(QMessageBox, "clickedButton", answer)
+    window._delete_home_list("playlist", dinner)
+    assert deleting[-1] == ([], [("playlist", dinner["id"])]) and "also deleted" in asked[-1]
+    assert conn.execute("SELECT 1 FROM playlists WHERE id = ?", made).fetchone() is None
+    other = mine[2]
+    conn.execute("UPDATE tracks SET home_id = '6666666666666666' WHERE id = ?", (other,))
+    conn.commit()
+    window._delete_home_items([{"id": "6666666666666666", "name": "Linked"},
+                               {"id": "2222222222222222", "name": "Only at Home"}])
+    assert deleting[-1][0] == ["6666666666666666", "2222222222222222"]
+    assert "one of them is also deleted" in asked[-1]
+    assert library.load_track(conn, other) is None
 
     # Forgetting the Home Library: everything about it goes again.
     window.home_sync.forget()

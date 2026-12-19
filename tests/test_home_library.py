@@ -428,6 +428,49 @@ def test_playlists_smart_playlists_and_mixes_follow_their_computer(tmp_path):
     assert {p["name"] for p in library.load_playlists(home)} == {"Long Drive", "Made Elsewhere"}
 
 
+def test_home_playlists_and_mixes_copied_here_and_deleted_there(tmp_path):
+    from luxtunes.core import radio, smart
+    home = db.connect(tmp_path / "home.db")
+    network_prefs.set_allowed(home, "home_share", True)
+    a = _song(home, "1111111111111111", genre="Folk")
+    b = _song(home, "2222222222222222", name="Morning")
+    road = library.create_playlist(home, "Road Trip")
+    library.add_to_playlist(home, road, [b, a])
+    smart.create(home, "Folk Songs", smart.SmartPlaylist(smart.Info(), smart.Group(False, [
+        smart.Rule(0x08, smart.S_CONTAINS, "folk")])))
+    state = json.dumps({"kind": "song", "seed": a, "title": "Night Swim", "genres": [],
+                        "tracks": [a, b], "discover": False, "mix": None})
+    radio.add_mix(home, "song", "1111111111111111", "Night Swim", state=state)
+    shown = home_library.browse_snapshot(home)
+    lists = {p["name"]: p for p in shown["playlists"]}
+    assert lists["Folk Songs"]["criteria"] and lists["Road Trip"]["items"] == [
+        "2222222222222222", "1111111111111111"]
+    [mix] = shown["mixes"]
+    assert mix["seed"] == "1111111111111111" and mix["tracks"] == ["1111111111111111",
+                                                                   "2222222222222222"]
+    # Copied to a computer that has the songs (linked by their Home Library ids).
+    desk = db.connect(tmp_path / "desk.db")
+    network_prefs.set_allowed(desk, "home_connect", True)
+    here_a = _song(desk, "AAAAAAAAAAAAAAAA", home_id="1111111111111111", genre="Folk")
+    here_b = _song(desk, "BBBBBBBBBBBBBBBB", home_id="2222222222222222", name="Morning")
+    made = home_library.copy_playlist_here(desk, lists["Road Trip"])
+    assert [t["id"] for t in library.load_tracks(desk, playlist_id=made)] == [here_b, here_a]
+    folk = home_library.copy_playlist_here(desk, lists["Folk Songs"])
+    assert [t["id"] for t in library.load_tracks(desk, playlist_id=folk)] == [here_a]
+    assert {p["persistent_id"] for p in library.load_playlists(desk)} >= {
+        lists["Road Trip"]["id"], lists["Folk Songs"]["id"]}       # (the same ids)
+    assert home_library.copy_mix_here(desk, mix) is not None
+    [copied] = radio.saved_mixes(desk)
+    assert copied["persistent_id"] == mix["id"] and json.loads(copied["state"])["tracks"] == [
+        here_a, here_b]
+    # Deleted there.
+    assert home_library.apply_delete_list(home, "playlist", lists["Road Trip"]["id"])
+    assert home_library.apply_delete_list(home, "mix", mix["id"])
+    assert not home_library.apply_delete_list(home, "mix", mix["id"])
+    assert [p["name"] for p in home_library.browse_snapshot(home)["playlists"]] == ["Folk Songs"]
+    assert radio.saved_mixes(home) == []
+
+
 def test_a_copy_takes_the_details_its_file_lacks(tmp_path):
     """A file on the Home Library with no tags of its own (its details only in
     its library) comes here with those details, in the library and in its tags."""

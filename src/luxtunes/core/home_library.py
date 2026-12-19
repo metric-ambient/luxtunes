@@ -605,6 +605,8 @@ def apply_edit(conn: sqlite3.Connection, pid: str, values: dict, artworks=None,
         return None
     track_id = row["id"]
     fields = clean_details(values)
+    log.info("Home Library: a computer changed %r (%s)", row["name"],
+             ", ".join(sorted(fields) + (["artwork"] if artworks is not None else [])) or "nothing")
     if fields:
         library.update_track_fields(conn, track_id, fields)
     if artworks is not None:
@@ -672,7 +674,27 @@ def apply_delete(conn: sqlite3.Connection, pid: str, remove=default_remove) -> b
     row = _track_of(conn, pid)
     if row is None:
         return False
+    log.info("Home Library: a computer deleted %r", row["name"])
     remove(conn, row["id"])
+    return True
+
+
+def apply_delete_list(conn: sqlite3.Connection, kind: str, pid: str) -> bool:
+    """A playlist ("playlist") or saved mix ("mix") deleted from a connected
+    computer. Returns False if the Home Library does not have it."""
+    from luxtunes.core import library, radio
+    table = "playlists" if kind == "playlist" else "radio_mixes"
+    row = conn.execute(f"SELECT id FROM {table} WHERE upper(persistent_id) = ?",
+                       (pid.upper(),)).fetchone()
+    if row is None:
+        return False
+    if kind == "playlist":
+        library.delete_playlist(conn, row[0])
+    else:
+        radio.delete_mix(conn, row[0])
+    owners = _load(conn, LISTS_SETTING)
+    owners.pop(f"{'p' if kind == 'playlist' else 'm'}:{pid.upper()}", None)
+    set_setting(conn, LISTS_SETTING, json.dumps(owners) if owners else None)
     return True
 
 
@@ -687,7 +709,8 @@ BROWSE_COLUMNS = ("media_kind", "name", "artist", "album_artist", "album", "genr
 
 def browse_snapshot(conn: sqlite3.Connection) -> dict:
     """What a connected computer is shown: every item (no file paths, no
-    lyrics) and the playlists, flat (folders left out)."""
+    lyrics), the playlists, flat (folders left out; a smart playlist with
+    its rules too), and the saved Radio Mixes (their songs by item id)."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(tracks)")}
     columns = [c for c in BROWSE_COLUMNS if c in existing]
     items = []
@@ -698,15 +721,33 @@ def browse_snapshot(conn: sqlite3.Connection) -> dict:
         items.append(item)
     persistent = {r[0]: r[1] for r in conn.execute("SELECT id, persistent_id FROM tracks")}
     playlists = []
-    for pl_id, pid, name, smart in conn.execute(
-            "SELECT id, persistent_id, name, is_smart FROM playlists WHERE is_master = 0 "
-            "AND is_folder = 0 AND (distinguished_kind IS NULL OR distinguished_kind >= 200) "
+    for pl_id, pid, name, smart, info, criteria in conn.execute(
+            "SELECT id, persistent_id, name, is_smart, smart_info, smart_criteria FROM playlists "
+            "WHERE is_master = 0 AND is_folder = 0 "
+            "AND (distinguished_kind IS NULL OR distinguished_kind >= 200) "
             "ORDER BY name COLLATE NOCASE").fetchall():
         members = [persistent[t[0]] for t in conn.execute(
             "SELECT track_id FROM playlist_items WHERE playlist_id = ? ORDER BY position",
             (pl_id,)) if t[0] in persistent]
-        playlists.append({"id": pid, "name": name, "smart": bool(smart), "items": members})
-    return {"items": items, "playlists": playlists}
+        entry = {"id": pid, "name": name, "smart": bool(smart), "items": members}
+        if smart:
+            entry["info"], entry["criteria"] = _b64(info or b""), _b64(criteria or b"")
+        playlists.append(entry)
+    mixes = []
+    for row in conn.execute("SELECT * FROM radio_mixes ORDER BY name COLLATE NOCASE").fetchall():
+        entry = {"id": row["persistent_id"], "name": row["name"], "kind": row["kind"],
+                 "seed": row["seed_persistent_id"], "discover": bool(row["discover"])}
+        try:
+            state = json.loads(row["state"]) if row["state"] else None
+        except ValueError:
+            state = None
+        if isinstance(state, dict):
+            entry["title"] = state.get("title")
+            entry["genres"] = state.get("genres") or []
+            entry["tracks"] = [persistent[t] for t in state.get("tracks") or []
+                               if isinstance(t, int) and t in persistent]
+        mixes.append(entry)
+    return {"items": items, "playlists": playlists, "mixes": mixes}
 
 
 def song_details(conn: sqlite3.Connection, pids: list[str]) -> dict:
@@ -1155,6 +1196,14 @@ class HomeServer:
         return 200, self.call(apply_lists, computer, body)
 
     def post_delete(self, body: dict, computer: str):
+        """An item ({"id"}), a playlist ({"playlist"}), or a saved mix ({"mix"})."""
+        for kind in ("playlist", "mix"):
+            if kind in body:
+                pid = body[kind]
+                if not isinstance(pid, str) or not _ITEM.match(pid):
+                    return 400, {"error": "unreadable"}
+                gone = self.call(apply_delete_list, kind, pid)
+                return (200, {"deleted": True}) if gone else (404, {"error": "unknown"})
         pid = body.get("id")
         if not isinstance(pid, str) or not _ITEM.match(pid):
             return 400, {"error": "unreadable"}
@@ -1468,6 +1517,10 @@ class Client:
 
     def delete(self, item: str) -> None:
         self._json("POST", "delete", {"id": item}, timeout=120)
+
+    def delete_list(self, kind: str, pid: str) -> None:
+        """kind: "playlist" or "mix"."""
+        self._json("POST", "delete", {kind: pid}, timeout=120)
 
     def send_lists(self, payload: dict) -> dict:
         return self._json("POST", "lists", payload, timeout=300)
@@ -1977,3 +2030,60 @@ def artworks_here(conn: sqlite3.Connection, track_id: int) -> list[bytes] | None
     row = conn.execute("SELECT location FROM tracks WHERE id = ?", (track_id,)).fetchone()
     path = find_file(row[0]) if row is not None else None
     return _artworks_of(path) if path else None
+
+
+# ---- Copying a playlist or mix from the Home Library (connected, window's thread) ------------
+
+def local_tracks_for(conn: sqlite3.Connection, items: list[str]) -> list[int]:
+    """The songs here that are these Home Library items, in order (items not
+    here are left out)."""
+    found = {}
+    for track_id, pid, home_id in conn.execute("SELECT id, persistent_id, home_id FROM tracks"):
+        found.setdefault((home_id or pid).upper(), track_id)
+        found.setdefault(pid.upper(), track_id)
+    return [found[i.upper()] for i in items if isinstance(i, str) and i.upper() in found]
+
+
+def copy_playlist_here(conn: sqlite3.Connection, entry: dict) -> int:
+    """A Home Library playlist (as browse_snapshot gives it) made here, with the
+    same id when it is free: its songs here, or a smart playlist's rules (it
+    fills itself from the songs here). Returns its id here."""
+    from luxtunes.core import library, smart
+    from luxtunes.core.db import new_persistent_id
+    pid = str(entry.get("id") or "").upper()
+    if not _ITEM.match(pid) or conn.execute("SELECT 1 FROM playlists WHERE upper(persistent_id) "
+                                            "= ?", (pid,)).fetchone():
+        pid = new_persistent_id()
+    is_smart = bool(entry.get("smart"))
+    info = _unb64(entry.get("info")) if is_smart else None
+    criteria = _unb64(entry.get("criteria")) if is_smart else None
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO playlists (persistent_id, name, is_smart, smart_info, smart_criteria, "
+            "position) VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM playlists))",
+            (pid, _list_name(entry.get("name")) or "Playlist", int(is_smart and info is not None),
+             info, criteria))
+    playlist_id = cursor.lastrowid
+    if is_smart and info is not None:
+        smart.refresh(conn, playlist_id, force=True)
+    else:
+        library.add_to_playlist(conn, playlist_id, local_tracks_for(conn, entry.get("items") or []))
+    return playlist_id
+
+
+def copy_mix_here(conn: sqlite3.Connection, entry: dict) -> int | None:
+    """A Home Library saved mix made here (its song must be here). Returns its
+    id here, or None."""
+    from luxtunes.core import radio
+    seed = local_tracks_for(conn, [entry.get("seed")])
+    if not seed or entry.get("kind") not in radio.KINDS:
+        return None
+    pid = str(entry.get("id") or "").upper()
+    state = json.dumps({"kind": entry["kind"], "seed": seed[0],
+                        "title": str(entry.get("title") or entry.get("name") or ""),
+                        "genres": [g for g in entry.get("genres") or [] if isinstance(g, str)],
+                        "tracks": local_tracks_for(conn, entry.get("tracks") or []),
+                        "discover": bool(entry.get("discover")), "mix": pid or None})
+    seed_pid = conn.execute("SELECT persistent_id FROM tracks WHERE id = ?", (seed[0],)).fetchone()[0]
+    return radio.add_mix(conn, entry["kind"], seed_pid, _list_name(entry.get("name")) or "Radio Mix",
+                         bool(entry.get("discover")), persistent_id=pid or None, state=state)
