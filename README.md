@@ -149,12 +149,12 @@ collected.
   For podcasts, this is in Podcast Settings.
 - The bottom right shows whenever LuxTunes connects, and only secure (https://)
   connections are made.
-- LuxTunes accepts no connections, with two exceptions you can turn on: **Wi-Fi sync** and
-  **TV streaming**.
+- LuxTunes accepts no connections, with three exceptions you can turn on: **Wi-Fi sync**,
+  **TV streaming**, and sharing your library as the **Home Library**.
 
 ## Get LuxTunes
 
-For **Linux Mint 22 / Ubuntu 24.04 or newer** (64-bit PC). No terminal needed:
+For **Linux Mint 21 / Ubuntu 22.04 or newer** (64-bit PC). No terminal needed:
 
 1. Download **[LuxTunes-x86_64.AppImage](https://github.com/metric-ambient/luxtunes/releases/latest/download/LuxTunes-x86_64.AppImage)**.
 2. In your Downloads folder, right-click it → **Properties** → **Permissions** → tick
@@ -183,7 +183,7 @@ music are kept.
 playlists, and edits in step both ways.
 
 **Other Linux systems:** the AppImage should run on most systems at least as new as
-Ubuntu 24.04, such as Fedora 40+, Debian 13, and Arch. Phone sync needs gvfs, the
+Ubuntu 22.04, such as Fedora 36+, Debian 12+, and Arch. Phone sync needs gvfs, the
 desktop's support for phones plugged in by USB. Most desktops have it; on KDE, install your distribution's `gvfs-mtp` or
 `gvfs-backends` package.
 

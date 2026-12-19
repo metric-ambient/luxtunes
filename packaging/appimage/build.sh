@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Builds dist/LuxTunes-x86_64.AppImage, the ready-to-run app.
 #
-# Used by .github/workflows/release.yml; it can also be run by hand on
-# Ubuntu 24.04 / Linux Mint 22 or newer, from the project folder:
+# Used by .github/workflows/release.yml, on Ubuntu 22.04: the AppImage runs on
+# systems whose C library (glibc) is at least as new as the one it was built
+# with, so it is built on the oldest supported system. Built by hand on a newer
+# system, it only runs on systems that new or newer. From the project folder:
 #     python3 -m venv build/venv && source build/venv/bin/activate
 #     pip install . pyinstaller
 #     sudo apt install libxcb-cursor0 build-essential nasm pkg-config zlib1g-dev gnupg

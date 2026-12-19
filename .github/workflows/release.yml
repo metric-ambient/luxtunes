@@ -85,7 +85,10 @@ jobs:
 
   appimage:
     needs: release
-    runs-on: ubuntu-24.04      # the oldest system it runs on: Ubuntu 24.04 / Mint 22
+    # Built on the oldest Ubuntu LTS still supported: an AppImage needs a C library (glibc)
+    # at least as new as the one it was built with, so this is the oldest system it runs on
+    # (Ubuntu 22.04 / Mint 21; PySide6's own libraries need glibc 2.34).
+    runs-on: ubuntu-22.04
     permissions:
       contents: write      # to add the AppImage to the release
     steps:
