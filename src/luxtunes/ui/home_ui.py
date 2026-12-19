@@ -307,6 +307,7 @@ class HomeSync(QObject):
         self._wanted = False
         work = home_library.plan(self.conn)
         work["lists"] = lists
+        work["refresh"] = home_library.needs_details(self.conn)
         self.busy = True
         self._stop.clear()
         self.changed.emit()
@@ -407,6 +408,9 @@ class HomeSync(QObject):
             self.post(self._unlink, gone)
         wanted = list(linked) if full else [p for p, fields in changed.items()
                                             if p in linked and home_library.DELETED not in fields]
+        for pid in work.get("refresh") or ():            # (copied before their details came)
+            if pid.upper() in linked and pid.upper() not in wanted:
+                wanted.append(pid.upper())
         count = 0
         for start in range(0, len(wanted), home_library.MAX_DETAILS):
             if self._stop.is_set():

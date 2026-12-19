@@ -426,3 +426,29 @@ def test_playlists_smart_playlists_and_mixes_follow_their_computer(tmp_path):
     changed = home_library.lists_waiting(desk)
     assert home_library.apply_lists(home, "d" * 32, changed)["deleted"] == 1
     assert {p["name"] for p in library.load_playlists(home)} == {"Long Drive", "Made Elsewhere"}
+
+
+def test_a_copy_takes_the_details_its_file_lacks(tmp_path):
+    """A file on the Home Library with no tags of its own (its details only in
+    its library) comes here with those details, in the library and in its tags."""
+    here = db.connect(tmp_path / "here.db")
+    organize.set_media_folder(here, tmp_path / "Media")
+    organize.set_enabled(here, True)
+    copied = tmp_path / "incoming" / "ABCDEF0123456789.mp3"
+    mp3(copied)                                          # (no tags)
+    values = {"name": "Harbor Lights", "artist": "Example Band", "album": "Tides",
+              "genre": "Folk", "track_number": 3, "total_time": 123_000, "artwork_count": 0}
+    track_id = home_library.copy_here(here, copied, "ABCDEF0123456789", values)
+    track = library.load_track(here, track_id)
+    assert (track["name"], track["artist"], track["genre"]) == ("Harbor Lights", "Example Band",
+                                                                "Folk")
+    assert track["home_id"] == "ABCDEF0123456789" and track["home_pending"] is None
+    assert track["location"].endswith("Example Band/Tides/03 Harbor Lights.mp3")
+    assert tags.read_fields(track["location"])["name"] == "Harbor Lights"
+    assert home_library.needs_details(here) == []
+    # One copied before (named after its item): read again at the next sync.
+    with here:
+        here.execute("UPDATE tracks SET name = home_id WHERE id = ?", (track_id,))
+    assert home_library.needs_details(here) == ["ABCDEF0123456789"]
+    home_library.apply_pulled(here, track_id, values)
+    assert library.load_track(here, track_id)["name"] == "Harbor Lights"

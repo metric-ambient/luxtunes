@@ -710,9 +710,10 @@ def browse_snapshot(conn: sqlite3.Connection) -> dict:
 
 
 def song_details(conn: sqlite3.Connection, pids: list[str]) -> dict:
-    """{item: {SYNC_FIELDS..., "artwork_count"}} for the items the library has."""
+    """{item: {SYNC_FIELDS..., "artwork_count", "total_time"}} for the items the
+    library has."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(tracks)")}
-    columns = [c for c in SYNC_FIELDS if c in existing] + ["artwork_count"]
+    columns = [c for c in SYNC_FIELDS if c in existing] + ["artwork_count", "total_time"]
     found = {}
     for pid in pids:
         row = conn.execute(f"SELECT persistent_id, {', '.join(columns)} FROM tracks "
@@ -1719,9 +1720,17 @@ def apply_pulled(conn: sqlite3.Connection, track_id: int, values: dict) -> dict:
     if row is None:
         return {}
     pending = set(_fields(row["home_pending"]))
-    wanted = clean_details({k: v for k, v in values.items() if k not in pending})
+    changes = _differences(row, {k: v for k, v in values.items() if k not in pending})
+    if changes:
+        changes = library.update_track_fields(conn, track_id, changes, from_home=True)
+    _fill_length(conn, row, values)
+    return changes
+
+
+def _differences(row, values: dict) -> dict:
+    """The details that differ from the library's (as the library would store them)."""
     changes = {}
-    for key, value in wanted.items():
+    for key, value in clean_details(values).items():
         if key not in row.keys():
             continue
         current = row[key]
@@ -1729,9 +1738,23 @@ def apply_pulled(conn: sqlite3.Connection, track_id: int, values: dict) -> dict:
             current = int(bool(current))
         if (current or None) != (value or None) and current != value:
             changes[key] = value
-    if changes:
-        changes = library.update_track_fields(conn, track_id, changes, from_home=True)
     return changes
+
+
+def _fill_length(conn: sqlite3.Connection, row, values: dict) -> None:
+    """A song whose file gave no length here (some WAV files) takes the Home Library's."""
+    length = values.get("total_time")
+    if not row["total_time"] and isinstance(length, int) and length > 0:
+        with conn:
+            conn.execute("UPDATE tracks SET total_time = ? WHERE id = ?", (length, row["id"]))
+
+
+def needs_details(conn: sqlite3.Connection) -> list[str]:
+    """Songs copied from the Home Library before its details were saved with them
+    (their name is still the item's id): their items, to read again."""
+    return [r[0] for r in conn.execute(
+        "SELECT home_id FROM tracks WHERE home_id IS NOT NULL AND "
+        "(name IS NULL OR upper(name) = upper(home_id))")]
 
 
 def unlink(conn: sqlite3.Connection, track_ids) -> None:
@@ -1748,19 +1771,23 @@ def copy_here(conn: sqlite3.Connection, path: Path, item: str, values: dict) -> 
     root = organize.media_folder(conn)
     pid = item.upper() if conn.execute("SELECT 1 FROM tracks WHERE upper(persistent_id) = ?",
                                        (item.upper(),)).fetchone() is None else None
+    from luxtunes.core import tag_sync
     track_id = add_files.add_file(conn, str(path), False, root, file_it=False,
                                   persistent_id=pid, details={"home_id": item})
+    # The Home Library's details win over what the file says: its file may have
+    # no tags at all (the details then only lived in its library). They go into
+    # the copy's tags too, before it is filed under its name.
+    row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    changes = _differences(row, values)
+    if changes:
+        library.update_track_fields(conn, track_id, changes, from_home=True)
+        tag_sync.write_pending(conn, track_id)
+    _fill_length(conn, row, values)
     track = library.load_track(conn, track_id)
     target = organize.target_path(root, track, str(path))
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(path), target)
     library.set_location(conn, track_id, str(target))
-    extra = {}
-    for key in ("synced_lyrics", "media_kind"):
-        if values.get(key) and values[key] != track.get(key):
-            extra[key] = values[key]
-    if extra:
-        library.update_track_fields(conn, track_id, extra, from_home=True)
     return track_id
 
 
