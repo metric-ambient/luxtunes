@@ -44,7 +44,7 @@ FEATURES = {
     "podcasts_startup": "Refresh podcasts when LuxTunes starts",
     "wifi_sync": "Sync phones over Wi-Fi",
     "tv_streaming": "Stream to TVs on your network",
-    "home_share": "Share this library as the Home Library",
+    "home_share": "Share This Library",
     "home_connect": "Connect to a Home Library",
 }
 LOCAL = {"wifi_sync", "tv_streaming", "home_share", "home_connect"}   # never the internet
@@ -70,12 +70,13 @@ SENDS = {
                  "while LuxTunes is open.",
     "tv_streaming": "Lets a TV paired with Pair a TV… play your library from the\n"
                     "LuxTunes TV app while LuxTunes is open.",
-    "home_share": "Lets computers paired with Pair a Computer… send this library the songs\n"
-                  "they add and the details they edit, and copy its songs, while LuxTunes\n"
-                  "is open. Use it on the computer that keeps every song.",
-    "home_connect": "Sends the songs you add and the details you edit to the Home Library\n"
-                    "on another computer at home, and brings back edits made there.\n"
-                    "It checks every 15 minutes while you are on your home network.",
+    "home_share": "This computer becomes the Home Library, the one that keeps every song. "
+                  "Computers you pair with it send it the songs they add and the details they "
+                  "edit, and can copy its songs. This works only on your home network, while "
+                  "LuxTunes is open.",
+    "home_connect": "This computer sends the songs you add and the details you edit to the "
+                    "Home Library on another computer, and gets the edits made there. It "
+                    "checks every 15 minutes while you are on your home network.",
 }
 
 
