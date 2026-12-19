@@ -18,8 +18,8 @@
   HomeSettings       the paired computers, or the Home Library connected to,
                      on Preferences → Network.
 
-Nothing here runs unless Share this library as the Home Library or Connect
-to a Home Library is turned on in Preferences → Network.
+Nothing here runs unless Share This Library or Connect to a Home Library is
+chosen in Preferences → Network.
 
 The texts avoid contractions: they are directions to follow exactly.
 """
@@ -675,9 +675,9 @@ class PairComputerDialog(QDialog):
             return
         self._network = wifi.local_network(address)
         self.intro.setText(
-            "On the other computer, open LuxTunes, choose Edit → Preferences… → Network, turn "
-            "on Connect to a Home Library, and click Connect…. Type this computer's address and "
-            "the code below.")
+            "On the other computer, open LuxTunes, choose Edit → Preferences… → Network, click "
+            "Connect to a Home Library, and then click Connect…. Type this computer's address "
+            "and the code below.")
         shown = address if number == home_library.PORT else f"{address}:{number}"
         self.where.setText(f"<b>{tv_streaming.computer_name()}</b> · {shown}")
         self.code.setText(tv_streaming.show_code(self.session.code))
@@ -749,20 +749,23 @@ class ConnectDialog(QDialog):
         self.found = None
         self.setWindowTitle("Connect to a Home Library")
         layout = QVBoxLayout(self)
-        intro = QLabel("On the computer with the Home Library, open LuxTunes, choose Edit → "
-                       "Preferences… → Network, turn on Share this library as the Home Library, "
-                       "and click Pair a Computer…. Type the address and the code it shows.")
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)   # (room for the text)
+        intro = QLabel("On the computer that keeps every song:<ol style='margin-left: -20px'>"
+                       "<li>Open LuxTunes and choose Edit → Preferences… → Network.</li>"
+                       "<li>Click <b>Share This Library</b>, and then <b>Pair a Computer…</b>"
+                       "</li><li>Type the address and the code it shows below.</li></ol>")
         intro.setWordWrap(True)
+        intro.setMinimumWidth(440)
         layout.addWidget(intro)
         form = QFormLayout()
         self.address = QLineEdit()
-        self.address.setPlaceholderText("192.168.1.20")
+        self.address.setPlaceholderText("Shown in Pair a Computer…")
         known = home_library.server(conn)
         if known:
             self.address.setText(known["address"] if known.get("port") == home_library.PORT
                                  else f"{known['address']}:{known.get('port')}")
         self.code = QLineEdit()
-        self.code.setPlaceholderText("7K3QD-XM92A")
+        self.code.setPlaceholderText("10 letters and numbers")
         form.addRow("Address:", self.address)
         form.addRow("Code:", self.code)
         layout.addLayout(form)
@@ -776,7 +779,6 @@ class ConnectDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._result.connect(self._finished)
-        self.resize(480, 0)
 
     def _connect(self):
         parsed = home_library.parse_address(self.address.text())
@@ -845,8 +847,10 @@ class LinkDialog(QDialog):
         self.newest = 0
         self.setWindowTitle("Link With the Home Library")
         layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)   # (room for the text)
         self.text = QLabel("Looking for the songs on this computer in the Home Library…")
         self.text.setWordWrap(True)
+        self.text.setMinimumWidth(480)
         layout.addWidget(self.text)
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)
