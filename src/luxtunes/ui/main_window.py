@@ -953,6 +953,8 @@ class MainWindow(QMainWindow):
         self.home_page.copy_requested.connect(lambda items: self.home_sync.copy_here(items))
         self.home_page.sync_requested.connect(lambda: self.home_sync.sync_now())
         self.home_page.show_requested.connect(self._show_home_item)
+        self.home_page.edit_requested.connect(self._edit_home_items)
+        self._home_lookup: dict[str, dict] = {}     # Home Library items being looked up online
         layout.addWidget(self.body, 1)
         layout.addWidget(self.media_bar)
         self.toolbar = toolbar
@@ -2549,6 +2551,8 @@ class MainWindow(QMainWindow):
         written in the background afterwards (_start_tag_writes), so big files
         (videos on a USB drive) don't freeze the window. Raises ValueError for
         a bad value."""
+        if isinstance(track_id, str):               # an item on the Home Library
+            return self._apply_home_info(track_id, fields, rating, artworks)
         if fields:
             library.update_track_fields(self.conn, track_id, fields)
             self._kind_changed |= "media_kind" in fields
@@ -2622,6 +2626,8 @@ class MainWindow(QMainWindow):
         """Save one song's Get Info changes, then write them into its file.
         Returns None, or why the file couldn't be updated (the edit stays
         pending and is retried later). Raises ValueError for a bad value."""
+        if isinstance(track_id, str):               # an item on the Home Library
+            return self._apply_home_info(track_id, fields, rating, artworks)
         if fields:
             library.update_track_fields(self.conn, track_id, fields)
             self._kind_changed |= "media_kind" in fields
@@ -2869,6 +2875,15 @@ class MainWindow(QMainWindow):
         from luxtunes.core import lyrics_online
         added = timed = 0
         for track_id, found in result.found.items():
+            if isinstance(track_id, str):           # an item on the Home Library
+                item = self._home_lookup.get(track_id)
+                changes = lyrics_online.to_save(item, existing.get(track_id, ""), found) \
+                    if item is not None else {}
+                if changes:
+                    self._apply_home_info(track_id, changes, None, UNCHANGED)
+                    added += "lyrics" in changes
+                    timed += "synced_lyrics" in changes
+                continue
             track = library.load_track(self.conn, track_id)
             if track is None:
                 continue
@@ -7131,14 +7146,69 @@ class MainWindow(QMainWindow):
         self._pick_library_tab(("library", track.get("media_kind") or "music"))
         self._select_track(track, QAbstractItemView.ScrollHint.PositionAtCenter)
 
+    def _edit_home_items(self, kind: str, items: list[dict]):
+        """The Home tab's right-click: Get Info ("info"), Get Track Info Online
+        ("online"), Get Album Artwork ("artwork"), or Get Lyrics Online
+        ("lyrics") for items on the Home Library. Their details are read from
+        it first; what is changed goes back to it (_apply_home_info)."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            tracks = self.home_sync.home_tracks(items, artwork=kind == "info" and len(items) == 1)
+        except Exception as error:
+            tracks, problem = [], str(error)
+        else:
+            problem = ""
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not tracks:
+            QMessageBox.warning(self, "Home Library", problem or
+                                "The Home Library no longer has these items.")
+            return
+        self._home_lookup = {t["id"]: t for t in tracks}
+        if kind == "info":
+            if len(tracks) == 1:
+                dialog = InfoDialog(self.conn, tracks, 0, self._apply_home_info, self,
+                                    presets=self.eq_settings.names())
+            else:
+                if not self._confirm_multi_info():
+                    return
+                dialog = MultiInfoDialog(self.conn, tracks, self._apply_home_info, self,
+                                         presets=self.eq_settings.names())
+            dialog.exec()
+        elif kind == "online":
+            self._get_track_info_online(tracks)
+        elif kind == "artwork":
+            missing = [t for t in tracks if not t.get("artwork_count")]
+            if not missing:
+                QMessageBox.information(self, "Get Album Artwork",
+                                        "These items already have artwork." if len(tracks) > 1
+                                        else "This item already has artwork.")
+                return
+            self._get_track_info_online(missing, artwork_only=True)
+        elif kind == "lyrics":
+            self._get_lyrics_online(tracks)
+
+    def _apply_home_info(self, item: str, fields: dict, rating=None, artworks=UNCHANGED):
+        """Changes to an item on the Home Library: sent to it (only the details it
+        keeps; ratings and the like stay on each computer). Raises ValueError for
+        a bad value, as Get Info expects."""
+        from luxtunes.core import home_library
+        values = {k: v for k, v in fields.items() if k in home_library.SYNC_FIELDS}
+        for key, value in values.items():
+            library.clean_field_value(key, value)          # (ValueError for a bad value)
+        images = None if artworks is UNCHANGED else list(artworks)
+        if not values and images is None:
+            return None
+        self.home_sync.edit_home(item, values, images)
+        self.home_page.update_item(item, values)
+        if item in self._home_lookup:
+            self._home_lookup[item].update(values)
+        return None
+
     # ---- The library tabs (top left) ------------------------------------------------
 
     def _pick_library_tab(self, source):
-        if self._home_shown:
-            if source and source[0] == "library":     # the Home Library's own Music, Movies...
-                self.home_page.set_section(source[1])
-                self._update_library_tabs()
-                return
+        if self._home_shown:                          # (the tabs are this computer's library)
             self._leave_home(show=False)
         if not self.sidebar.select_source(source):
             self.show_source(source)
@@ -7149,9 +7219,8 @@ class MainWindow(QMainWindow):
         and the header says what it is."""
         current = self._current_source
         if getattr(self, "_home_shown", False):
-            current = ("library", self.home_page.filter.section)
-            for source, tab in self.library_tabs.items():
-                tab.setChecked(source == current)
+            for tab in self.library_tabs.values():      # (the Home page has its own)
+                tab.setChecked(False)
             self.home_button.setChecked(True)
             self.device_strip.set_current(None)
             self.devices_button.setChecked(False)

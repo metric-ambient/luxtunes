@@ -386,21 +386,30 @@ in Preferences → Network.</li>
 <p>One computer at home can keep every song (the Home Library), while each person's own
 computer keeps only the songs they want. LuxTunes keeps them in step over your home network.</p>
 <ul>
-<li>On the computer that keeps everything, turn on <i>Share this library as the Home
-Library</i> in <b>Preferences → Network</b> and click <b>Pair a Computer…</b>.</li>
-<li>On your own computer, turn on <i>Connect to a Home Library</i>, click <b>Connect…</b>,
+<li>In <b>Preferences → Network</b>, the last option is the Home Library, with two buttons:
+each computer does one or the other. A click on the chosen one turns it off.</li>
+<li>On the computer that keeps everything, click <b>Share This Library</b>, then <b>Pair a
+Computer…</b>.</li>
+<li>On your own computer, click <b>Connect to a Home Library</b>, then <b>Connect…</b>,
 and type the address and code the other computer shows. LuxTunes then finds the songs you
 both have and asks whose details to keep, and whether to send the songs only you have.</li>
 <li>From then on, songs you add or import are sent to the Home Library, and details you edit
 (names, genres, lyrics, timed lyrics, and artwork) go there too. Edits made on another
-connected computer come back to the songs you have. Plays, ratings, and playlists stay on
-each computer.</li>
+connected computer come back to the songs you have. Your playlists, smart playlists, and
+saved Radio Mixes are sent too, and change or go there when you change or delete them here
+(a smart playlist fills itself from the Home Library's songs). Plays and ratings stay on each
+computer.</li>
 <li>LuxTunes sends and checks for edits when something is waiting, and every 15 minutes,
 while you are on your home network and LuxTunes is open on both computers. <b>Sync Now</b>
 on the Home tab does it at once.</li>
-<li><b>Home</b>, at the top left, shows the Home Library's songs, with the same section
-tabs. Songs you have already are greyed. Select songs and click <b>Copy to My Library</b>
-(or drag them onto <b>My Library</b>) to copy them here.</li>
+<li><b>Home</b>, at the top left, shows the Home Library's songs, with its own Music,
+Movies, TV Shows, Podcasts, and Audiobooks tabs under the Home Library's band (the tabs at
+the top of the window go back to this computer's library). Songs you have already are greyed.
+Select songs and click <b>Copy to My Library</b> (or drag them onto <b>My Library</b>) to
+copy them here.</li>
+<li>Right-click songs on the Home tab for <b>Get Info</b>, <b>Get Track Info Online…</b>,
+<b>Get Album Artwork…</b>, and <b>Get Lyrics Online…</b>: what you change is saved on the
+Home Library, even for songs that are not on this computer.</li>
 <li>The ⌂ column shows where each song is: ⌂ on the Home Library, ↑ waiting to be sent, ○
 only on this computer. Right-click a song for <b>Send to Home Library</b> or <b>Delete from
 Home Library…</b>.</li>

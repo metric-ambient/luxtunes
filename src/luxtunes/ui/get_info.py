@@ -703,7 +703,17 @@ class InfoDialog(QDialog):
             self.details = read_details(path) if path else None
         except TagError:
             self.details = None
+        if self.details is None and track.get("_details") is not None:
+            self.details = track["_details"]    # an item on the Home Library: read from there
         details = self.details or {}
+        # An item on the Home Library: the settings each computer keeps for itself
+        # (rating, volume, equalizer, start and stop, and the like) stay here.
+        home = bool(track.get("_home_item"))
+        for widget in (self.volume, self.equalizer, self.rating, self.start_on, self.start_time,
+                       self.stop_on, self.stop_time, self.bookmarkable, self.skip_shuffle,
+                       self.gapless):
+            widget.setEnabled(not home)
+            widget.setToolTip("Kept on each computer, not on the Home Library." if home else "")
         self.setWindowTitle(track.get("name") or "Get Info")
 
         for key, edit in self.edits.items():
@@ -778,7 +788,10 @@ class InfoDialog(QDialog):
         }
         for name, value in values.items():
             self.summary_values[name].setText(value)
-        self.summary_where.setText(path or f"{track.get('location') or ''}  (file not found)")
+        if track.get("_home_item"):
+            self.summary_where.setText("On the Home Library")
+        else:
+            self.summary_where.setText(path or f"{track.get('location') or ''}  (file not found)")
 
     def _sync_sorting_names(self):
         for key, shown in self.sort_names.items():

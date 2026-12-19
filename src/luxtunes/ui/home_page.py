@@ -7,8 +7,12 @@ browsed like the library here, with its own column of lists on the left.
   - The lists: My Library (click to go back; drop items on it to copy them
     here), All, Recently Added, Not in My Library, and the Home Library's
     playlists.
-  - The Music, Movies, TV Shows, Podcasts, and Audiobooks tabs choose which
-    kind of item is shown (set_section), and the search box filters it.
+  - Its own Music, Movies, TV Shows, Podcasts, and Audiobooks tabs, under
+    the band, choose which kind of item is shown (set_section; a kind with
+    nothing in it has no tab); the search box filters it. The library tabs
+    at the top of the window go back to this computer's library.
+  - Right-click: Get Info, Get Track Info Online, Get Album Artwork, and Get
+    Lyrics Online change the item on the Home Library (edit_requested).
   - Items that are in the library here already are greyed, with a check.
 
 Items are only listed and copied here: they are not played from the Home
@@ -38,6 +42,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QTableView,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -54,6 +59,8 @@ COLUMNS = (("have", "✓", 28), ("name", "Name", 280), ("total_time", "Time", 55
            ("artist", "Artist", 180), ("album", "Album", 230), ("genre", "Genre", 100),
            ("year", "Year", 50), ("date_added", "Date Added", 130))
 LIST_ALL, LIST_RECENT, LIST_MISSING, LIST_MINE = "all", "recent", "missing", "mine"
+SECTIONS = (("music", "Music"), ("movie", "Movies"), ("tvshow", "TV Shows"),
+            ("podcast", "Podcasts"), ("audiobook", "Audiobooks"))
 
 
 class HomeModel(QAbstractTableModel):
@@ -235,6 +242,7 @@ class HomePage(QWidget):
     sync_requested = Signal()
     reload_requested = Signal()
     show_requested = Signal(str)            # an item that is in My Library already
+    edit_requested = Signal(str, list)      # "info", "online", "artwork", or "lyrics"; items
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -273,6 +281,26 @@ class HomePage(QWidget):
         band.addWidget(self.sync_button)
         band.addWidget(self.copy_button)
         outer.addWidget(self.band)
+        # The Home Library's own sections (the window's tabs are this computer's).
+        self.section_bar = QWidget()
+        self.section_bar.setObjectName("gridTabs")             # (theme.py)
+        self.section_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        sections = QHBoxLayout(self.section_bar)
+        sections.setContentsMargins(8, 4, 8, 4)
+        sections.setSpacing(4)
+        sections.addStretch(1)
+        self.section_tabs: dict[str, QToolButton] = {}
+        for kind, label in SECTIONS:
+            tab = QToolButton()
+            tab.setObjectName("gridTab")
+            tab.setText(label)
+            tab.setCheckable(True)
+            tab.setToolTip(f"{label} on the Home Library")
+            tab.clicked.connect(lambda _=False, k=kind: self.set_section(k))
+            sections.addWidget(tab)
+            self.section_tabs[kind] = tab
+        sections.addStretch(1)
+        outer.addWidget(self.section_bar)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setHandleWidth(1)
@@ -375,7 +403,9 @@ class HomePage(QWidget):
         self._show_count()
 
     def set_section(self, kind: str):
-        """The library tab chosen at the top: Music, Movies, ..."""
+        """Which kind of item is shown: Music, Movies, ..."""
+        for key, tab in self.section_tabs.items():
+            tab.setChecked(key == kind)
         self.filter.set_rules(section=kind, playlist=None)
         if getattr(self, "_chosen", LIST_ALL).startswith("playlist:"):
             self._chosen = LIST_ALL
@@ -404,6 +434,9 @@ class HomePage(QWidget):
         chosen = getattr(self, "_chosen", LIST_ALL)
         self.model.set_items(data.get("items") or [], have)
         self._build_lists(chosen)
+        kinds = {item.get("media_kind") or "music" for item in self.model.items}
+        for key, tab in self.section_tabs.items():
+            tab.setVisible(key in kinds or key == self.filter.section)
         self._show_count()
 
     def show_loading(self):
@@ -446,11 +479,27 @@ class HomePage(QWidget):
         if wanted:
             self.copy_requested.emit(wanted)
 
+    def update_item(self, item_id: str, values: dict):
+        """An item's details were changed from here: shown at once (the Home
+        Library's list is read again afterwards)."""
+        for row, item in enumerate(self.model.items):
+            if item["id"].upper() == item_id.upper():
+                item.update({k: v for k, v in values.items() if k in item or k in
+                             ("name", "artist", "album_artist", "album", "genre", "year")})
+                self.model.dataChanged.emit(self.model.index(row, 0),
+                                            self.model.index(row, len(COLUMNS) - 1))
+        self.filter.invalidate()
+
     def _menu(self, pos):
         items = self.selected_items()
         if not items:
             return
         menu = QMenu(self)
+        chosen = [dict(i) for i in items]
+        for kind, label in (("info", "Get Info"), ("online", "Get Track Info Online…"),
+                            ("artwork", "Get Album Artwork…"), ("lyrics", "Get Lyrics Online…")):
+            menu.addAction(label, lambda k=kind: self.edit_requested.emit(k, chosen))
+        menu.addSeparator()
         missing = [i for i in items if not self.model.has(i)]
         copy = menu.addAction(f"Copy to My Library ({len(missing)})" if len(missing) > 1
                               else "Copy to My Library", self._copy_selected)

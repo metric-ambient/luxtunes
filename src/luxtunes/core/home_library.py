@@ -5,7 +5,7 @@ edited on any of them go to the Home Library and from there to the others,
 and the Home Library's songs can be copied to a connected computer. The
 protocol is described in docs/home-library-protocol.md.
 
-Sharing (Preferences → Network → Share this library as the Home Library):
+Sharing (Preferences → Network → Home Library: Share This Library):
   Computers pair once with a one-time code, the way TVs do
   (tv_streaming.PairingSession, with this protocol's own label). Then
   HomeServer answers those computers alone, over TLS 1.3 with a certificate
@@ -14,7 +14,7 @@ Sharing (Preferences → Network → Share this library as the Home Library):
   (home_changes), so connected computers can catch up. Timed lyrics are also
   written beside each song as a .lrc file, for other players.
 
-Connected (Preferences → Network → Connect to a Home Library):
+Connected (Preferences → Network → Home Library: Connect to a Home Library):
   Client makes the requests. Linking finds the songs that are on both sides
   (by their sound: audio_key, or by name, artist, album, and length). After
   that, each song here knows its item on the Home Library (home_id); songs
@@ -24,9 +24,12 @@ Connected (Preferences → Network → Connect to a Home Library):
   library run on the window's thread.
 
 What is kept in step: the details that live in the files' tags, the lyrics,
-the timed lyrics, the media kind, and the artwork (SYNC_FIELDS). Plays,
-ratings, and playlists stay on each computer. Podcasts are left out. No Qt
-in here.
+the timed lyrics, the media kind, and the artwork (SYNC_FIELDS). A connected
+computer's playlists, smart playlists (their rules), and saved Radio Mixes
+are sent to the Home Library too, and follow that computer there: changed or
+deleted when they are changed or deleted on it (lists_payload, apply_lists).
+Plays and ratings stay on each computer. Podcasts are left out. No Qt in
+here.
 """
 
 from __future__ import annotations
@@ -69,6 +72,8 @@ SEEN_ID_SETTING = "home.seen_id"      # connected: the newest song id looked at 
 FULL_SETTING = "home.full"            # connected: "1" to take every linked song's details once
 TRIMMED_SETTING = "home.trimmed"      # sharing: changes up to here are no longer kept
 LRC_SETTING = "home.lrc_written"      # sharing: the .lrc files were written once for every song
+LISTS_SETTING = "home.lists"          # sharing: {"p:<id>" or "m:<id>": the computer that sent it}
+LISTS_SENT_SETTING = "home.lists_sent"  # connected: a hash of the playlists and mixes last sent
 
 SYNC_FIELDS = tuple(TAG_FIELDS) + ("lyrics", "synced_lyrics", "media_kind")
 ARTWORK = "artwork"
@@ -159,7 +164,8 @@ def set_server(conn: sqlite3.Connection, found: dict | None) -> None:
 
 def forget_server(conn: sqlite3.Connection) -> None:
     """Forget the Home Library: the pairing, and which songs here are on it."""
-    for key in (SERVER_SETTING, SINCE_SETTING, LINKED_SETTING, SEEN_ID_SETTING, FULL_SETTING):
+    for key in (SERVER_SETTING, SINCE_SETTING, LINKED_SETTING, SEEN_ID_SETTING, FULL_SETTING,
+                LISTS_SENT_SETTING):
         set_setting(conn, key, None)
     with conn:
         conn.execute("UPDATE tracks SET home_id = NULL, home_send = 0, home_pending = NULL "
@@ -817,7 +823,7 @@ class _HomeHandler(tv_streaming._Handler):
             return
         parts, _ = self._parts()
         home: HomeServer = self.server.owner
-        if parts not in (["details"], ["match"], ["songs"], ["edit"], ["delete"]):
+        if parts not in (["details"], ["match"], ["songs"], ["edit"], ["delete"], ["lists"]):
             self.send_json(404, {"error": "unknown"})
             return
         body = self.read_json(MAX_BODY)
@@ -1139,6 +1145,14 @@ class HomeServer:
             return 404, {"error": "unknown"}
         return 200, {"saved": True}
 
+    def post_lists(self, body: dict, computer: str):
+        """A computer's playlists, smart playlists, and saved Radio Mixes: all of
+        them, each time (what it no longer has goes here too)."""
+        if not isinstance(body.get("playlists"), list) or not isinstance(body.get("mixes"), list):
+            return 400, {"error": "unreadable"}
+        self._busy(computer, "lists")
+        return 200, self.call(apply_lists, computer, body)
+
     def post_delete(self, body: dict, computer: str):
         pid = body.get("id")
         if not isinstance(pid, str) or not _ITEM.match(pid):
@@ -1256,7 +1270,7 @@ def _unreachable(error) -> HomeError:
         return HomeError(NOT_KNOWN)
     return HomeError("LuxTunes could not reach the Home Library. Check that the computer "
                      "with the Home Library is on, that LuxTunes is open on it, and that "
-                     f"Share this library as the Home Library is turned on there ({error}).")
+                     f"Share This Library is chosen there in Preferences → Network ({error}).")
 
 
 def pair(address: str, port_number: int, code: str, computer_id: str, name: str,
@@ -1453,6 +1467,9 @@ class Client:
 
     def delete(self, item: str) -> None:
         self._json("POST", "delete", {"id": item}, timeout=120)
+
+    def send_lists(self, payload: dict) -> dict:
+        return self._json("POST", "lists", payload, timeout=300)
 
     def send_song(self, path: str, info: dict, progress=None, stop=None) -> str:
         """Send a song's file (info: its item id and details). Returns its
@@ -1749,3 +1766,179 @@ def copy_here(conn: sqlite3.Connection, path: Path, item: str, values: dict) -> 
 
 def computer_name() -> str:
     return (socket.gethostname() or "Computer").split(".")[0][:60]
+
+
+# ---- Playlists, smart playlists, and saved Radio Mixes ------------------------------------------
+
+def lists_payload(conn: sqlite3.Connection) -> dict:
+    """This computer's playlists and saved mixes as the Home Library is sent
+    them: songs by their Home Library items (songs not on it are left out),
+    smart playlists by their rules, folders left out (their playlists are
+    sent on their own)."""
+    to_home = {r[0]: r[1] for r in conn.execute("SELECT id, home_id FROM tracks "
+                                                "WHERE home_id IS NOT NULL")}
+    playlists = []
+    for row in conn.execute("SELECT id, persistent_id, name, is_smart, smart_info, "
+                            "smart_criteria FROM playlists WHERE is_master = 0 AND is_folder = 0 "
+                            "AND (distinguished_kind IS NULL OR distinguished_kind >= 200) "
+                            "ORDER BY id").fetchall():
+        entry = {"id": row["persistent_id"].upper(), "name": row["name"],
+                 "smart": bool(row["is_smart"])}
+        if row["is_smart"]:
+            entry["info"] = _b64(row["smart_info"] or b"")
+            entry["criteria"] = _b64(row["smart_criteria"] or b"")
+        else:
+            entry["items"] = [to_home[t[0]] for t in conn.execute(
+                "SELECT track_id FROM playlist_items WHERE playlist_id = ? ORDER BY position",
+                (row["id"],)) if t[0] in to_home]
+        playlists.append(entry)
+    pid_to_home = {r[0].upper(): r[1] for r in conn.execute(
+        "SELECT persistent_id, home_id FROM tracks WHERE home_id IS NOT NULL")}
+    mixes = []
+    for row in conn.execute("SELECT * FROM radio_mixes ORDER BY id").fetchall():
+        seed = pid_to_home.get((row["seed_persistent_id"] or "").upper())
+        if seed is None:
+            continue                                # its song is not on the Home Library
+        entry = {"id": row["persistent_id"].upper(), "name": row["name"], "kind": row["kind"],
+                 "seed": seed, "discover": bool(row["discover"])}
+        try:
+            state = json.loads(row["state"]) if row["state"] else None
+        except ValueError:
+            state = None
+        if isinstance(state, dict):
+            entry["title"] = state.get("title")
+            entry["genres"] = state.get("genres") or []
+            entry["tracks"] = [to_home[t] for t in state.get("tracks") or []
+                               if isinstance(t, int) and t in to_home]
+        mixes.append(entry)
+    return {"playlists": playlists, "mixes": mixes}
+
+
+def lists_hash(payload: dict) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def lists_waiting(conn: sqlite3.Connection) -> dict | None:
+    """The playlists and mixes to send, when they changed since they were last
+    sent; else None."""
+    if not linked(conn):
+        return None
+    payload = lists_payload(conn)
+    return payload if lists_hash(payload) != get_setting(conn, LISTS_SENT_SETTING) else None
+
+
+def lists_sent(conn: sqlite3.Connection, payload: dict) -> None:
+    set_setting(conn, LISTS_SENT_SETTING, lists_hash(payload))
+
+
+def _list_name(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = "".join(c for c in value if c.isprintable()).strip()
+    return text[:200] or None
+
+
+def apply_lists(conn: sqlite3.Connection, computer: str, body: dict) -> dict:
+    """A connected computer's playlists and mixes, on the Home Library: each is
+    made or brought up to date (a playlist the Home Library already has with
+    the same id is the same playlist), and the ones that computer sent before
+    and no longer has are deleted. Returns {"playlists", "mixes", "deleted"}."""
+    from luxtunes.core import library, radio, smart
+    owners = _load(conn, LISTS_SETTING)
+    track_of = {r[0].upper(): r[1] for r in conn.execute("SELECT persistent_id, id FROM tracks")}
+    seen, made, deleted = set(), 0, 0
+    for entry in body.get("playlists") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) \
+                or not _ITEM.match(entry["id"]):
+            continue
+        name = _list_name(entry.get("name"))
+        if name is None:
+            continue
+        pid = entry["id"].upper()
+        smart_list = bool(entry.get("smart"))
+        info = _unb64(entry.get("info")) if smart_list else None
+        criteria = _unb64(entry.get("criteria")) if smart_list else None
+        if smart_list and (info is None or criteria is None):
+            continue
+        row = conn.execute("SELECT id, is_folder, is_master, distinguished_kind FROM playlists "
+                           "WHERE upper(persistent_id) = ?", (pid,)).fetchone()
+        if row is not None and (row["is_folder"] or row["is_master"] or
+                                (row["distinguished_kind"] or 200) < 200):
+            continue                                 # (never a folder or a library section)
+        with conn:
+            if row is None:
+                cursor = conn.execute(
+                    "INSERT INTO playlists (persistent_id, name, is_smart, smart_info, "
+                    "smart_criteria, position) VALUES (?, ?, ?, ?, ?, "
+                    "(SELECT COALESCE(MAX(position) + 1, 0) FROM playlists))",
+                    (pid, name, int(smart_list), info, criteria))
+                playlist_id = cursor.lastrowid
+            else:
+                playlist_id = row["id"]
+                conn.execute("UPDATE playlists SET name = ?, is_smart = ?, smart_info = ?, "
+                             "smart_criteria = ? WHERE id = ?",
+                             (name, int(smart_list), info, criteria, playlist_id))
+            if not smart_list:
+                items = [track_of[i.upper()] for i in entry.get("items") or []
+                         if isinstance(i, str) and i.upper() in track_of]
+                conn.execute("DELETE FROM playlist_items WHERE playlist_id = ?", (playlist_id,))
+                conn.executemany("INSERT INTO playlist_items (playlist_id, position, track_id) "
+                                 "VALUES (?, ?, ?)",
+                                 [(playlist_id, n, t) for n, t in enumerate(items)])
+        if smart_list:
+            try:
+                smart.refresh(conn, playlist_id, force=True)
+            except Exception:
+                log.exception("Home Library: filling a smart playlist failed")
+        owners[f"p:{pid}"] = computer
+        seen.add(f"p:{pid}")
+        made += 1
+    mixes = 0
+    for entry in body.get("mixes") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) \
+                or not _ITEM.match(entry["id"]) or entry.get("kind") not in radio.KINDS:
+            continue
+        name = _list_name(entry.get("name"))
+        seed = track_of.get(str(entry.get("seed") or "").upper())
+        if name is None or seed is None:
+            continue
+        pid = entry["id"].upper()
+        tracks = [track_of[i.upper()] for i in entry.get("tracks") or []
+                  if isinstance(i, str) and i.upper() in track_of]
+        state = json.dumps({"kind": entry["kind"], "seed": seed,
+                            "title": str(entry.get("title") or name),
+                            "genres": [g for g in entry.get("genres") or [] if isinstance(g, str)],
+                            "tracks": tracks, "discover": bool(entry.get("discover")),
+                            "mix": pid})
+        seed_pid = conn.execute("SELECT persistent_id FROM tracks WHERE id = ?",
+                                (seed,)).fetchone()[0]
+        row = conn.execute("SELECT id FROM radio_mixes WHERE upper(persistent_id) = ?",
+                           (pid,)).fetchone()
+        if row is None:
+            radio.add_mix(conn, entry["kind"], seed_pid, name, bool(entry.get("discover")),
+                          persistent_id=pid, state=state)
+        else:
+            with conn:
+                conn.execute("UPDATE radio_mixes SET name = ?, kind = ?, seed_persistent_id = ?, "
+                             "discover = ?, state = ?, date_modified = ? WHERE id = ?",
+                             (name, entry["kind"], seed_pid, int(bool(entry.get("discover"))),
+                              state, library.now_utc(), row[0]))
+        owners[f"m:{pid}"] = computer
+        seen.add(f"m:{pid}")
+        mixes += 1
+    for key in [k for k, owner in owners.items() if owner == computer and k not in seen]:
+        kind, pid = key.split(":", 1)
+        if kind == "p":
+            row = conn.execute("SELECT id FROM playlists WHERE upper(persistent_id) = ?",
+                               (pid,)).fetchone()
+            if row is not None:
+                library.delete_playlist(conn, row[0])
+        else:
+            row = conn.execute("SELECT id FROM radio_mixes WHERE upper(persistent_id) = ?",
+                               (pid,)).fetchone()
+            if row is not None:
+                radio.delete_mix(conn, row[0])
+        owners.pop(key, None)
+        deleted += 1
+    set_setting(conn, LISTS_SETTING, json.dumps(owners) if owners else None)
+    return {"playlists": made, "mixes": mixes, "deleted": deleted}

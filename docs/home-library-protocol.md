@@ -7,9 +7,9 @@ Example names are made up.
 
 ## 0. Ground rules
 
-- A library is either the Home Library (**Share this library as the Home Library**) or
-  connected to one (**Connect to a Home Library**), never both. Both are off at first
-  (Preferences → Network).
+- A library is either the Home Library (**Share This Library**) or connected to one
+  (**Connect to a Home Library**), never both: Preferences → Network offers them as two
+  buttons side by side. Both are off at first.
 - The Home Library listens only while sharing is on and LuxTunes is open: its port when a
   computer is paired and it is on the network where one was paired, and the pairing port
   only while **Pair a Computer…** is open with a code that is still valid.
@@ -23,8 +23,9 @@ Example names are made up.
   Library may answer JSON with `Content-Encoding: gzip` when asked for it.
 - No accounts, and nothing goes to the internet.
 - What is kept in step: the details that live in the files' tags, the lyrics, the timed
-  lyrics, the media kind, and the artwork. Plays, ratings, and playlists stay on each
-  computer. Podcasts are left out.
+  lyrics, the media kind, and the artwork; and each connected computer's playlists, smart
+  playlists (their rules), and saved Radio Mixes, which follow that computer. Plays and
+  ratings stay on each computer. Podcasts are left out.
 
 ## 1. Ports
 
@@ -81,6 +82,7 @@ Items are named by their 16-hex-digit id (the library's persistent id).
 | `PUT /home/v1/upload/<token>` (the file) | `{"id": "<item>"}` |
 | `POST /home/v1/edit` | `{"saved": true}` |
 | `POST /home/v1/delete` `{"id": "<item>"}` | `{"deleted": true}` |
+| `POST /home/v1/lists` `{"playlists": [...], "mixes": [...]}` | `{"playlists", "mixes", "deleted"}` (how many) |
 
 **Library.** Each item has its id and, when they are set: `media_kind`, `name`, `artist`,
 `album_artist`, `album`, `genre`, `year`, `track_number`, `track_count`, `disc_number`,
@@ -120,6 +122,16 @@ belongs.
 
 **Delete.** The Home Library moves the item's file to its Trash and removes it from its
 library.
+
+**Lists.** All of the connected computer's playlists and saved Radio Mixes, each time they
+change (folders left out; their playlists are sent on their own). A playlist:
+`{"id", "name", "smart": false, "items": [<item>, ...]}` (songs not on the Home Library left
+out), or `{"id", "name", "smart": true, "info": "<base64>", "criteria": "<base64>"}`, the
+smart playlist's rules as LuxTunes stores them; the Home Library fills it from its own
+songs. A mix: `{"id", "name", "kind", "seed": <item>, "discover", "title", "genres",
+"tracks": [<item>, ...]}`. The Home Library makes or updates each one (one it has with the
+same id is the same one, wherever it came from), remembers which computer sent it, and
+deletes the ones that computer sent before and no longer sends.
 
 ## 5. The sound key
 

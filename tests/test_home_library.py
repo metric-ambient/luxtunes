@@ -376,3 +376,53 @@ def test_addresses():
     assert home_library.parse_address("[fe80::1]:52800") == ("fe80::1", 52800)
     assert home_library.parse_address("home.example") is None
     assert home_library.parse_address("192.168.1.20:80") is None
+
+
+def test_playlists_smart_playlists_and_mixes_follow_their_computer(tmp_path):
+    from luxtunes.core import radio, smart
+    desk = db.connect(tmp_path / "desk.db")
+    network_prefs.set_allowed(desk, "home_connect", True)
+    home = db.connect(tmp_path / "home.db")
+    network_prefs.set_allowed(home, "home_share", True)
+    a = _song(desk, "AAAAAAAAAAAAAAAA", home_id="1111111111111111", genre="Folk")
+    b = _song(desk, "BBBBBBBBBBBBBBBB", home_id="2222222222222222", name="Morning")
+    alone = _song(desk, "CCCCCCCCCCCCCCCC", name="Only Here")
+    _song(home, "1111111111111111", genre="Folk")
+    _song(home, "2222222222222222", name="Morning")
+    _song(home, "3333333333333333", name="Elsewhere", genre="Folk")
+    home_library.link(desk, {}, [], send=False, keep="", newest=0)
+    road = library.create_playlist(desk, "Road Trip")
+    library.add_to_playlist(desk, road, [b, alone, a])
+    smart.create(desk, "Folk Songs", smart.SmartPlaylist(smart.Info(), smart.Group(False, [
+        smart.Rule(0x08, smart.S_CONTAINS, "folk")])))
+    state = json.dumps({"kind": "song", "seed": a, "title": "Night Swim", "genres": [],
+                        "tracks": [a, alone, b], "discover": False, "mix": None})
+    radio.add_mix(desk, "song", "AAAAAAAAAAAAAAAA", "Night Swim", state=state)
+    payload = home_library.lists_waiting(desk)
+    assert payload is not None
+    [plain] = [p for p in payload["playlists"] if not p["smart"]]
+    assert plain["items"] == ["2222222222222222", "1111111111111111"]     # only songs at home
+    assert home_library.apply_lists(home, "d" * 32, payload) == {"playlists": 2, "mixes": 1,
+                                                                 "deleted": 0}
+    home_library.lists_sent(desk, payload)
+    assert home_library.lists_waiting(desk) is None                 # nothing new to send
+    by_name = {p["name"]: p for p in library.load_playlists(home)}
+    assert [t["name"] for t in library.load_tracks(home, playlist_id=by_name["Road Trip"]["id"])] \
+        == ["Morning", "Night Swim"]
+    folk = library.load_tracks(home, playlist_id=by_name["Folk Songs"]["id"])
+    assert by_name["Folk Songs"]["is_smart"] and {t["name"] for t in folk} == {"Night Swim",
+                                                                             "Elsewhere"}
+    [mix] = radio.saved_mixes(home)
+    assert mix["name"] == "Night Swim" and mix["seed"]["persistent_id"] == "1111111111111111"
+    assert len(json.loads(mix["state"])["tracks"]) == 2
+    # Renamed and deleted on the desk: the same on the Home Library; another computer's stays.
+    library.rename_playlist(desk, road, "Long Drive")
+    library.delete_playlist(desk, next(p["id"] for p in library.load_playlists(desk)
+                                       if p["name"] == "Folk Songs"))
+    other = library.create_playlist(home, "Made Elsewhere")
+    home_library.apply_lists(home, "e" * 32, {"playlists": [{"id": library.load_playlists(home)[
+        [p["id"] for p in library.load_playlists(home)].index(other)]["persistent_id"],
+        "name": "Made Elsewhere", "smart": False, "items": []}], "mixes": []})
+    changed = home_library.lists_waiting(desk)
+    assert home_library.apply_lists(home, "d" * 32, changed)["deleted"] == 1
+    assert {p["name"] for p in library.load_playlists(home)} == {"Long Drive", "Made Elsewhere"}

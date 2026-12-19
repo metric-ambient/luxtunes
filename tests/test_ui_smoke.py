@@ -4505,14 +4505,41 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     app.processEvents()
     page = window.home_page
     assert window.body.currentWidget() is page and window.home_button.isChecked()
-    assert window.library_tabs[("library", "music")].isChecked()
+    # The Home page has its own section tabs; the window's are not chosen there.
+    assert not any(tab.isChecked() for tab in window.library_tabs.values())
+    assert page.section_tabs["music"].isChecked()
+    assert not page.section_tabs["movie"].isHidden() and page.section_tabs["podcast"].isHidden()
     assert all(b.isHidden() for b in window.view_buttons)
     assert page.filter.rowCount() == 2 and "Example Server" in page.detail.text()
     window.grab()
-    window._pick_library_tab(("library", "movie"))
+    page.section_tabs["movie"].click()
     assert window.body.currentWidget() is page and page.filter.rowCount() == 1
-    assert window.library_tabs[("library", "movie")].isChecked()
-    window._pick_library_tab(("library", "music"))
+    assert page.section_tabs["movie"].isChecked() and not page.section_tabs["music"].isChecked()
+    page.section_tabs["music"].click()
+    # Right-click: Get Info and the online lookups change the item on the Home Library.
+    page.table.selectRow(0)
+    sent = []
+    monkeypatch.setattr(window.home_sync, "edit_home", lambda *a: sent.append(a))
+    window._apply_home_info("2222222222222222", {"genre": "Folk", "rating": 100,
+                                                 "volume_adjustment": 5}, 80)
+    assert sent == [("2222222222222222", {"genre": "Folk"}, None)]
+    with pytest.raises(ValueError):
+        window._apply_home_info("2222222222222222", {"year": "soon"})
+    from luxtunes.ui.get_info import InfoDialog
+    remote = dict(data["items"][1], genre="Folk", lyrics="", _home_item=True,
+                  _details={"artworks": [], "lyrics": ""})
+    info = InfoDialog(conn, [remote], 0, window._apply_home_info, window)
+    assert info.summary_where.text() == "On the Home Library" and not info.rating.isEnabled()
+    info.genre.setText("Chamber Folk")
+    info._ok()
+    assert sent[-1] == ("2222222222222222", {"genre": "Chamber Folk"}, None)
+    from luxtunes.core import lyrics_online
+    window._home_lookup = {"2222222222222222": dict(remote, lyrics="")}
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    window._save_found_lyrics(lyrics_online.LyricsResult(found={"2222222222222222": (
+        lyrics_online.Found(plain="A line", timed="[00:01.00]A line"))}), {})
+    assert sent[-1] == ("2222222222222222", {"lyrics": "A line",
+                                             "synced_lyrics": "[00:01.00]A line"}, None)
     window.search.setText("only at")
     assert page.filter.rowCount() == 1
     window.search.setText("")
@@ -4524,11 +4551,17 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     page._copy_selected()
     assert copied == [[{"id": "2222222222222222", "name": "Only at Home"}]]
     window.grab()
-    # Home again (or My Library on the page) goes back.
+    # Home again (or My Library on the page, or a library tab at the top) goes back.
     window.home_button.click()
     app.processEvents()
     assert window.body.currentWidget() is window.splitter and not window.home_button.isChecked()
     assert not window.view_buttons[0].isHidden()
+    window.home_button.click()
+    window._pick_library_tab(("library", "movie"))
+    app.processEvents()
+    assert window.body.currentWidget() is window.splitter and not window.home_button.isChecked()
+    assert window.library_tabs[("library", "movie")].isChecked()
+    window._pick_library_tab(("library", "music"))
 
     # Right-click: send a song that is only here; delete one from the Home Library.
     tracks = library.load_tracks(conn, media_kind="music")
@@ -4622,6 +4655,12 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         track = library.load_track(conn, a)
         assert track["comments"] == "From home" and track["home_pending"] is None
         assert "sent" in window.home_sync.last_result
+        # The playlists here went to the Home Library too.
+        here = {p["name"] for p in library.load_playlists(conn)
+                if not p["is_folder"] and not p["is_master"]
+                and (p["distinguished_kind"] or 200) >= 200}
+        theirs = {p["name"] for p in host.call(library.load_playlists)}
+        assert here and here <= theirs
 
         window.home_sync.copy_here([{"id": "2222222222222222", "name": "Morning"}])
         wait(lambda: not window.home_sync.copying)

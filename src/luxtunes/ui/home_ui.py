@@ -64,6 +64,7 @@ LOOK_EVERY = 5000                 # ms between looks at the network (sharing)
 TICK = 30_000                     # ms between looks for something to send (connected)
 CATCH_UP_EVERY = 15 * 60          # seconds between catching up on edits made elsewhere
 CALL_TIME = 300                   # seconds the server waits for the window
+RELOAD_QUIET = 15_000             # ms without new songs before the library is shown again
 
 
 def _on_home_network(found: dict | None) -> bool:
@@ -109,7 +110,11 @@ class HomeSharing(QObject):
         self._paired: dict = {}
         self._library = ""
         self._calls: queue.Queue = queue.Queue()
-        self._reload_pending = False
+        self._reload_timer = QTimer(self)        # the library shown again once songs stop coming
+        self._reload_timer.setSingleShot(True)
+        self._reload_timer.setInterval(RELOAD_QUIET)
+        self._reload_timer.timeout.connect(lambda: self.window is not None
+                                           and self.window.reload_library())
         self._lrc_stop = threading.Event()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.update_listening)
@@ -186,7 +191,7 @@ class HomeSharing(QObject):
             self._reload_soon()
             return done
         result = function(self.conn, *args)
-        if function is home_library.import_upload:
+        if function in (home_library.import_upload, home_library.apply_lists):
             self._reload_soon()
         return result
 
@@ -197,14 +202,11 @@ class HomeSharing(QObject):
             home_library.default_write_file(conn, track_id, artworks)
 
     def _reload_soon(self):
-        if self.window is None or self._reload_pending:
-            return
-        self._reload_pending = True
-
-        def reload():
-            self._reload_pending = False
-            self.window.reload_library()
-        QTimer.singleShot(1500, reload)
+        """The library changed (songs received, playlists sent): shown again once
+        nothing more has come for RELOAD_QUIET, so the list does not jump back
+        while songs keep coming in."""
+        if self.window is not None:
+            self._reload_timer.start()                 # (again from now, at each one)
 
     def forget(self, computer_id: str):
         home_library.forget_computer(self.conn, computer_id)
@@ -217,6 +219,7 @@ class HomeSharing(QObject):
 
     def shut_down(self):
         self._timer.stop()
+        self._reload_timer.stop()
         self._lrc_stop.set()
         self.stop()
 
@@ -247,6 +250,8 @@ class HomeSync(QObject):
         self._stop = threading.Event()
         self._copy_stop = threading.Event()
         self._reload_after = False
+        self._edits: queue.Queue = queue.Queue()
+        self._editing = False
         self._poster = _Poster(self)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.tick)
@@ -292,10 +297,12 @@ class HomeSync(QObject):
         if new and self.window is not None:
             self.window._refresh_home_column()
         due = time.monotonic() - self._last_catch_up > CATCH_UP_EVERY or not self._last_catch_up
-        if not (self._wanted or due or home_library.has_work(self.conn)):
+        lists = home_library.lists_waiting(self.conn)
+        if not (self._wanted or due or lists is not None or home_library.has_work(self.conn)):
             return
         self._wanted = False
         work = home_library.plan(self.conn)
+        work["lists"] = lists
         self.busy = True
         self._stop.clear()
         self.changed.emit()
@@ -356,6 +363,9 @@ class HomeSync(QObject):
                 self.post(self._song_sent, song["track_id"], home_id)
             if not self._stop.is_set():
                 pulled = self._catch_up(client, work)
+            if work.get("lists") is not None and not self._stop.is_set():
+                client.send_lists(work["lists"])
+                self.post(home_library.lists_sent, self.conn, work["lists"])
             self.reachable = True
         except home_library.HomeError as error:
             if str(error) != "Stopped.":
@@ -500,6 +510,10 @@ class HomeSync(QObject):
                     if isinstance(error, home_library.RequestError):
                         continue
                     break
+                except Exception as error:          # (the copy always ends, and says why)
+                    log.exception("Home Library: copying “%s” failed", name)
+                    problems.append(f"{name}: {type(error).__name__}: {error}")
+                    break
                 result = concurrent.futures.Future()
                 self.post(self._copied_one, path, item["id"], values, result)
                 try:
@@ -530,6 +544,74 @@ class HomeSync(QObject):
         if self.window is not None and done:
             self.window.reload_library()
         self.copied.emit()
+
+    # -- editing items on the Home Library (the Home tab's right-click) --
+    def home_tracks(self, items: list[dict], artwork: bool = False) -> list[dict]:
+        """The items as songs to show in Get Info or to look up online: what the
+        list shows, with the details the Home Library keeps (and, with artwork,
+        its pictures). Read now (the network at home answers quickly)."""
+        found = home_library.server(self.conn)
+        if found is None:
+            return []
+        client = home_library.Client(found)
+        details = client.details([i["id"] for i in items])
+        tracks = []
+        for item in items:
+            values = details.get(item["id"])
+            if values is None:
+                continue
+            track = dict(item)
+            track.update(values)
+            track["_home_item"] = True
+            if artwork:
+                track["_details"] = {"artworks": client.artwork(item["id"]),
+                                     "lyrics": values.get("lyrics") or ""}
+            tracks.append(track)
+        return tracks
+
+    def edit_home(self, item: str, values: dict, artworks=None):
+        """Send a change to an item on the Home Library (on a thread of its own;
+        several changes go one after another)."""
+        self._edits.put((item, values, artworks))
+        if not self._editing:
+            self._editing = True
+            threading.Thread(target=self._send_edits, daemon=True,
+                             name="Home Library edits").start()
+
+    def _send_edits(self):
+        found = home_library.server(self.conn)
+        client = home_library.Client(found) if found else None
+        sent, problems = 0, []
+        while True:
+            try:
+                item, values, artworks = self._edits.get(timeout=1)
+            except queue.Empty:
+                break
+            if client is None:
+                continue
+            try:
+                client.edit(item, values, artworks)
+                sent += 1
+            except home_library.HomeError as error:
+                problems.append(str(error))
+        self.post(self._edits_done, sent, problems)
+
+    def _edits_done(self, sent: int, problems: list[str]):
+        self._editing = False
+        if not self._edits.empty():               # (one came in as the last ended)
+            self._editing = True
+            threading.Thread(target=self._send_edits, daemon=True,
+                             name="Home Library edits").start()
+            return
+        if problems:
+            QMessageBox.warning(self.window, "Home Library",
+                                "Some changes could not be saved on the Home Library:\n\n"
+                                + "\n".join(dict.fromkeys(problems[:5])))
+        elif sent and self.window is not None:
+            self.window._show_status_message(
+                f"{sent} change{'s' if sent != 1 else ''} saved on the Home Library.")
+        if sent and self.window is not None and self.window.home_page.loaded:
+            self.load_library(self.window.home_page.version)
 
     # -- deleting from the Home Library --
     def delete_from_home(self, tracks: list[dict]):
