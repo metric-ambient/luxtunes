@@ -766,6 +766,8 @@ class ConnectDialog(QDialog):
                                  else f"{known['address']}:{known.get('port')}")
         self.code = QLineEdit()
         self.code.setPlaceholderText("10 letters and numbers")
+        self.code.setMaxLength(11)
+        self.code.textEdited.connect(self._format_code)
         form.addRow("Address:", self.address)
         form.addRow("Code:", self.code)
         layout.addLayout(form)
@@ -779,6 +781,19 @@ class ConnectDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._result.connect(self._finished)
+
+    def _format_code(self, text: str):
+        """The code as it is typed: capitals, only the code's own letters and
+        numbers (O typed as 0, I and L as 1), with the dash after the fifth."""
+        cursor = self.code.cursorPosition()
+        before = sum(1 for c in text[:cursor] if c.isalnum())     # characters left of it
+        typed = text.upper().replace("O", "0").replace("I", "1").replace("L", "1")
+        kept = "".join(c for c in typed if c in tv_streaming.ALPHABET)[:tv_streaming.CODE_LENGTH]
+        shown = kept if len(kept) <= 5 else f"{kept[:5]}-{kept[5:]}"
+        if shown != text:
+            self.code.setText(shown)
+            place = min(before, len(kept))
+            self.code.setCursorPosition(place + (1 if place > 5 else 0))
 
     def _connect(self):
         parsed = home_library.parse_address(self.address.text())

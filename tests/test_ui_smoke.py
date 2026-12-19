@@ -4442,10 +4442,36 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     connect.setChecked(True)
     assert not share.isChecked() and dialog.home_settings.pair_button.isHidden()
     assert not dialog.home_settings.connect_button.isHidden()
+    # Two buttons side by side, the last option on the tab; the chosen one clicked again: neither.
+    from PySide6.QtWidgets import QTabWidget
+    tabs = dialog.findChild(QTabWidget)
+    tabs.setCurrentWidget(share.parentWidget())
+    dialog.show()
+    app.processEvents()
+    dialog.grab()
+    assert share.parentWidget() is connect.parentWidget()
+    assert share.y() == connect.y() and share.x() < connect.x()
+    assert connect.mapTo(dialog, connect.rect().topLeft()).y() > \
+        dialog.pair_tv.mapTo(dialog, dialog.pair_tv.rect().topLeft()).y()
+    connect.click()
+    assert not connect.isChecked() and not share.isChecked()
+    connect.click()
+    assert connect.isChecked()
     dialog._save()
     assert network_prefs.allowed(conn, "home_connect")
     assert not network_prefs.allowed(conn, "home_share")
     dialog.close()
+
+    # The code is typed as it is shown: capitals, with the dash.
+    from PySide6.QtTest import QTest
+    from luxtunes.ui.home_ui import ConnectDialog
+    connecting = ConnectDialog(conn, None, window)
+    QTest.keyClicks(connecting.code, "7k3qdxm9 2aZZ")
+    assert connecting.code.text() == "7K3QD-XM92A"
+    connecting.code.clear()
+    QTest.keyClicks(connecting.code, "oil0")
+    assert connecting.code.text() == "0110"
+    connecting.close()
 
     # Connected and linked: Home and the ⌂ column appear.
     home_library.set_server(conn, {"name": "Example Server", "address": "192.168.1.20",
