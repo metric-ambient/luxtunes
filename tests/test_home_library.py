@@ -1,0 +1,378 @@
+"""Home Library (core/home_library.py): telling songs apart by their sound,
+noting edits on each side, timed lyrics beside the files, and the whole
+round trip over real TLS connections on this computer: pairing, finding the
+songs on both sides, sending a song, sending an edit, catching up on
+another computer's edit, copying a song back, and deleting one. Names are
+made up."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import socket
+import struct
+import time
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("cryptography")
+pytest.importorskip("mutagen")
+
+from luxtunes.core import db, home_library, library, network_prefs, organize, tags  # noqa: E402
+from luxtunes.core.android import wifi  # noqa: E402
+
+FRAME = b"\xff\xfb\x90\x64" + b"\x00" * 413
+
+
+def mp3(path: Path, audio: bytes = b"", **fields) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(FRAME * 40 + audio)
+    if fields:
+        tags.write_tags(str(path), fields)
+    return str(path)
+
+
+# ---- What a song sounds like ----------------------------------------------------------------
+
+def test_the_sound_key_ignores_the_tags(tmp_path):
+    song = mp3(tmp_path / "a.mp3", name="Paper Lanterns", artist="Example Band")
+    key = home_library.audio_key(song)
+    assert key and key.startswith("mpeg:")
+    tags.write_tags(song, {"name": "Paper Lanterns (Live)", "genre": "Folk", "comments": "x" * 900},
+                    lyrics="A line\nAnother line")
+    assert home_library.audio_key(song) == key
+    other = mp3(tmp_path / "b.mp3", audio=b"\x01" * 417, name="Paper Lanterns")
+    assert home_library.audio_key(other) != key
+
+
+def _atom(kind: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+def test_the_sound_key_of_mp4_flac_and_others(tmp_path):
+    audio = bytes(range(256)) * 50
+    first = tmp_path / "a.m4a"
+    first.write_bytes(_atom(b"ftyp", b"M4A " * 2) + _atom(b"moov", b"\x00" * 40)
+                      + _atom(b"mdat", audio))
+    second = tmp_path / "b.m4a"                       # retagged: the moov atom grew
+    second.write_bytes(_atom(b"ftyp", b"M4A " * 2) + _atom(b"moov", b"\x07" * 4000)
+                       + _atom(b"mdat", audio))
+    assert home_library.audio_key(str(first)) == home_library.audio_key(str(second))
+    assert home_library.audio_key(str(first)).startswith(f"mp4:{len(audio)}:")
+    info = bytes(18) + bytes(range(1, 17))           # STREAMINFO with its audio MD5
+    flac = tmp_path / "c.flac"
+    flac.write_bytes(b"fLaC" + bytes([0x80, 0, 0, 34]) + info + b"audio")
+    assert home_library.audio_key(str(flac)) == "flac:" + bytes(range(1, 17)).hex()
+    ogg = tmp_path / "d.ogg"
+    ogg.write_bytes(b"OggS" + bytes(100))
+    assert home_library.audio_key(str(ogg)) is None
+    assert home_library.audio_key(str(tmp_path / "missing.mp3")) is None
+
+
+def test_finding_songs_by_sound_then_by_details():
+    rows = [{"id": 1, "persistent_id": "A" * 16, "media_kind": "music", "name": "Night Swim",
+             "artist": "Example Band", "album_artist": None, "album": "Tides",
+             "total_time": 200_000},
+            {"id": 2, "persistent_id": "B" * 16, "media_kind": "music", "name": "Morning",
+             "artist": "Example Band", "album_artist": None, "album": "Tides",
+             "total_time": 180_000}]
+    finder = home_library.Finder(rows, {1: "mpeg:1:abc"})
+    assert finder.find({"key": "mpeg:1:abc", "name": "Renamed"}) == "A" * 16
+    assert finder.find({"name": " morning ", "artist": "EXAMPLE BAND", "album": "Tides",
+                        "time": 181_000}) == "B" * 16
+    assert finder.find({"name": "Morning", "artist": "Example Band", "album": "Tides",
+                        "time": 240_000}) is None                    # a different length
+    assert finder.find({"name": "Morning"}) is None                  # too little to go on
+
+
+# ---- Noting edits -----------------------------------------------------------------------------
+
+def _song(conn, pid: str, location: str = "", **fields) -> int:
+    values = {"persistent_id": pid, "name": "Night Swim", "artist": "Example Band",
+              "album": "Tides", "location": location, "media_kind": "music"}
+    values.update(fields)
+    cursor = conn.execute(f"INSERT INTO tracks ({', '.join(values)}) VALUES "
+                          f"({', '.join('?' * len(values))})", list(values.values()))
+    conn.commit()
+    return cursor.lastrowid
+
+
+def test_edits_wait_to_be_sent_when_connected(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    network_prefs.set_allowed(conn, "home_connect", True)
+    linked = _song(conn, "A" * 16, home_id="C" * 16)
+    alone = _song(conn, "B" * 16)
+    library.update_track_fields(conn, linked, {"name": "Night Swim (Edit)", "genre": "Pop"})
+    library.update_track_fields(conn, alone, {"name": "Elsewhere"})
+    row = library.load_track(conn, linked)
+    assert set(json.loads(row["home_pending"])) == {"name", "genre"}
+    assert library.load_track(conn, alone)["home_pending"] is None    # not on the Home Library
+    library.set_synced_lyrics(conn, linked, "[00:01.00]Hello")
+    assert "synced_lyrics" in json.loads(library.load_track(conn, linked)["home_pending"])
+    plan = home_library.plan(conn)
+    [edit] = plan["edits"]
+    assert edit["home_id"] == "C" * 16 and edit["values"]["name"] == "Night Swim (Edit)"
+    home_library.edit_sent(conn, linked, edit["values"], False)
+    assert library.load_track(conn, linked)["home_pending"] is None
+    # Details from the Home Library are not sent back, and do not undo an edit on its way.
+    library.update_track_fields(conn, linked, {"album": "Tides (Deluxe)"})
+    changed = home_library.apply_pulled(conn, linked, {"album": "Tides", "genre": "Rock",
+                                                       "rating": 100})
+    assert changed["genre"] == "Rock" and "album" not in changed
+    track = library.load_track(conn, linked)
+    assert track["album"] == "Tides (Deluxe)" and track["genre"] == "Rock"
+    assert json.loads(track["home_pending"]) == ["album"]
+
+
+def test_new_songs_wait_to_be_sent_once_linked(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    network_prefs.set_allowed(conn, "home_connect", True)
+    before = _song(conn, "A" * 16)
+    home_library.link(conn, {}, [], send=False, keep="", newest=0)
+    assert home_library.mark_new_songs(conn) == 0
+    added = _song(conn, "B" * 16)
+    episode = _song(conn, "C" * 16, media_kind="podcast")
+    assert home_library.mark_new_songs(conn) == 1
+    assert library.load_track(conn, added)["home_send"] == 1
+    assert library.load_track(conn, before)["home_send"] == 0          # only here
+    assert library.load_track(conn, episode)["home_send"] == 0         # podcasts stay out
+
+
+def test_changes_are_noted_when_sharing(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    network_prefs.set_allowed(conn, "home_share", True)
+    assert not network_prefs.allowed(conn, "home_connect")
+    first = _song(conn, "A" * 16)
+    second = _song(conn, "B" * 16)
+    library.update_track_fields(conn, first, {"name": "One"})
+    library.update_track_fields(conn, first, {"genre": "Folk"})
+    library.update_track_fields(conn, second, {"volume_adjustment": 10})    # not kept in step
+    library.delete_tracks(conn, [second])
+    found = home_library.changes_since(conn, 0)
+    assert found["changes"] == {"A" * 16: ["genre", "name"], "B" * 16: ["deleted"]}
+    assert not found["full"] and not found["more"]
+    assert home_library.changes_since(conn, found["seq"])["changes"] == {}
+    conn.execute("INSERT INTO library_info (key, value) VALUES (?, '5') ON CONFLICT(key) DO "
+                 "UPDATE SET value = excluded.value", (home_library.TRIMMED_SETTING,))
+    assert home_library.changes_since(conn, 1)["full"]
+
+
+def test_only_one_side_at_a_time(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    network_prefs.set_allowed(conn, "home_connect", True)
+    network_prefs.set_allowed(conn, "home_share", True)
+    assert network_prefs.allowed(conn, "home_share")
+    assert not network_prefs.allowed(conn, "home_connect")
+
+
+# ---- Timed lyrics beside the file --------------------------------------------------------------
+
+def test_timed_lyrics_are_written_beside_the_song(tmp_path):
+    song = mp3(tmp_path / "Night Swim.mp3")
+    assert home_library.write_lrc(song, "[00:01.00]Hello\n[00:02.50]Again")
+    written = (tmp_path / "Night Swim.lrc").read_text(encoding="utf-8")
+    assert written.startswith(home_library.LRC_MARK) and "[00:02.50]Again" in written
+    assert home_library.write_lrc(song, None)
+    assert not (tmp_path / "Night Swim.lrc").exists()
+    (tmp_path / "Night Swim.lrc").write_text("[00:05.00]Someone else's", encoding="utf-8")
+    assert not home_library.write_lrc(song, "[00:01.00]Hello")      # left alone
+    assert not home_library.write_lrc(song, None)
+    assert "Someone else's" in (tmp_path / "Night Swim.lrc").read_text(encoding="utf-8")
+
+
+def test_a_lrc_file_moves_with_its_song(tmp_path):
+    conn = db.connect(tmp_path / "library.db")
+    organize.set_media_folder(conn, tmp_path / "Media")
+    organize.set_enabled(conn, True)
+    song = mp3(tmp_path / "Media" / "Music" / "Old" / "song.mp3")
+    track_id = _song(conn, "A" * 16, song, name="Night Swim", artist="Example Band")
+    home_library.write_lrc(song, "[00:01.00]Hello")
+    assert organize.organize_track(conn, track_id) is None
+    moved = Path(library.load_track(conn, track_id)["location"])
+    assert moved.with_suffix(".lrc").is_file() and not Path(song).with_suffix(".lrc").exists()
+
+
+# ---- Over the network --------------------------------------------------------------------------
+
+def free_ports() -> int:
+    for _ in range(50):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            number = probe.getsockname()[1]
+        if number >= 65534:
+            continue
+        try:
+            with socket.socket() as one, socket.socket() as two:
+                one.bind(("127.0.0.1", number))
+                two.bind(("127.0.0.1", number + 1))
+            return number
+        except OSError:
+            continue
+    raise RuntimeError("no free ports")
+
+
+class Window:
+    """Stands in for a computer's window: its library is used on one thread."""
+
+    def __init__(self, path: Path, media: Path, feature: str):
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.conn = self.call(lambda _: db.connect(path))
+        self.path = str(path)
+
+        def prepare(conn):
+            organize.set_media_folder(conn, media)
+            organize.set_enabled(conn, True)
+            network_prefs.set_allowed(conn, feature, True)
+        self.call(prepare)
+
+    def call(self, function, *args):
+        return self.pool.submit(lambda: function(getattr(self, "conn", None), *args)).result()
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(wifi, "is_local", lambda address: True)
+    ids = {"home": wifi.identity(tmp_path / "id-home")}
+    ids.update({name: home_library.identity(tmp_path / f"id-{name}") for name in ("desk", "den")})
+    host = Window(tmp_path / "home.db", tmp_path / "HomeMedia", "home_share")
+    paired: dict = {}
+    number = free_ports()
+    return {"host": host, "ids": ids, "paired": paired, "port": number, "tmp": tmp_path}
+
+
+def _pair(env, name: str) -> dict:
+    host, ids = env["host"], env["ids"]
+    fp_home = wifi.fingerprint(ids["home"][2])
+    session = home_library.pairing_session(fp_home, rounds=1000,
+                                           on_paired=lambda c: env["paired"].update({c["id"]: c}))
+    pairing = home_library.pairing_server(session, "127.0.0.1", env["port"], ids["home"])
+    try:
+        with pytest.raises(home_library.HomeError, match="not right"):
+            home_library.pair("127.0.0.1", env["port"], "00000-00000", "0" * 32, name,
+                              ids[name], min_rounds=1000)
+        found = home_library.pair("127.0.0.1", env["port"], session.code,
+                                  ("a" if name == "desk" else "b") * 32, name, ids[name],
+                                  min_rounds=1000)
+    finally:
+        pairing.stop()
+    assert found["fingerprint"] == fp_home and found["port"] == env["port"]
+    return found
+
+
+def test_the_whole_round_trip(home):
+    host, tmp = home["host"], home["tmp"]
+    # The Home Library has two songs; the desk computer has one of them (retagged)
+    # and a new one.
+    shared = mp3(tmp / "HomeMedia" / "Music" / "Example Band" / "Tides" / "01 Night Swim.mp3",
+                 name="Night Swim", artist="Example Band", album="Tides")
+    only_home = mp3(tmp / "HomeMedia" / "Music" / "Example Band" / "Tides" / "02 Morning.mp3",
+                    audio=b"\x02" * 417, name="Morning", artist="Example Band", album="Tides")
+    host.call(lambda c: (_song(c, "1111111111111111", shared, name="Night Swim"),
+                         _song(c, "2222222222222222", only_home, name="Morning")))
+    desk = Window(tmp / "desk.db", tmp / "DeskMedia", "home_connect")
+    mine = mp3(tmp / "DeskMedia" / "a.mp3", name="Night Swim!", artist="Example Band",
+               album="Tides")
+    new = mp3(tmp / "DeskMedia" / "b.mp3", audio=b"\x03" * 417, name="First Snow",
+              artist="Example Band", album="Winter")
+    desk_mine = desk.call(lambda c: _song(c, "AAAAAAAAAAAAAAAA", mine, name="Night Swim!"))
+    desk_new = desk.call(lambda c: _song(c, "BBBBBBBBBBBBBBBB", new, name="First Snow",
+                                         album="Winter", synced_lyrics="[00:01.00]Snow"))
+
+    found = _pair(home, "desk")
+    server = home_library.HomeServer(
+        host.path, lambda: home["paired"], "127.0.0.1", home["port"], host.call,
+        lambda: str(tmp / "HomeMedia"), library_name=lambda: "Home Music",
+        identity_files=home["ids"]["home"])
+    try:
+        client = home_library.Client(found, home["ids"]["desk"])
+        hello = client.hello()
+        assert hello["library"] == "Home Music" and hello["items"] == 2
+
+        # Linking: the retagged song is found by its sound; the new one is sent.
+        songs = desk.call(home_library.candidates)
+        keys, new_keys = home_library.known_keys(None, [(s["id"], s["location"], None, None,
+                                                         s["media_kind"]) for s in songs])
+        matched = client.match(home_library.match_requests(songs, keys))
+        assert matched == {str(desk_mine): "1111111111111111"}
+        desk.call(home_library.link, {desk_mine: "1111111111111111"}, [desk_new], True, "",
+                  hello["seq"])
+        work = desk.call(home_library.plan)
+        [song] = work["songs"]
+        assert song["track_id"] == desk_new
+        item = client.send_song(song["path"], song["info"])
+        assert item == "BBBBBBBBBBBBBBBB"                            # kept its id
+        desk.call(home_library.song_sent, desk_new, item)
+        received = host.call(lambda c: library.load_track(c, c.execute(
+            "SELECT id FROM tracks WHERE persistent_id = ?", (item,)).fetchone()[0]))
+        assert received["name"] == "First Snow" and received["synced_lyrics"] == "[00:01.00]Snow"
+        assert received["location"].endswith("Example Band/Winter/First Snow.mp3")
+        assert Path(received["location"]).with_suffix(".lrc").is_file()
+        assert not any((tmp / "HomeMedia" / home_library.INCOMING).iterdir())
+        # Offering the same song again finds it.
+        assert client.send_song(song["path"], song["info"]) == item
+
+        # An edit on the desk reaches the Home Library, and its file.
+        desk.call(lambda c: library.update_track_fields(c, desk_mine, {"genre": "Dream Pop"}))
+        [edit] = desk.call(home_library.plan)["edits"]
+        client.edit(edit["home_id"], edit["values"])
+        desk.call(home_library.edit_sent, desk_mine, edit["values"], False)
+        now_at = host.call(lambda c: library.load_track(c, 1)["location"])
+        assert tags.read_fields(now_at)["genre"] == "Dream Pop"
+
+        # The den computer catches up on that edit.
+        den = Window(tmp / "den.db", tmp / "DenMedia", "home_connect")
+        den_copy = mp3(tmp / "DenMedia" / "c.mp3", name="Night Swim", artist="Example Band",
+                       album="Tides")
+        den_song = den.call(lambda c: _song(c, "DDDDDDDDDDDDDDDD", den_copy,
+                                            home_id="1111111111111111"))
+        den_found = _pair(home, "den")
+        den_client = home_library.Client(den_found, home["ids"]["den"])
+        news = den_client.changes(0)
+        assert "1111111111111111" in news["changes"]
+        values = den_client.details(["1111111111111111"])["1111111111111111"]
+        changed = den.call(home_library.apply_pulled, den_song, values)
+        assert changed["genre"] == "Dream Pop"
+        assert den.call(lambda c: library.load_track(c, den_song))["home_pending"] is None
+
+        # Copying a song from the Home Library to the den.
+        library_items = den_client.library()
+        assert {i["id"] for i in library_items["items"]} >= {"2222222222222222", item}
+        copied = den_client.download("2222222222222222", tmp / "DenMedia" / ".incoming")
+        assert copied.read_bytes() == Path(only_home).read_bytes()
+        track_id = den.call(home_library.copy_here, copied, "2222222222222222",
+                            {"synced_lyrics": None})
+        here = den.call(lambda c: library.load_track(c, track_id))
+        assert here["home_id"] == "2222222222222222" and here["persistent_id"] == "2222222222222222"
+        assert Path(here["location"]).is_file() and not copied.exists()
+
+        # Forgetting a computer turns it away.
+        home["paired"].pop("b" * 32)
+        with pytest.raises(home_library.HomeError, match="no longer knows"):
+            den_client.hello()
+    finally:
+        server.stop()
+
+
+def test_a_computer_not_paired_is_turned_away(home):
+    found = _pair(home, "desk")
+    server = home_library.HomeServer(
+        home["host"].path, lambda: home["paired"], "127.0.0.1", home["port"], home["host"].call,
+        lambda: str(home["tmp"] / "HomeMedia"), identity_files=home["ids"]["home"])
+    try:
+        stranger = home_library.Client(found, home["ids"]["den"])
+        with pytest.raises(home_library.HomeError):
+            stranger.hello()
+        impostor = dict(found, fingerprint="0" * 64)
+        with pytest.raises(home_library.HomeError):
+            home_library.Client(impostor, home["ids"]["desk"]).hello()
+    finally:
+        server.stop()
+
+
+def test_addresses():
+    assert home_library.parse_address("192.168.1.20") == ("192.168.1.20", None)
+    assert home_library.parse_address(" 192.168.1.20:52800 ") == ("192.168.1.20", 52800)
+    assert home_library.parse_address("[fe80::1]:52800") == ("fe80::1", 52800)
+    assert home_library.parse_address("home.example") is None
+    assert home_library.parse_address("192.168.1.20:80") is None

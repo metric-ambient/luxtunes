@@ -4412,3 +4412,195 @@ def test_lyrics_editor_times_beside_each_line(window):
     assert editor.line_times() == [1500, 4000]
     editor.grab()                                           # (paints)
     editor.close()
+
+
+def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
+    """Home Library (core/home_library.py): nothing shows until this library
+    is connected to one; then the Home tab (left of Devices), its page with
+    the Home Library's items, the ⌂ column, and the menus."""
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from luxtunes.core import home_library, library, network_prefs
+    from luxtunes.ui.home_page import LIST_MISSING
+    from luxtunes.ui.preferences import PreferencesDialog
+    from luxtunes.ui.track_model import COLUMN_INDEX
+
+    app = QApplication.instance()
+    conn = window.conn
+    home = COLUMN_INDEX["home"]
+    assert window.home_button.isHidden() and window.table.isColumnHidden(home)
+    left = window.home_button.parentWidget().layout()
+    assert left.indexOf(window.home_button) < left.indexOf(window.devices_button)
+
+    # Preferences → Network: sharing and connecting, one or the other.
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dialog = PreferencesDialog(conn, window, window.settings)
+    share, connect = dialog.network_boxes["home_share"], dialog.network_boxes["home_connect"]
+    share.setChecked(True)
+    assert not dialog.home_settings.pair_button.isHidden()
+    connect.setChecked(True)
+    assert not share.isChecked() and dialog.home_settings.pair_button.isHidden()
+    assert not dialog.home_settings.connect_button.isHidden()
+    dialog._save()
+    assert network_prefs.allowed(conn, "home_connect")
+    assert not network_prefs.allowed(conn, "home_share")
+    dialog.close()
+
+    # Connected and linked: Home and the ⌂ column appear.
+    home_library.set_server(conn, {"name": "Example Server", "address": "192.168.1.20",
+                                   "port": home_library.PORT, "cert": "x", "fingerprint": "f"})
+    mine = [t["id"] for t in library.load_tracks(conn, media_kind="music")]
+    pid = conn.execute("SELECT persistent_id FROM tracks WHERE id = ?", (mine[0],)).fetchone()[0]
+    home_library.link(conn, {mine[0]: "1111111111111111"}, mine[1:2], send=False, keep="",
+                      newest=0)
+    window._refresh_home_tab()
+    window._refresh_home_column()
+    app.processEvents()
+    assert not window.home_button.isHidden() and not window.table.isColumnHidden(home)
+    shown = {window.model.data(window.model.index(r, home)) for r in range(window.model.rowCount())}
+    assert "⌂" in shown and "○" in shown
+
+    # The Home tab's page: the Home Library's items, by section, searchable.
+    data = {"version": "v1", "unchanged": False,
+            "items": [{"id": "1111111111111111", "name": "Already Here", "media_kind": "music",
+                       "artist": "Example Band", "date_added": "2026-01-01T00:00:00Z"},
+                      {"id": "2222222222222222", "name": "Only at Home", "media_kind": "music",
+                       "artist": "Example Band", "date_added": "2026-01-02T00:00:00Z"},
+                      {"id": "3333333333333333", "name": "A Film", "media_kind": "movie"}],
+            "playlists": [{"id": "4444444444444444", "name": "Dinner", "smart": False,
+                           "items": ["2222222222222222"]}]}
+    monkeypatch.setattr(window.home_sync, "load_library",
+                        lambda version="": window.home_sync.library_loaded.emit(data))
+    monkeypatch.setattr(window.home_sync, "tick", lambda: None)
+    copied = []
+    monkeypatch.setattr(window.home_sync, "copy_here", copied.append)
+    window.home_button.click()
+    app.processEvents()
+    page = window.home_page
+    assert window.body.currentWidget() is page and window.home_button.isChecked()
+    assert window.library_tabs[("library", "music")].isChecked()
+    assert all(b.isHidden() for b in window.view_buttons)
+    assert page.filter.rowCount() == 2 and "Example Server" in page.detail.text()
+    window.grab()
+    window._pick_library_tab(("library", "movie"))
+    assert window.body.currentWidget() is page and page.filter.rowCount() == 1
+    assert window.library_tabs[("library", "movie")].isChecked()
+    window._pick_library_tab(("library", "music"))
+    window.search.setText("only at")
+    assert page.filter.rowCount() == 1
+    window.search.setText("")
+    missing = next(page.lists.topLevelItem(i) for i in range(page.lists.topLevelItemCount())
+                   if page.lists.topLevelItem(i).data(0, 256) == LIST_MISSING)
+    page._list_chosen(missing)
+    assert page.filter.rowCount() == 1
+    page.table.selectAll()
+    page._copy_selected()
+    assert copied == [[{"id": "2222222222222222", "name": "Only at Home"}]]
+    window.grab()
+    # Home again (or My Library on the page) goes back.
+    window.home_button.click()
+    app.processEvents()
+    assert window.body.currentWidget() is window.splitter and not window.home_button.isChecked()
+    assert not window.view_buttons[0].isHidden()
+
+    # Right-click: send a song that is only here; delete one from the Home Library.
+    tracks = library.load_tracks(conn, media_kind="music")
+    menu = window._song_menu(tracks, tracks[0], "x", lambda: None)
+    texts = [a.text() for a in menu.actions() if a.text()]
+    assert "Send to Home Library" in texts and "Delete from Home Library…" in texts
+    menu.deleteLater()
+    synced = []
+    monkeypatch.setattr(window.home_sync, "sync_now", lambda: synced.append(1))
+    window._send_to_home([mine[1]], then_delete=True)
+    assert library.load_track(conn, mine[1])["home_send"] == 2 and synced
+    window._refresh_home_column([mine[1]])
+    assert window.model.data(window.model.index(window.model.row_of(mine[1]), home)) == "↑"
+
+    # Forgetting the Home Library: everything about it goes again.
+    window.home_sync.forget()
+    app.processEvents()
+    assert window.home_button.isHidden() and window.table.isColumnHidden(home)
+    assert library.load_track(conn, mine[0])["home_id"] is None
+    assert pid
+
+
+def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
+    """The window connected to a real Home Library (core/home_library.py's
+    server, on this computer): Sync Now sends a new song and an edit, brings
+    back an edit made there, and Copy to My Library copies a song here."""
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    from luxtunes.core import home_library, library, network_prefs
+    from luxtunes.core.android import wifi
+    from luxtunes.ui import home_ui
+    from test_home_library import Window as Host, _song, free_ports, mp3
+
+    app = QApplication.instance()
+    conn = window.conn
+    monkeypatch.setattr(wifi, "is_local", lambda address: True)
+    monkeypatch.setattr(home_ui, "_on_home_network", lambda found: True)
+    mine = home_library.identity(tmp_path / "id-here")
+    monkeypatch.setattr(home_library, "identity", lambda folder=None: mine)
+    host_identity = wifi.identity(tmp_path / "id-home")
+    host = Host(tmp_path / "home.db", tmp_path / "HomeMedia", "home_share")
+    shared = mp3(tmp_path / "HomeMedia" / "Music" / "s1.mp3", name="Night Swim",
+                 artist="Example Band", album="Tides")
+    only_home = mp3(tmp_path / "HomeMedia" / "Music" / "s2.mp3", audio=b"\x02" * 417,
+                    name="Morning", artist="Example Band", album="Tides")
+    host.call(lambda c: (_song(c, "1111111111111111", shared),
+                         _song(c, "2222222222222222", only_home, name="Morning")))
+    here = mp3(tmp_path / "here" / "a.mp3", name="Night Swim", artist="Example Band",
+               album="Tides")
+    new = mp3(tmp_path / "here" / "b.mp3", audio=b"\x03" * 417, name="First Snow",
+              artist="Example Band", album="Winter")
+    a = _song(conn, "AAAAAAAAAAAAAAAA", here)
+    b = _song(conn, "BBBBBBBBBBBBBBBB", new, name="First Snow", album="Winter")
+
+    paired = {}
+    number = free_ports()
+    session = home_library.pairing_session(wifi.fingerprint(host_identity[2]), rounds=1000,
+                                           on_paired=lambda c: paired.update({c["id"]: c}))
+    pairing = home_library.pairing_server(session, "127.0.0.1", number, host_identity)
+    try:
+        found = home_library.pair("127.0.0.1", number, session.code, "c" * 32, "Desk", mine,
+                                  min_rounds=1000)
+    finally:
+        pairing.stop()
+    server = home_library.HomeServer(host.path, lambda: paired, "127.0.0.1", number, host.call,
+                                     lambda: str(tmp_path / "HomeMedia"),
+                                     identity_files=host_identity)
+    try:
+        network_prefs.set_allowed(conn, "home_connect", True)
+        home_library.set_server(conn, found)
+        home_library.link(conn, {a: "1111111111111111"}, [b], send=True, keep="",
+                          newest=home_library.Client(found).hello()["seq"])
+        library.update_track_fields(conn, a, {"genre": "Dream Pop"})          # sent there
+        host.call(lambda c: library.update_track_fields(c, 1, {"comments": "From home"}))
+        window._refresh_home_tab()
+
+        def wait(done):
+            deadline = time.monotonic() + 30
+            while not done() and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.02)
+            assert done()
+
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        assert library.load_track(conn, b)["home_id"] == "BBBBBBBBBBBBBBBB"
+        assert host.call(lambda c: c.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]) == 3
+        assert host.call(lambda c: library.load_track(c, 1)["genre"]) == "Dream Pop"
+        track = library.load_track(conn, a)
+        assert track["comments"] == "From home" and track["home_pending"] is None
+        assert "sent" in window.home_sync.last_result
+
+        window.home_sync.copy_here([{"id": "2222222222222222", "name": "Morning"}])
+        wait(lambda: not window.home_sync.copying)
+        copy = conn.execute("SELECT * FROM tracks WHERE home_id = '2222222222222222'").fetchone()
+        assert copy is not None and Path(copy["location"]).is_file()
+        assert window._home_have() >= {"1111111111111111", "2222222222222222"}
+    finally:
+        server.stop()

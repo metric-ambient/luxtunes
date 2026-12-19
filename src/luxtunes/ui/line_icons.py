@@ -69,6 +69,8 @@ SHAPES = {
     # A phone in the sidebar: a modern smartphone, all screen, with the short
     # bar along its bottom edge (not a phone with keys, or a landline).
     "smartphone": '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10.5 18.5h3"/>',
+    # The Home Library (top left, beside Devices): a house.
+    "home": '<path d="M3 11.5L12 4l9 7.5"/><path d="M5.5 9.5V20h5v-5.5h3V20h5V9.5"/>',
     "down": '<path d="M6 9l6 6 6-6"/>',
     "left": '<path d="M15 6l-6 6 6 6"/>',
     "right": '<path d="M9 6l6 6-6 6"/>',

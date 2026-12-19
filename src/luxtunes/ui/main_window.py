@@ -150,7 +150,7 @@ NEW_EPISODE_IDS_KEY = "podcasts/new_episode_ids"   # those episodes' track ids, 
 HEADER_LAYOUT_VERSION = 3  # 2: all columns added; 3: Album List columns
 # Columns added since layout version 3. They go at the end of COLUMNS (so a
 # layout saved before still lines up) and start hidden in such a layout.
-NEW_COLUMNS = ("featured_artist", "radio_opinion", "radio_from", "artists", "progress")
+NEW_COLUMNS = ("featured_artist", "radio_opinion", "radio_from", "artists", "progress", "home")
 PROGRESS_GROUPS = ("podcast", "audiobook")          # where Progress shows unless hidden
 
 VIEW_MODES = ("list", "album", "grid", "coverflow")
@@ -380,6 +380,16 @@ class MainWindow(QMainWindow):
         self.tv_streaming.tracks_changed.connect(self.model.update_track)
         self.tv_streaming.streaming_to.connect(self.device_strip.set_tvs)    # beside Devices
         self.tv_streaming.playlists_changed.connect(self.reload_library)
+        # Home Library: this library shared as one, or connected to one on another
+        # computer (core/home_library.py); nothing runs unless Preferences → Network says so.
+        from luxtunes.ui.home_ui import HomeSharing, HomeSync
+        self.home_sharing = HomeSharing(self.conn, self, self)
+        self.home_sync = HomeSync(self.conn, self.activity, self, self)
+        self.home_sync.changed.connect(self._refresh_home_tab)
+        self.home_sync.library_loaded.connect(self._home_library_loaded)
+        self.home_sync.library_failed.connect(self.home_page.show_problem)
+        self.home_sync.copied.connect(self._refresh_home_have)
+        self._refresh_home_tab()
         # Every connection to the internet shows in the status bar (core/net.py).
         from luxtunes.core import net
         self._net_relay = _NetRelay(self)
@@ -430,6 +440,15 @@ class MainWindow(QMainWindow):
         self.sidebar_toggle.setChecked(True)
         self.sidebar_toggle.setFixedSize(30, TopBarSizer.TAB_HEIGHT)   # as tall as the tabs
         left_row.addWidget(self.sidebar_toggle)
+        # Home: the Home Library on another computer (there only while this library
+        # is connected to one: Preferences → Network), left of Devices.
+        self._home_shown = False
+        self.home_button = LibraryTab(None, "Home")
+        self.home_button.setAcceptDrops(False)
+        self.home_button.setToolTip("Home Library: the songs kept on the computer at home")
+        self.home_button.clicked.connect(self._toggle_home)
+        self.home_button.hide()
+        left_row.addWidget(self.home_button)
         # Devices: the Devices screen (there while something is plugged in, or
         # Wi-Fi sync is on), then a button for each device when all of them
         # fit, or a device's sync or CD import in their place (activity.py).
@@ -532,7 +551,7 @@ class MainWindow(QMainWindow):
         self.top_sizer = TopBarSizer(toolbar, top_left, top_middle, top_right, bar,
                                      list(self.library_tabs.values()), self.view_buttons,
                                      self.search, self.search_button,
-                                     matching=[self.devices_button])
+                                     matching=[self.devices_button, self.home_button])
 
         # ---- Media bar along the bottom: the art and the playing song's name,
         # artist and album · playback and position · Up Next, Radio Mix, sleep,
@@ -927,6 +946,13 @@ class MainWindow(QMainWindow):
         self.body = QStackedWidget()
         self.body.addWidget(self.splitter)          # 0
         self.body.addWidget(self.video_panel)       # 1
+        from luxtunes.ui.home_page import HomePage
+        self.home_page = HomePage()
+        self.body.addWidget(self.home_page)         # 2: the Home Library (Home, top left)
+        self.home_page.back_requested.connect(self._leave_home)
+        self.home_page.copy_requested.connect(lambda items: self.home_sync.copy_here(items))
+        self.home_page.sync_requested.connect(lambda: self.home_sync.sync_now())
+        self.home_page.show_requested.connect(self._show_home_item)
         layout.addWidget(self.body, 1)
         layout.addWidget(self.media_bar)
         self.toolbar = toolbar
@@ -1401,6 +1427,8 @@ class MainWindow(QMainWindow):
         self._restore_scroll()
         if keep_drill is not None:
             self._reopen_grid_group(keep_drill, drill_scroll)
+        if self._home_shown:
+            self.search.setPlaceholderText("Search Home Library")
         self._update_summary()
         self._update_play_button()
 
@@ -1502,6 +1530,9 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: restore(40))       # up to about a second
 
     def _on_search(self, text):
+        if self._home_shown:
+            self.home_page.set_filter(text)       # filters the Home Library's items
+            return
         if self.views.currentWidget() is self.device_page:
             self.device_page.set_filter(text)    # filters the device tab shown
             return
@@ -1981,7 +2012,7 @@ class MainWindow(QMainWindow):
         if self._video_full_screen:
             self._toggle_video_full_screen()
         if self.showing_video():
-            self.body.setCurrentWidget(self.splitter)
+            self.body.setCurrentWidget(self.home_page if self._home_shown else self.splitter)
             self.table.setFocus()
 
     def _toggle_video_full_screen(self):
@@ -2042,6 +2073,7 @@ class MainWindow(QMainWindow):
                                                            on_width=2.4))
         self._set_sleep_icon()
         self.devices_button.setIcon(line_icons.tab_icon("smartphone", dim, chosen, 20))
+        self.home_button.setIcon(line_icons.tab_icon("home", dim, chosen, 20))
         self.device_strip.refresh_icons()
         self.messages_button.setIcon(line_icons.icon("up", dim, 12))
         self.up_next_button.setIcon(line_icons.toggle_icon("queue_music", dim, accent, 20,
@@ -2215,6 +2247,9 @@ class MainWindow(QMainWindow):
                                        header.visualIndex(ENABLED_COLUMN) + 1)
             self.table.setColumnHidden(i, not shown)
         self.table.setColumnHidden(ENABLED_COLUMN, not appearance(self.settings)["show_list_checkboxes"])
+        home = getattr(self, "home_sync", None)
+        if home is None or not home.linked():          # (⌂: only when linked with a Home Library)
+            self.table.setColumnHidden(COLUMN_INDEX["home"], True)
         self.table.set_album_mode(layout == "album")
 
     def _hide_new_columns(self, layout_key: str):
@@ -2597,11 +2632,16 @@ class MainWindow(QMainWindow):
         self._info_changed = True
         return error
 
-    def _update_file(self, track_id: int, artworks=UNCHANGED) -> str | None:
+    def _update_file(self, track_id: int, artworks=UNCHANGED,
+                     from_home: bool = False) -> str | None:
         """After an edit: write the changes into the file's tags, then (with
         "Keep LuxTunes Media folder organized" on) move/rename the file to
         match. Returns None, or what went wrong. The playing song's file waits
-        until it stops playing (see _start_tag_writes)."""
+        until it stops playing (see _start_tag_writes). from_home: the change
+        came from the Home Library (a new artwork is then not sent back)."""
+        if artworks is not UNCHANGED and not from_home:
+            from luxtunes.core import home_library
+            home_library.edited(self.conn, track_id, {home_library.ARTWORK})
         if track_id in self.player.busy_track_ids():
             self._deferred_tag_jobs.append((track_id, artworks))
             return None
@@ -2900,7 +2940,10 @@ class MainWindow(QMainWindow):
 
     def _show_preferences(self):
         dialog = PreferencesDialog(self.conn, self, self.settings)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        self.home_sharing.update_listening()         # (pairing happens in the dialog)
+        self._refresh_home_tab()
+        if accepted:
             self._apply_appearance()
             self.tv_streaming.update_listening()
             self.organize_action.setEnabled(organize.is_enabled(self.conn))
@@ -3771,7 +3814,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Auto Size All Columns", self._auto_size_all)
         menu.addSeparator()
         for i, column in sorted(enumerate(COLUMNS), key=lambda c: c[1].title.casefold()):
-            if i in FIXED_COLUMNS:
+            if i in FIXED_COLUMNS or (column.key == "home" and not self.home_sync.linked()):
                 continue
             action = menu.addAction(column.title)
             action.setCheckable(True)
@@ -3898,6 +3941,18 @@ class MainWindow(QMainWindow):
         menu.addMenu(self._show_in_playlist_menu(menu, clicked))
         menu.addSeparator()
 
+        if self.home_sync.linked() and self._current_source not in (SOURCE_RADIO,
+                                                                    SOURCE_RADIO_LIKES):
+            states = self._home_states([t.get("id") for t in tracks])
+            unsent = [i for i, state in states.items() if state == "here"]
+            on_home = [t for t in tracks if states.get(t.get("id")) == "home"]
+            if unsent:
+                menu.addAction("Send to Home Library", lambda: self._send_to_home(unsent))
+            if on_home:
+                menu.addAction("Delete from Home Library…",
+                               lambda: self._delete_from_home(on_home))
+            if unsent or on_home:
+                menu.addSeparator()
         if self._current_source not in (SOURCE_RADIO, SOURCE_RADIO_LIKES):
             delete = menu.addAction("Delete", lambda: self._delete_tracks(tracks))
             playlist = self._current_playlist()
@@ -4366,6 +4421,36 @@ class MainWindow(QMainWindow):
                 self.show_source(self._current_source)
             return
 
+        # Connected to a Home Library: songs not on it yet can be sent first.
+        if self.home_sync.linked():
+            states = self._home_states([t["id"] for t in tracks])
+            unsent = [t for t in tracks if states.get(t["id"]) in ("here", "sending")]
+            if unsent:
+                n = len(unsent)
+                box = QMessageBox(self)
+                box.setWindowTitle("LuxTunes")
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setText(f"{'One' if n == 1 else f'{n:,}'} of the selected items "
+                            f"{'is' if n == 1 else 'are'} not on the Home Library yet, only on "
+                            "this computer.")
+                box.setInformativeText("Send First sends them to the Home Library, then deletes "
+                                       "them here (their files go to the Trash).")
+                send_first = box.addButton("Send First", QMessageBox.ButtonRole.AcceptRole)
+                delete_now = box.addButton("Delete Now", QMessageBox.ButtonRole.DestructiveRole)
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.setDefaultButton(send_first)
+                box.exec()
+                if box.clickedButton() is send_first:
+                    self._send_to_home([t["id"] for t in unsent], then_delete=True)
+                    left = {t["id"] for t in unsent}
+                    tracks = [t for t in tracks if t["id"] not in left]
+                    if not tracks:
+                        return
+                    count = len(tracks)
+                    noun = "song" if count == 1 else "songs"
+                elif box.clickedButton() is not delete_now:
+                    return
+
         # Deleting from the library itself: confirm, then ask about the files.
         answer = QMessageBox.question(
             self, "LuxTunes",
@@ -4471,7 +4556,7 @@ class MainWindow(QMainWindow):
     def _update_view_buttons(self, *_):
         """List / Album List / Grid / Cover Flow do nothing on an iPod's or a
         CD's page, so they're hidden there (and their menu items greyed out)."""
-        on_songs = not self._showing_device_page()
+        on_songs = not self._showing_device_page() and not getattr(self, "_home_shown", False)
         for button in self.view_buttons:
             button.setVisible(on_songs)
         for action in self.view_actions.values():
@@ -6862,9 +6947,199 @@ class MainWindow(QMainWindow):
         if ok and name.strip() and name.strip() != old:
             self._on_device_renamed(source[1], name.strip())
 
+    # ---- The Home Library (Home, top left) -------------------------------------------
+    # Only while this library is connected to a Home Library (Preferences → Network):
+    # the Home tab, its page (home_page.py), and the ⌂ column.
+
+    def _refresh_home_tab(self):
+        wanted = self.home_sync.enabled()
+        if self.home_button.isHidden() == wanted:
+            self.home_button.setVisible(wanted)
+            self.top_sizer.fit()
+        if not wanted and self._home_shown:
+            self._leave_home()
+        self._restore_home_column()
+        if self._home_shown:
+            self._show_home_state()
+
+    def _restore_home_column(self):
+        """The ⌂ column: never there unless the songs here are linked with a
+        Home Library; shown the first time they are."""
+        index = COLUMN_INDEX["home"]
+        if not self.home_sync.linked():
+            self.table.setColumnHidden(index, True)
+        elif not self.settings.value("home_column_offered", False, type=bool):
+            self.settings.setValue("home_column_offered", True)
+            self._set_column_shown(index, True)
+
+    def _toggle_home(self):
+        if self._home_shown:
+            self._leave_home()
+        else:
+            self._show_home()
+
+    def _show_home(self):
+        if not self.home_sync.enabled() or self.showing_video():
+            self._update_library_tabs()
+            return
+        source = self._current_source
+        self._home_shown = True
+        self.home_page.set_section(source[1] if source and source[0] == "library" else "music")
+        self.body.setCurrentWidget(self.home_page)
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        self.search.setPlaceholderText("Search Home Library")
+        self.search.setEnabled(True)
+        self.search.show()
+        self.home_page.set_filter("")
+        self._update_view_buttons()
+        self._update_library_tabs()
+        self._show_home_state()
+        self.home_page.show_loading()
+        self.home_sync.load_library(self.home_page.version)
+        self.home_sync.tick()
+
+    def _leave_home(self, show: bool = True):
+        if not self._home_shown:
+            return
+        self._home_shown = False
+        self.body.setCurrentWidget(self.splitter)
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        self.model.set_filter("")
+        self._update_view_buttons()
+        if show:
+            self.show_source(self._current_source or SOURCE_MUSIC)
+        self._update_library_tabs()
+
+    def _show_home_state(self):
+        sync = self.home_sync
+        state = "Sending…" if sync.busy else sync.last_result
+        if sync.reachable is False:
+            state = "Cannot be reached right now"
+        if not sync.linked():
+            state = "Not linked yet: Edit → Preferences… → Network → Connect Again…"
+        self.home_page.set_state(sync.name(), state)
+
+    def _home_have(self) -> set[str]:
+        """The Home Library's items that are in the library here."""
+        have = set()
+        for pid, home_id in self.conn.execute("SELECT persistent_id, home_id FROM tracks"):
+            have.add(pid)
+            if home_id:
+                have.add(home_id)
+        return have
+
+    def _home_library_loaded(self, data: dict):
+        self.home_page.set_library(data, self._home_have())
+        self._show_home_state()
+
+    def _refresh_home_have(self):
+        if self.home_page.loaded:
+            self.home_page.set_have(self._home_have())
+
+    def _refresh_home_column(self, track_ids=None):
+        """Where songs are on the Home Library changed: the ⌂ column follows."""
+        if track_ids is None:
+            rows = self.conn.execute("SELECT id, home_id, home_send FROM tracks").fetchall()
+        else:
+            ids = list(track_ids)
+            rows = []
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                rows += self.conn.execute(
+                    f"SELECT id, home_id, home_send FROM tracks WHERE id IN "
+                    f"({','.join('?' * len(chunk))})", chunk).fetchall()
+        changes = {r[0]: {"home_id": r[1], "home_send": r[2], "_cells": None} for r in rows}
+        self.model.update_many(changes)
+        for window in self._playlist_windows:
+            window.model.update_many(changes)
+        self._refresh_home_have()
+        if self._home_shown:
+            self._show_home_state()
+
+    def _home_states(self, track_ids) -> dict[int, str]:
+        """{track id: "home", "sending", or "here"} (podcasts left out)."""
+        from luxtunes.core import home_library
+        found = {}
+        ids = [i for i in track_ids if i is not None]
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            for row in self.conn.execute(
+                    f"SELECT id, home_id, home_send, media_kind FROM tracks WHERE id IN "
+                    f"({','.join('?' * len(chunk))})", chunk):
+                if row["media_kind"] not in home_library.LEFT_OUT:
+                    found[row["id"]] = home_library.status(dict(row))
+        return found
+
+    def _send_to_home(self, track_ids: list[int], then_delete: bool = False):
+        with self.conn:
+            self.conn.executemany("UPDATE tracks SET home_send = ? WHERE id = ? AND "
+                                  "home_id IS NULL",
+                                  [(2 if then_delete else 1, i) for i in track_ids])
+        self._refresh_home_column(track_ids)
+        self.home_sync.sync_now()
+
+    def _delete_from_home(self, tracks: list[dict]):
+        count = len(tracks)
+        answer = QMessageBox.question(
+            self, "Delete from Home Library",
+            f"Delete {'this item' if count == 1 else f'these {count:,} items'} from the Home "
+            f"Library? {'Its file goes' if count == 1 else 'Their files go'} to the Trash on "
+            "that computer. The copy on this computer stays.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        fresh = [dict(r) for r in (self.conn.execute(
+            "SELECT id, name, home_id FROM tracks WHERE id = ?", (t["id"],)).fetchone()
+            for t in tracks) if r is not None]
+        self.home_sync.delete_from_home(fresh)
+
+    def _delete_after_sending(self, track_id: int):
+        """A song marked Send First reached the Home Library: deleted here now
+        (its file to the Trash)."""
+        track = library.load_track(self.conn, track_id)
+        if track is None:
+            return
+        self.player.forget_tracks({track_id})
+        failure = trash.move_to_trash(track.get("location"))
+        if failure is not None and failure[0] != trash.MISSING:
+            log.warning("Home Library: kept %s here: %s", track.get("location"), failure)
+            return
+        library.delete_tracks(self.conn, [track_id])
+        if not getattr(self, "_home_reload_pending", False):
+            self._home_reload_pending = True
+
+            def reload():
+                self._home_reload_pending = False
+                self.reload_library()
+            QTimer.singleShot(1500, reload)
+
+    def _show_home_item(self, item: str):
+        """Show in My Library: the song here that is that Home Library item."""
+        row = self.conn.execute("SELECT id FROM tracks WHERE upper(home_id) = ? OR "
+                                "upper(persistent_id) = ? LIMIT 1",
+                                (item.upper(), item.upper())).fetchone()
+        self._leave_home(show=False)
+        track = library.load_track(self.conn, row[0]) if row is not None else None
+        if track is None:
+            self.show_source(self._current_source or SOURCE_MUSIC)
+            return
+        self._pick_library_tab(("library", track.get("media_kind") or "music"))
+        self._select_track(track, QAbstractItemView.ScrollHint.PositionAtCenter)
+
     # ---- The library tabs (top left) ------------------------------------------------
 
     def _pick_library_tab(self, source):
+        if self._home_shown:
+            if source and source[0] == "library":     # the Home Library's own Music, Movies...
+                self.home_page.set_section(source[1])
+                self._update_library_tabs()
+                return
+            self._leave_home(show=False)
         if not self.sidebar.select_source(source):
             self.show_source(source)
         self._update_library_tabs()
@@ -6873,6 +7148,19 @@ class MainWindow(QMainWindow):
         """The tabs, Devices, Up Next and Radio Mix show which screen is on show,
         and the header says what it is."""
         current = self._current_source
+        if getattr(self, "_home_shown", False):
+            current = ("library", self.home_page.filter.section)
+            for source, tab in self.library_tabs.items():
+                tab.setChecked(source == current)
+            self.home_button.setChecked(True)
+            self.device_strip.set_current(None)
+            self.devices_button.setChecked(False)
+            self.up_next_button.setChecked(False)
+            self.radio_button.setChecked(False)
+            self.top_bar.update()
+            return
+        if hasattr(self, "home_button"):
+            self.home_button.setChecked(False)
         for source, tab in self.library_tabs.items():
             tab.setChecked(source == current)
         if hasattr(self, "devices_button"):
@@ -7738,6 +8026,8 @@ class MainWindow(QMainWindow):
         self._device_timer.stop()            # no more looking for iPods and CDs
         self.network_page.shut_down()             # no more searching for phones
         self.tv_streaming.shut_down()             # TVs: no more streaming
+        self.home_sharing.shut_down()             # the Home Library: no more listening
+        self.home_sync.shut_down()                # nor sending to one
         from luxtunes.core.android import wifi
         wifi.disconnect_all()                # phones over Wi-Fi: goodbye
         self._ipod_check_queue.clear()

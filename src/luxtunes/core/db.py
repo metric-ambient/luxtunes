@@ -23,7 +23,7 @@ from pathlib import Path
 from luxtunes.core.paths import data_home
 
 # Bump this when the schema changes, and add a step to _migrate().
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_info (
@@ -385,8 +385,30 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 version   INTEGER NOT NULL,
                 file_size INTEGER
             )""")
+    if version < 20:
+        # Home Library (core/home_library.py). On a computer connected to one:
+        # the item a song is on the Home Library (home_id), whether it is
+        # waiting to be sent there (home_send: 1, or 2 to delete it here once
+        # sent), and its details edited here and not yet sent (home_pending, a
+        # JSON list). On both: what identifies the song's sound (audio_key,
+        # with the file size and time it was worked out from), to find the
+        # same song on both sides. On the computer sharing it: every change
+        # made to a song, in order, for the connected computers to catch up on.
+        have = {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}
+        for column in ("home_id TEXT", "home_send INTEGER NOT NULL DEFAULT 0",
+                       "home_pending TEXT", "audio_key TEXT", "audio_key_stamp TEXT"):
+            if column.split()[0] not in have:
+                conn.execute(f"ALTER TABLE tracks ADD COLUMN {column}")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_home ON tracks (home_id)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS home_changes (
+                seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+                persistent_id TEXT NOT NULL,
+                fields        TEXT NOT NULL,      -- JSON list; ["deleted"] when it went
+                at            TEXT
+            )""")
     # Future schema changes go here:
-    # if version < 20:
+    # if version < 21:
     #     conn.execute("ALTER TABLE tracks ADD COLUMN ...")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

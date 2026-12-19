@@ -1,0 +1,461 @@
+"""The Home tab's page (core/home_library.py): the Home Library's items,
+browsed like the library here, with its own column of lists on the left.
+
+  - A band across the top says it is the Home Library (in its own color, so
+    it is never mistaken for the library here), with Sync Now and Copy to My
+    Library.
+  - The lists: My Library (click to go back; drop items on it to copy them
+    here), All, Recently Added, Not in My Library, and the Home Library's
+    playlists.
+  - The Music, Movies, TV Shows, Podcasts, and Audiobooks tabs choose which
+    kind of item is shown (set_section), and the search box filters it.
+  - Items that are in the library here already are greyed, with a check.
+
+Items are only listed and copied here: they are not played from the Home
+Library.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QMimeData,
+    QModelIndex,
+    QSortFilterProxyModel,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSplitter,
+    QTableView,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from luxtunes.ui import formatting
+
+HOME_COLOR = "#3FB6C8"           # the Home Library's band
+ITEMS_MIME = "application/x-luxtunes-home-items"
+RECENT_DAYS = 30
+
+COLUMNS = (("have", "✓", 28), ("name", "Name", 280), ("total_time", "Time", 55),
+           ("artist", "Artist", 180), ("album", "Album", 230), ("genre", "Genre", 100),
+           ("year", "Year", 50), ("date_added", "Date Added", 130))
+LIST_ALL, LIST_RECENT, LIST_MISSING, LIST_MINE = "all", "recent", "missing", "mine"
+
+
+class HomeModel(QAbstractTableModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.items: list[dict] = []
+        self.have: set[str] = set()
+
+    def set_items(self, items: list[dict], have: set[str]):
+        self.beginResetModel()
+        self.items = items
+        self.have = {h.upper() for h in have}
+        self.endResetModel()
+
+    def set_have(self, have: set[str]):
+        self.have = {h.upper() for h in have}
+        if self.items:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.items) - 1,
+                                                               len(COLUMNS) - 1))
+
+    def has(self, item: dict) -> bool:
+        return item["id"].upper() in self.have
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.items)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return COLUMNS[section][1]
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.ToolTipRole \
+                and section == 0:
+            return "In My Library"
+        return None
+
+    def flags(self, index):
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | \
+            Qt.ItemFlag.ItemIsDragEnabled
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        item = self.items[index.row()]
+        key = COLUMNS[index.column()][0]
+        if role == Qt.ItemDataRole.DisplayRole:
+            if key == "have":
+                return "✓" if self.has(item) else ""
+            if key == "name":
+                return item.get("name") or ""
+            if key == "total_time":
+                return formatting.format_duration(item.get("total_time"))
+            if key == "date_added":
+                return formatting.format_date(item.get("date_added"))
+            value = item.get(key)
+            return "" if value is None else str(value)
+        if role == Qt.ItemDataRole.ForegroundRole and self.has(item):
+            color = QColor(self.parent().palette().color(self.parent().foregroundRole())) \
+                if self.parent() is not None else QColor("#888888")
+            color.setAlpha(120)
+            return color
+        if role == Qt.ItemDataRole.ForegroundRole and key == "have":
+            return QColor(HOME_COLOR)
+        if role == Qt.ItemDataRole.TextAlignmentRole and key in ("total_time", "year"):
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.ToolTipRole and key == "have" and self.has(item):
+            return "In My Library"
+        if role == Qt.ItemDataRole.UserRole:
+            return item
+        return None
+
+    def sort_value(self, row: int, column: int):
+        item = self.items[row]
+        key = COLUMNS[column][0]
+        if key == "have":
+            return (0 if self.has(item) else 1,) + formatting.sort_key("artist")(item)
+        return formatting.sort_key(key)(item)
+
+    def mimeTypes(self):
+        return [ITEMS_MIME]
+
+    def mimeData(self, indexes):
+        rows = sorted({i.row() for i in indexes})
+        data = QMimeData()
+        data.setData(ITEMS_MIME, json.dumps([{"id": self.items[r]["id"],
+                                              "name": self.items[r].get("name")}
+                                             for r in rows]).encode("utf-8"))
+        return data
+
+
+class HomeFilter(QSortFilterProxyModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.section = "music"
+        self.listing = LIST_ALL
+        self.playlist: set[str] | None = None
+        self.text = ""
+        self.recent_since = ""
+
+    def set_rules(self, **rules):
+        for key, value in rules.items():
+            setattr(self, key, value)
+        self.invalidate()
+
+    def filterAcceptsRow(self, row, parent):
+        model: HomeModel = self.sourceModel()
+        item = model.items[row]
+        if self.playlist is not None:
+            if item["id"] not in self.playlist:
+                return False
+        elif (item.get("media_kind") or "music") != self.section:
+            return False
+        if self.listing == LIST_MISSING and model.has(item):
+            return False
+        if self.listing == LIST_RECENT and (item.get("date_added") or "") < self.recent_since:
+            return False
+        if self.text:
+            words = self.text.casefold().split()
+            found = " ".join(str(item.get(k) or "") for k in formatting.SEARCH_FIELDS).casefold()
+            if not all(w in found for w in words):
+                return False
+        return True
+
+    def lessThan(self, left, right):
+        model: HomeModel = self.sourceModel()
+        return model.sort_value(left.row(), left.column()) < \
+            model.sort_value(right.row(), right.column())
+
+
+class _Lists(QTreeWidget):
+    """The Home page's lists. Items dropped on My Library are copied here."""
+
+    dropped = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("sidebar")
+        self.setHeaderHidden(True)
+        self.setRootIsDecorated(False)
+        self.setIndentation(10)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+
+    def _mine_at(self, pos) -> bool:
+        item = self.itemAt(pos)
+        return item is not None and item.data(0, Qt.ItemDataRole.UserRole) == LIST_MINE
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(ITEMS_MIME):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasFormat(ITEMS_MIME) and self._mine_at(event.position().toPoint()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if not (event.mimeData().hasFormat(ITEMS_MIME) and
+                self._mine_at(event.position().toPoint())):
+            event.ignore()
+            return
+        try:
+            items = json.loads(bytes(event.mimeData().data(ITEMS_MIME)).decode("utf-8"))
+        except ValueError:
+            items = []
+        event.acceptProposedAction()
+        if items:
+            self.dropped.emit(items)
+
+
+class HomePage(QWidget):
+    """See the module's docstring."""
+
+    back_requested = Signal()
+    copy_requested = Signal(list)           # [{"id", "name"}]
+    sync_requested = Signal()
+    reload_requested = Signal()
+    show_requested = Signal(str)            # an item that is in My Library already
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.version = ""
+        self.playlists: list[dict] = []
+        self.loaded = False
+        self.name, self.state = "", ""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.band = QWidget()
+        self.band.setObjectName("homeBand")
+        self.band.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.band.setStyleSheet(
+            f"QWidget#homeBand {{ background: rgba(63, 182, 200, 56); "
+            f"border-bottom: 1px solid {HOME_COLOR}; }}")
+        band = QHBoxLayout(self.band)
+        band.setContentsMargins(12, 6, 12, 6)
+        band.setSpacing(12)
+        self.title = QLabel("⌂ Home Library")
+        font = self.title.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.1)
+        self.title.setFont(font)
+        self.detail = QLabel()
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.sync_button = QPushButton("Sync Now")
+        self.sync_button.setToolTip("Send what waits to be sent, and bring back edits made on "
+                                    "other computers.")
+        self.sync_button.clicked.connect(self.sync_requested)
+        self.copy_button = QPushButton("Copy to My Library")
+        self.copy_button.setToolTip("Copy the selected items to this computer.")
+        self.copy_button.clicked.connect(self._copy_selected)
+        band.addWidget(self.title)
+        band.addWidget(self.detail, 1)
+        band.addWidget(self.sync_button)
+        band.addWidget(self.copy_button)
+        outer.addWidget(self.band)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setHandleWidth(1)
+        self.lists = _Lists()
+        self.lists.itemClicked.connect(self._list_chosen)
+        self.lists.dropped.connect(self.copy_requested)
+        split.addWidget(self.lists)
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+        self.model = HomeModel(self)
+        self.filter = HomeFilter(self)
+        self.filter.setSourceModel(self.model)
+        self.table = QTableView()
+        self.table.setObjectName("tracks")
+        self.table.setModel(self.filter)
+        self.table.setSortingEnabled(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setDragEnabled(True)
+        self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(19)
+        header = self.table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setStretchLastSection(True)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        for i, (_key, _title, width) in enumerate(COLUMNS):
+            self.table.setColumnWidth(i, width)
+        header.setSortIndicator(3, Qt.SortOrder.AscendingOrder)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._menu)
+        self.table.doubleClicked.connect(lambda _index: self._copy_selected())
+        right_layout.addWidget(self.table, 1)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.note.setContentsMargins(40, 40, 40, 40)
+        self.note.hide()
+        right_layout.addWidget(self.note)
+        split.addWidget(right)
+        split.setStretchFactor(1, 1)
+        split.setSizes([215, 1000])
+        outer.addWidget(split, 1)
+        self._build_lists()
+
+    # ---- What is shown ---------------------------------------------------------------
+
+    def _build_lists(self, chosen: str | None = None):
+        self.lists.clear()
+        mine = QTreeWidgetItem(["My Library"])
+        mine.setData(0, Qt.ItemDataRole.UserRole, LIST_MINE)
+        mine.setToolTip(0, "Back to the library on this computer. Drop items here to copy them.")
+        self.lists.addTopLevelItem(mine)
+        heading = QTreeWidgetItem(["HOME LIBRARY"])
+        heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        self.lists.addTopLevelItem(heading)
+        for key, label in ((LIST_ALL, "All"), (LIST_RECENT, "Recently Added"),
+                           (LIST_MISSING, "Not in My Library")):
+            item = QTreeWidgetItem([label])
+            item.setData(0, Qt.ItemDataRole.UserRole, key)
+            self.lists.addTopLevelItem(item)
+            if key == (chosen or LIST_ALL):
+                item.setSelected(True)
+                self.lists.setCurrentItem(item)
+        if self.playlists:
+            heading = QTreeWidgetItem(["PLAYLISTS"])
+            heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.lists.addTopLevelItem(heading)
+            for playlist in self.playlists:
+                item = QTreeWidgetItem([playlist["name"]])
+                item.setData(0, Qt.ItemDataRole.UserRole, f"playlist:{playlist['id']}")
+                self.lists.addTopLevelItem(item)
+                if chosen == f"playlist:{playlist['id']}":
+                    item.setSelected(True)
+                    self.lists.setCurrentItem(item)
+
+    def _list_chosen(self, item: QTreeWidgetItem):
+        key = item.data(0, Qt.ItemDataRole.UserRole)
+        if key == LIST_MINE:
+            self.back_requested.emit()
+            return
+        if not key:
+            return
+        if key.startswith("playlist:"):
+            found = next((p for p in self.playlists if p["id"] == key[9:]), None)
+            self.filter.set_rules(listing=LIST_ALL,
+                                  playlist=set(found["items"]) if found else set())
+        else:
+            since = (datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+            self.filter.set_rules(listing=key, playlist=None, recent_since=since)
+        self._chosen = key
+        self._show_count()
+
+    def set_section(self, kind: str):
+        """The library tab chosen at the top: Music, Movies, ..."""
+        self.filter.set_rules(section=kind, playlist=None)
+        if getattr(self, "_chosen", LIST_ALL).startswith("playlist:"):
+            self._chosen = LIST_ALL
+            self._build_lists(LIST_ALL)
+        self._show_count()
+
+    def set_filter(self, text: str):
+        self.filter.set_rules(text=text or "")
+        self._show_count()
+
+    def set_have(self, have: set[str]):
+        self.model.set_have(have)
+        self.filter.invalidate()
+        self._show_count()
+
+    def set_library(self, data: dict, have: set[str]):
+        """The Home Library's list (as Client.library gives it)."""
+        self.loaded = True
+        self.note.hide()
+        self.table.show()
+        if data.get("unchanged"):
+            self.set_have(have)
+            return
+        self.version = data.get("version", "")
+        self.playlists = data.get("playlists") or []
+        chosen = getattr(self, "_chosen", LIST_ALL)
+        self.model.set_items(data.get("items") or [], have)
+        self._build_lists(chosen)
+        self._show_count()
+
+    def show_loading(self):
+        if not self.loaded:
+            self.table.hide()
+            self.note.setText("Reading the Home Library's list…")
+            self.note.show()
+
+    def show_problem(self, text: str):
+        if not self.loaded:
+            self.table.hide()
+            self.note.setText(text)
+            self.note.show()
+        self.state = "Cannot be reached right now"
+        self._show_count()
+
+    def set_state(self, name: str, state: str):
+        """The Home Library's name, and what the last sync did (or "Sending…")."""
+        self.name, self.state = name, state
+        self._show_count()
+
+    def _show_count(self):
+        parts = [self.name] if self.name else []
+        if self.loaded:
+            parts.append(f"{len(self.model.items):,} items, {self.filter.rowCount():,} shown")
+        if self.state:
+            parts.append(self.state)
+        self.detail.setText(" · ".join(parts))
+
+    # ---- Copying ----------------------------------------------------------------------
+
+    def selected_items(self) -> list[dict]:
+        rows = sorted({self.filter.mapToSource(i).row()
+                       for i in self.table.selectionModel().selectedRows()})
+        return [self.model.items[r] for r in rows]
+
+    def _copy_selected(self):
+        wanted = [{"id": i["id"], "name": i.get("name")} for i in self.selected_items()
+                  if not self.model.has(i)]
+        if wanted:
+            self.copy_requested.emit(wanted)
+
+    def _menu(self, pos):
+        items = self.selected_items()
+        if not items:
+            return
+        menu = QMenu(self)
+        missing = [i for i in items if not self.model.has(i)]
+        copy = menu.addAction(f"Copy to My Library ({len(missing)})" if len(missing) > 1
+                              else "Copy to My Library", self._copy_selected)
+        copy.setEnabled(bool(missing))
+        if len(items) == 1 and self.model.has(items[0]):
+            menu.addAction("Show in My Library",
+                           lambda: self.show_requested.emit(items[0]["id"]))
+        menu.exec(self.table.viewport().mapToGlobal(pos))

@@ -338,6 +338,15 @@ def apply_move(conn: sqlite3.Connection, move: Move, root: Path | None = None) -
         raise OrganizeError(error.strerror or str(error)) from error
     library.set_location(conn, move.track_id, str(target))
     log.info("organized %r: %s -> %s", move.name, source, target)
+    # Timed lyrics LuxTunes wrote beside the song (core/home_library.py) go with it.
+    lyrics_file = source.with_suffix(".lrc")
+    if lyrics_file.is_file() and source.suffix.lower() != ".lrc":
+        moved = target.with_suffix(".lrc")
+        if not moved.exists():
+            try:
+                shutil.move(str(lyrics_file), str(moved))
+            except OSError as error:
+                log.warning("couldn't move %s with its song: %s", lyrics_file, error)
     if source.parent != target.parent:
         _remove_empty_folders(source.parent, root)
 

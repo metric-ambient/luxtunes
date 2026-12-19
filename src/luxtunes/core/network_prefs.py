@@ -18,6 +18,13 @@ says when it connects, and the request is logged).
   tv_streaming      let TVs paired with a one-time code play the library over the
                     local network (LuxTunes listens while it is open; only TVs,
                     never phones: core/tv_streaming.py)
+  home_share        share this library as the Home Library: computers paired with a
+                    one-time code send it the songs they add and the details they
+                    edit, and get each other's edits (LuxTunes listens while it is
+                    open: core/home_library.py)
+  home_connect      connect this library to a Home Library on another computer
+                    (paired with a one-time code): songs added here are sent there,
+                    edits go both ways, and its songs can be copied here
 
 Kept in the library's own settings, so they stay with your library.
 """
@@ -37,8 +44,12 @@ FEATURES = {
     "podcasts_startup": "Refresh podcasts when LuxTunes starts",
     "wifi_sync": "Sync phones over Wi-Fi",
     "tv_streaming": "Stream to TVs on your network",
+    "home_share": "Share this library as the Home Library",
+    "home_connect": "Connect to a Home Library",
 }
-LOCAL = {"wifi_sync", "tv_streaming"}       # on your own network only, never the internet
+LOCAL = {"wifi_sync", "tv_streaming", "home_share", "home_connect"}   # never the internet
+# Only one of these at a time: a library is the Home Library, or connected to one.
+EITHER = ("home_share", "home_connect")
 
 # What each one sends, and to whom (shown when you turn it on).
 SENDS = {
@@ -59,6 +70,12 @@ SENDS = {
                  "while LuxTunes is open.",
     "tv_streaming": "Lets a TV paired with Pair a TV… play your library from the\n"
                     "LuxTunes TV app while LuxTunes is open.",
+    "home_share": "Lets computers paired with Pair a Computer… send this library the songs\n"
+                  "they add and the details they edit, and copy its songs, while LuxTunes\n"
+                  "is open. Use it on the computer that keeps every song.",
+    "home_connect": "Sends the songs you add and the details you edit to the Home Library\n"
+                    "on another computer at home, and brings back edits made there.\n"
+                    "It checks every 15 minutes while you are on your home network.",
 }
 
 
@@ -74,6 +91,10 @@ def set_allowed(conn: sqlite3.Connection, feature: str, on: bool) -> None:
     if feature not in FEATURES:
         raise ValueError(f"not a network feature: {feature}")
     set_setting(conn, f"network.{feature}", "1" if on else None)
+    if on and feature in EITHER:
+        for other in EITHER:
+            if other != feature:
+                set_setting(conn, f"network.{other}", None)
     if feature == "podcasts" and not on:
         set_setting(conn, "network.podcasts_startup", None)
 

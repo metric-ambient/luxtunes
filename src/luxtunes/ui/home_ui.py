@@ -1,0 +1,1095 @@
+"""The Home Library's window parts (core/home_library.py):
+
+  HomeSharing        on the computer sharing its library as the Home Library:
+                     keeps the server running while sharing is on, a computer
+                     is paired, and this computer is on the network where one
+                     was paired. Everything the paired computers change in
+                     the library is done here, on the window's thread.
+  HomeSync           on a computer connected to a Home Library: sends the songs
+                     added here and the details edited here, and catches up on
+                     edits made elsewhere (when something waits to be sent,
+                     and every 15 minutes, while on the home network); copies
+                     songs from the Home Library; reads its song list for the
+                     Home tab. The network part runs on threads of its own.
+  PairComputerDialog Pair a Computer…: this computer's address and a one-time
+                     code, until a computer pairs or the code expires.
+  ConnectDialog      Connect to a Home Library…: its address and code, then
+  LinkDialog         finding the songs that are on both sides, and linking them.
+  HomeSettings       the paired computers, or the Home Library connected to,
+                     on Preferences → Network.
+
+Nothing here runs unless Share this library as the Home Library or Connect
+to a Home Library is turned on in Preferences → Network.
+
+The texts avoid contractions: they are directions to follow exactly.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import logging
+import queue
+import threading
+import time
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QLineEdit,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from luxtunes.core import home_library, library, network_prefs, organize, tv_streaming
+from luxtunes.core.android import pairing as phone_pairing
+from luxtunes.core.android import wifi
+
+log = logging.getLogger(__name__)
+
+LOOK_EVERY = 5000                 # ms between looks at the network (sharing)
+TICK = 30_000                     # ms between looks for something to send (connected)
+CATCH_UP_EVERY = 15 * 60          # seconds between catching up on edits made elsewhere
+CALL_TIME = 300                   # seconds the server waits for the window
+
+
+def _on_home_network(found: dict | None) -> bool:
+    if not found:
+        return False
+    address = wifi.local_address()
+    return bool(address) and (not found.get("network") or wifi.on_network(address,
+                                                                          found["network"]))
+
+
+class _Poster(QObject):
+    """Runs a function on the window's thread, from any thread."""
+
+    run = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.run.connect(self._run)
+
+    @staticmethod
+    def _run(function):
+        try:
+            function()
+        except Exception:
+            log.exception("Home Library: a step on the window's thread failed")
+
+
+# ---- Sharing ----------------------------------------------------------------------------------
+
+class HomeSharing(QObject):
+    """See the module's docstring. window: the main window (its _update_file,
+    _after_edit, and reload_library show what the computers changed)."""
+
+    _wake = Signal()
+
+    def __init__(self, conn, window=None, parent=None):
+        super().__init__(parent)
+        self.conn = conn
+        self.window = window
+        self.server = None
+        self.problem = ""
+        self._db_path = conn.execute("PRAGMA database_list").fetchone()[2]
+        self._paired: dict = {}
+        self._library = ""
+        self._calls: queue.Queue = queue.Queue()
+        self._reload_pending = False
+        self._lrc_stop = threading.Event()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.update_listening)
+        self._timer.start(LOOK_EVERY)
+        self._wake.connect(self._take_calls)
+        self.update_listening()
+
+    def update_listening(self):
+        if self.conn is None:
+            return
+        allowed = home_library.sharing(self.conn)
+        self._paired = home_library.computers(self.conn) if allowed else {}
+        self._library = library.library_name(self.conn)
+        address = wifi.local_address() if allowed and self._paired else None
+        on_network = any(wifi.on_network(address, n) for n in home_library.networks(self.conn))
+        want = bool(allowed and self._paired and address and on_network)
+        if self.server is not None and (not want or self.server.address != address):
+            self.stop()
+        if want and self.server is None:
+            try:
+                self.server = home_library.HomeServer(
+                    self._db_path, lambda: self._paired, address, home_library.port(self.conn),
+                    self.call, library_name=lambda: self._library)
+                self.problem = ""
+                self._write_lrc_once()
+            except (tv_streaming.TvError, wifi.WifiError, OSError) as error:
+                if str(error) != self.problem:
+                    log.warning("Home Library: %s", error)
+                self.problem = str(error)
+
+    def _write_lrc_once(self):
+        """Timed lyrics beside every song, once (later ones as they change)."""
+        from luxtunes.core.db import get_setting, set_setting
+        if get_setting(self.conn, home_library.LRC_SETTING):
+            return
+        set_setting(self.conn, home_library.LRC_SETTING, "1")
+        threading.Thread(target=home_library.write_all_lrc, args=(self._db_path, self._lrc_stop),
+                         daemon=True, name="Home Library lyrics").start()
+
+    # -- from the server's threads --
+    def call(self, function, *args):
+        """Run function(conn, *args) on the window's thread; wait for it."""
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        self._calls.put((function, args, future))
+        self._wake.emit()
+        try:
+            return future.result(timeout=CALL_TIME)
+        except concurrent.futures.TimeoutError:
+            raise home_library.HomeError("LuxTunes on the Home Library is busy. Try again "
+                                         "later.") from None
+
+    # -- on the window's thread --
+    def _take_calls(self):
+        while True:
+            try:
+                function, args, future = self._calls.get_nowait()
+            except queue.Empty:
+                break
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(self._run(function, args))
+            except BaseException as error:          # (handed to the server's thread)
+                future.set_exception(error)
+
+    def _run(self, function, args):
+        if function is home_library.apply_edit:
+            track_id = home_library.apply_edit(self.conn, *args, write_file=self._write_file)
+            if track_id is not None and self.window is not None:
+                self.window._after_edit(track_id)
+            return track_id
+        if function is home_library.apply_delete:
+            done = home_library.apply_delete(self.conn, *args)
+            self._reload_soon()
+            return done
+        result = function(self.conn, *args)
+        if function is home_library.import_upload:
+            self._reload_soon()
+        return result
+
+    def _write_file(self, conn, track_id: int, artworks):
+        if self.window is not None:
+            self.window._update_file(track_id, artworks, from_home=True)
+        else:
+            home_library.default_write_file(conn, track_id, artworks)
+
+    def _reload_soon(self):
+        if self.window is None or self._reload_pending:
+            return
+        self._reload_pending = True
+
+        def reload():
+            self._reload_pending = False
+            self.window.reload_library()
+        QTimer.singleShot(1500, reload)
+
+    def forget(self, computer_id: str):
+        home_library.forget_computer(self.conn, computer_id)
+        self.update_listening()
+
+    def stop(self):
+        if self.server is not None:
+            self.server.stop()
+            self.server = None
+
+    def shut_down(self):
+        self._timer.stop()
+        self._lrc_stop.set()
+        self.stop()
+
+
+# ---- Connected -------------------------------------------------------------------------------
+
+class HomeSync(QObject):
+    """See the module's docstring. changed(): connected, linked, or busy
+    changed (the Home tab and page follow); library_loaded(dict): the Home
+    Library's song list; copied(): songs were copied here."""
+
+    changed = Signal()
+    library_loaded = Signal(dict)
+    library_failed = Signal(str)
+    copied = Signal()
+
+    def __init__(self, conn, activity, window=None, parent=None):
+        super().__init__(parent)
+        self.conn = conn
+        self.activity = activity
+        self.window = window
+        self.busy = False                   # sending or catching up
+        self.copying = False
+        self.last_result = ""               # what the last sync did (or why it could not)
+        self.reachable = None               # the Home Library answered last time (None: not tried)
+        self._wanted = False
+        self._last_catch_up = 0.0
+        self._stop = threading.Event()
+        self._copy_stop = threading.Event()
+        self._reload_after = False
+        self._poster = _Poster(self)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.tick)
+        self._timer.start(TICK)
+        activity.stop_requested.connect(self._stop_requested)
+        QTimer.singleShot(6000, self.tick)
+
+    def post(self, function, *args):
+        self._poster.run.emit(lambda: function(*args))
+
+    # -- state --
+    def enabled(self) -> bool:
+        return self.conn is not None and home_library.connected(self.conn) and \
+            home_library.server(self.conn) is not None
+
+    def linked(self) -> bool:
+        return self.enabled() and home_library.linked(self.conn)
+
+    def name(self) -> str:
+        found = home_library.server(self.conn) if self.conn is not None else None
+        return (found or {}).get("name") or "Home Library"
+
+    def _stop_requested(self, key: str):
+        if key == "home":
+            self._stop.set()
+            self.activity.set_stopping("home", "Stopping…")
+        elif key == "home_copy":
+            self._copy_stop.set()
+            self.activity.set_stopping("home_copy", "Stopping…")
+
+    # -- syncing --
+    def sync_now(self):
+        self._wanted = True
+        self.tick()
+
+    def tick(self):
+        if not self.linked() or self.busy:
+            return
+        found = home_library.server(self.conn)
+        if not _on_home_network(found):
+            return
+        new = home_library.mark_new_songs(self.conn)
+        if new and self.window is not None:
+            self.window._refresh_home_column()
+        due = time.monotonic() - self._last_catch_up > CATCH_UP_EVERY or not self._last_catch_up
+        if not (self._wanted or due or home_library.has_work(self.conn)):
+            return
+        self._wanted = False
+        work = home_library.plan(self.conn)
+        self.busy = True
+        self._stop.clear()
+        self.changed.emit()
+        threading.Thread(target=self._sync, args=(work, found), daemon=True,
+                         name="Home Library sync").start()
+
+    def _sync(self, work: dict, found: dict):
+        client = home_library.Client(found)
+        problems: list[str] = []
+        sent = edits = pulled = 0
+        started = False
+        try:
+            client.hello()
+            total = len(work["songs"]) + len(work["edits"])
+            if total:
+                started = True
+                self.post(self.activity.start_task, "home", "Home Library",
+                          "Sending…", "Stop sending to the Home Library")
+            done = 0
+            for edit in work["edits"]:
+                if self._stop.is_set():
+                    break
+                self.post(self.activity.update_count, "home",
+                          f"Sending changes to “{edit['name'] or 'Untitled'}”", done, total)
+                done += 1
+                artworks = None
+                if edit["artwork"]:
+                    artworks = home_library._artworks_of(edit["artwork"])
+                try:
+                    client.edit(edit["home_id"], edit["values"], artworks)
+                except home_library.RequestError as error:
+                    if error.answer.get("status") == 404:
+                        self.post(self._unlink, [edit["track_id"]])
+                    else:
+                        problems.append(f"{edit['name']}: {error}")
+                    continue
+                edits += 1
+                self.post(home_library.edit_sent, self.conn, edit["track_id"], edit["values"],
+                          artworks is not None)
+            for song in work["songs"]:
+                if self._stop.is_set():
+                    break
+                self.post(self.activity.update_count, "home",
+                          f"Sending “{song['name'] or 'Untitled'}”", done, total)
+                done += 1
+                if not song["path"]:
+                    problems.append(f"{song['name']}: its file could not be found")
+                    continue
+                info = dict(song["info"])
+                if not info.get("key"):
+                    info["key"] = home_library.audio_key(song["path"])
+                try:
+                    home_id = client.send_song(song["path"], info, stop=self._stop)
+                except home_library.RequestError as error:
+                    problems.append(f"{song['name']}: {error}")
+                    continue
+                sent += 1
+                self.post(self._song_sent, song["track_id"], home_id)
+            if not self._stop.is_set():
+                pulled = self._catch_up(client, work)
+            self.reachable = True
+        except home_library.HomeError as error:
+            if str(error) != "Stopped.":
+                problems.insert(0, str(error))
+                self.reachable = False
+        except Exception as error:                  # (never leave the window waiting)
+            log.exception("Home Library: the sync failed")
+            problems.insert(0, f"{type(error).__name__}: {error}")
+        self.post(self._sync_done, started, sent, edits, pulled, problems)
+
+    def _catch_up(self, client, work: dict) -> int:
+        after, full, changed = work["since"], work["full"], {}
+        while True:
+            news = client.changes(after)
+            full = full or bool(news.get("full"))
+            for pid, fields in (news.get("changes") or {}).items():
+                changed.setdefault(pid.upper(), set()).update(fields)
+            after = news.get("seq", after)
+            if not news.get("more"):
+                break
+        linked = {pid.upper(): track_id for pid, track_id in work["linked"].items()}
+        gone = [linked[p] for p, fields in changed.items()
+                if home_library.DELETED in fields and p in linked]
+        if gone:
+            self.post(self._unlink, gone)
+        wanted = list(linked) if full else [p for p, fields in changed.items()
+                                            if p in linked and home_library.DELETED not in fields]
+        count = 0
+        for start in range(0, len(wanted), home_library.MAX_DETAILS):
+            if self._stop.is_set():
+                return count
+            batch = wanted[start:start + home_library.MAX_DETAILS]
+            found = client.details(batch)
+            for pid in batch:
+                values = found.get(pid) or found.get(pid.lower())
+                if values is None:
+                    continue
+                artworks = None
+                if home_library.ARTWORK in changed.get(pid, ()):
+                    artworks = client.artwork(pid)
+                count += 1
+                self.post(self._pulled, linked[pid], values, artworks)
+        self.post(home_library.caught_up, self.conn, after, full)
+        self._last_catch_up = time.monotonic()
+        return count
+
+    # -- on the window's thread --
+    def _song_sent(self, track_id: int, home_id: str):
+        after = home_library.song_sent(self.conn, track_id, home_id)
+        if after == 2 and self.window is not None:
+            self.window._delete_after_sending(track_id)
+        elif self.window is not None:
+            self.window._refresh_home_column([track_id])
+
+    def _pulled(self, track_id: int, values: dict, artworks):
+        changes = home_library.apply_pulled(self.conn, track_id, values)
+        if self.window is None:
+            return
+        if artworks is not None:
+            self.window._update_file(track_id, artworks, from_home=True)
+        elif changes:
+            self.window._update_file(track_id, from_home=True)
+        if changes or artworks is not None:
+            self.window._after_edit(track_id)
+
+    def _unlink(self, track_ids: list[int]):
+        home_library.unlink(self.conn, track_ids)
+        if self.window is not None:
+            self.window._refresh_home_column(track_ids)
+
+    def _sync_done(self, started: bool, sent: int, edits: int, pulled: int, problems: list[str]):
+        self.busy = False
+        parts = []
+        if sent:
+            parts.append(f"{sent} song{'s' if sent != 1 else ''} sent")
+        if edits:
+            parts.append(f"{edits} change{'s' if edits != 1 else ''} sent")
+        if pulled:
+            parts.append(f"{pulled} song{'s' if pulled != 1 else ''} updated from the Home Library")
+        text = ", ".join(parts)
+        if problems:
+            log.warning("Home Library: %s", "; ".join(problems[:20]))
+            text = (text + ". " if text else "") + problems[0]
+        self.last_result = text
+        if started:
+            self.activity.finish_task("home", text or "Up to date with the Home Library.")
+        elif problems and not self.reachable:
+            pass                                     # (said on the Home tab's page)
+        if self.window is not None:
+            self.window._refresh_home_column()
+        self.changed.emit()
+
+    # -- reading the Home Library's songs (the Home tab) --
+    def load_library(self, version: str = ""):
+        found = home_library.server(self.conn)
+        if found is None:
+            return
+
+        def work():
+            try:
+                data = home_library.Client(found).library(version)
+                self.reachable = True
+                self.post(self.library_loaded.emit, data)
+            except home_library.HomeError as error:
+                self.reachable = False
+                self.post(self.library_failed.emit, str(error))
+        threading.Thread(target=work, daemon=True, name="Home Library list").start()
+
+    # -- copying songs here --
+    def copy_here(self, items: list[dict]):
+        """items: the Home Library's items ({"id", "name"}) to copy here."""
+        found = home_library.server(self.conn)
+        if found is None or not items:
+            return
+        if self.copying:
+            QMessageBox.information(self.window, "Copy to My Library",
+                                    "Songs are being copied already. Try again when that is "
+                                    "finished.")
+            return
+        self.copying = True
+        self._copy_stop.clear()
+        folder = organize.media_folder(self.conn) / home_library.INCOMING
+        self.activity.start_task("home_copy", "Copying from the Home Library", "Starting…",
+                                 "Stop copying")
+
+        def work():
+            client = home_library.Client(found)
+            problems, done = [], 0
+            for index, item in enumerate(items):
+                if self._copy_stop.is_set():
+                    break
+                name = item.get("name") or "Untitled"
+                self.post(self.activity.update_count, "home_copy", f"Copying “{name}”",
+                          index, len(items))
+                try:
+                    values = client.details([item["id"]]).get(item["id"], {})
+                    path = client.download(item["id"], folder, stop=self._copy_stop)
+                except home_library.HomeError as error:
+                    if str(error) == "Stopped.":
+                        break
+                    problems.append(f"{name}: {error}")
+                    if isinstance(error, home_library.RequestError):
+                        continue
+                    break
+                result = concurrent.futures.Future()
+                self.post(self._copied_one, path, item["id"], values, result)
+                try:
+                    result.result(timeout=CALL_TIME)
+                    done += 1
+                except Exception as error:
+                    problems.append(f"{name}: {error}")
+            self.post(self._copy_done, done, problems)
+        threading.Thread(target=work, daemon=True, name="Home Library copy").start()
+
+    def _copied_one(self, path, item: str, values: dict, result):
+        try:
+            result.set_result(home_library.copy_here(self.conn, path, item, values))
+        except Exception as error:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            result.set_exception(error)
+
+    def _copy_done(self, done: int, problems: list[str]):
+        self.copying = False
+        text = f"{done} item{'s' if done != 1 else ''} copied to My Library"
+        if problems:
+            log.warning("Home Library: copying: %s", "; ".join(problems[:20]))
+            text += f". {problems[0]}"
+        self.activity.finish_task("home_copy", text + ".")
+        if self.window is not None and done:
+            self.window.reload_library()
+        self.copied.emit()
+
+    # -- deleting from the Home Library --
+    def delete_from_home(self, tracks: list[dict]):
+        found = home_library.server(self.conn)
+        linked = [t for t in tracks if t.get("home_id")]
+        if found is None or not linked:
+            return
+
+        def work():
+            client = home_library.Client(found)
+            gone, problems = [], []
+            for track in linked:
+                try:
+                    client.delete(track["home_id"])
+                    gone.append(track["id"])
+                except home_library.RequestError as error:
+                    if error.answer.get("status") == 404:
+                        gone.append(track["id"])
+                    else:
+                        problems.append(f"{track.get('name')}: {error}")
+                except home_library.HomeError as error:
+                    problems.append(str(error))
+                    break
+            self.post(self._deleted_from_home, gone, problems)
+        threading.Thread(target=work, daemon=True, name="Home Library delete").start()
+
+    def _deleted_from_home(self, gone: list[int], problems: list[str]):
+        if gone:
+            self._unlink(gone)
+        if problems:
+            QMessageBox.warning(self.window, "Delete from Home Library",
+                                "Some items could not be deleted from the Home Library:\n\n"
+                                + "\n".join(problems[:10]))
+        elif gone and self.window is not None:
+            self.window._show_status_message(
+                f"{len(gone)} item{'s' if len(gone) != 1 else ''} deleted from the Home Library.")
+
+    def forget(self):
+        home_library.forget_server(self.conn)
+        self.changed.emit()
+
+    def shut_down(self):
+        self._timer.stop()
+        self._stop.set()
+        self._copy_stop.set()
+
+
+# ---- Pairing (sharing) ---------------------------------------------------------------------
+
+def _big_code_label() -> QLabel:
+    code = QLabel()
+    font = QFont(code.font())
+    font.setPointSizeF(font.pointSizeF() * 2.2)
+    font.setBold(True)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    code.setFont(font)
+    code.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    return code
+
+
+class PairComputerDialog(QDialog):
+    """Pair a Computer…: see the module's docstring."""
+
+    paired_signal = Signal(dict)
+
+    def __init__(self, conn, sharing: HomeSharing | None, parent=None):
+        super().__init__(parent)
+        self.conn = conn
+        self.sharing = sharing
+        self.server = None
+        self.session = None
+        self.setWindowTitle("Pair a Computer")
+        layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.intro = QLabel()
+        self.intro.setWordWrap(True)
+        layout.addWidget(self.intro)
+        self.where = QLabel()
+        self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.where)
+        self.code = _big_code_label()
+        layout.addWidget(self.code)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.firewall = QWidget()
+        firewall_layout = QVBoxLayout(self.firewall)
+        firewall_layout.setContentsMargins(0, 6, 0, 0)
+        note = QLabel("This computer's firewall is turned on. If the other computer cannot "
+                      "reach this one, let computers on your home network in by running this "
+                      "command once in a terminal:")
+        note.setWordWrap(True)
+        firewall_layout.addWidget(note)
+        row = QHBoxLayout()
+        self.firewall_command = QLineEdit()
+        self.firewall_command.setReadOnly(True)
+        row.addWidget(self.firewall_command, 1)
+        copy = QPushButton("Copy")
+        copy.setToolTip("Copy the command, to paste it into a terminal.")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(
+            self.firewall_command.text()))
+        row.addWidget(copy)
+        firewall_layout.addLayout(row)
+        layout.addWidget(self.firewall)
+        buttons = QDialogButtonBox()
+        self.new_code = buttons.addButton("New Code", QDialogButtonBox.ButtonRole.ActionRole)
+        self.new_code.clicked.connect(self._start)
+        buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.paired_signal.connect(self._paired)
+        self._tick = QTimer(self)
+        self._tick.timeout.connect(self._show_time)
+        self.resize(520, 0)
+        self._start()
+
+    def _start(self):
+        self._stop_server()
+        self.firewall.hide()
+        address = wifi.local_address()
+        if not address:
+            self.intro.setText("This computer does not seem to be on a home network right now. "
+                               "Connect it to the same network as the other computer, then try "
+                               "again.")
+            for label in (self.where, self.code, self.status):
+                label.clear()
+            return
+        try:
+            cert_file, key_file, pem = wifi.identity()
+            refused = set(phone_pairing.fingerprints(self.conn))
+            refused |= {tv["fingerprint"] for tv in tv_streaming.tvs(self.conn).values()}
+            number = home_library.port(self.conn)
+            self.session = home_library.pairing_session(
+                wifi.fingerprint(pem), refused, on_paired=lambda c: self.paired_signal.emit(c))
+            self.server = home_library.pairing_server(self.session, address, number,
+                                                      (cert_file, key_file, pem))
+        except (tv_streaming.TvError, wifi.WifiError, OSError, ValueError) as error:
+            self.session = None
+            self.intro.setText(f"LuxTunes cannot pair a computer right now. {error}")
+            for label in (self.where, self.code, self.status):
+                label.clear()
+            return
+        self._network = wifi.local_network(address)
+        self.intro.setText(
+            "On the other computer, open LuxTunes, choose Edit → Preferences… → Network, turn "
+            "on Connect to a Home Library, and click Connect…. Type this computer's address and "
+            "the code below.")
+        shown = address if number == home_library.PORT else f"{address}:{number}"
+        self.where.setText(f"<b>{tv_streaming.computer_name()}</b> · {shown}")
+        self.code.setText(tv_streaming.show_code(self.session.code))
+        from luxtunes.ui.network_device_page import firewall_on
+        if firewall_on():
+            self.firewall_command.setText(f"sudo ufw allow from {self._network} to any port "
+                                          f"{number}:{number + 1} proto tcp")
+            self.firewall_command.setCursorPosition(0)
+            self.firewall.show()
+            self.adjustSize()
+        self._show_time()
+        self._tick.start(1000)
+
+    def _show_time(self):
+        session = self.session
+        if session is None or session.paired:
+            return
+        left = int(session.expires - time.time())
+        if session.done and session.tries_left <= 0:
+            self.status.setText("The code was cancelled after too many wrong tries. Click New "
+                                "Code for another one.")
+            self.code.setEnabled(False)
+            self._tick.stop()
+        elif left <= 0:
+            self.status.setText("The code has expired. Click New Code for another one.")
+            self.code.setEnabled(False)
+            self._tick.stop()
+            self._stop_server()
+        else:
+            self.code.setEnabled(True)
+            tries = "" if session.tries_left == tv_streaming.MAX_TRIES else \
+                f" Wrong tries left: {session.tries_left}."
+            self.status.setText(f"The code works for {left // 60}:{left % 60:02d} more, for one "
+                                f"computer.{tries}")
+
+    def _paired(self, computer: dict):
+        computer = dict(computer, network=self._network, paired=library.now_utc())
+        home_library.add_computer(self.conn, computer)
+        self._tick.stop()
+        self.code.clear()
+        self.status.setText(f"Paired with “{computer['name']}”. Its new songs and edits now come "
+                            "here while LuxTunes is open on both computers.")
+        if self.sharing is not None:
+            self.sharing.update_listening()
+
+    def _stop_server(self):
+        if self.server is not None:
+            self.server.stop()
+            self.server = None
+
+    def done(self, result):
+        self._tick.stop()
+        self._stop_server()
+        super().done(result)
+
+
+# ---- Connecting (connected) -------------------------------------------------------------------
+
+class ConnectDialog(QDialog):
+    """Connect to a Home Library…: its address and the code it shows. Once
+    paired, LinkDialog finds the songs on both sides."""
+
+    _result = Signal(object)
+
+    def __init__(self, conn, sync: HomeSync | None, parent=None):
+        super().__init__(parent)
+        self.conn = conn
+        self.sync = sync
+        self.found = None
+        self.setWindowTitle("Connect to a Home Library")
+        layout = QVBoxLayout(self)
+        intro = QLabel("On the computer with the Home Library, open LuxTunes, choose Edit → "
+                       "Preferences… → Network, turn on Share this library as the Home Library, "
+                       "and click Pair a Computer…. Type the address and the code it shows.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        form = QFormLayout()
+        self.address = QLineEdit()
+        self.address.setPlaceholderText("192.168.1.20")
+        known = home_library.server(conn)
+        if known:
+            self.address.setText(known["address"] if known.get("port") == home_library.PORT
+                                 else f"{known['address']}:{known.get('port')}")
+        self.code = QLineEdit()
+        self.code.setPlaceholderText("7K3QD-XM92A")
+        form.addRow("Address:", self.address)
+        form.addRow("Code:", self.code)
+        layout.addLayout(form)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        buttons = QDialogButtonBox()
+        self.connect_button = buttons.addButton("Connect", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.connect_button.clicked.connect(self._connect)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._result.connect(self._finished)
+        self.resize(480, 0)
+
+    def _connect(self):
+        parsed = home_library.parse_address(self.address.text())
+        if parsed is None:
+            self.status.setText("Type the address shown on the other computer, like "
+                                "192.168.1.20.")
+            return
+        if tv_streaming.normalize_code(self.code.text()) is None:
+            self.status.setText("Type the code shown on the other computer: 10 letters and "
+                                "numbers, like 7K3QD-XM92A.")
+            return
+        address, number = parsed
+        number = number or home_library.PORT
+        local = wifi.local_address()
+        if not local:
+            self.status.setText("This computer does not seem to be on a home network right now.")
+            return
+        self.status.setText("Pairing…")
+        self.connect_button.setEnabled(False)
+        computer_id = home_library.client_id(self.conn)
+        code, name = self.code.text(), tv_streaming.computer_name()
+
+        def work():
+            try:
+                found = home_library.pair(address, number, code, computer_id, name)
+                found["network"] = wifi.local_network(local)
+                self._result.emit(found)
+            except (home_library.HomeError, wifi.WifiError, OSError, ValueError) as error:
+                self._result.emit(str(error))
+        threading.Thread(target=work, daemon=True, name="Home Library pairing").start()
+
+    def _finished(self, outcome):
+        self.connect_button.setEnabled(True)
+        if isinstance(outcome, str):
+            self.status.setText(outcome)
+            return
+        outcome["paired"] = library.now_utc()
+        previous = home_library.server(self.conn)
+        if previous and previous.get("fingerprint") != outcome["fingerprint"]:
+            home_library.forget_server(self.conn)        # another Home Library: start over
+        network_prefs.set_allowed(self.conn, "home_connect", True)
+        home_library.set_server(self.conn, outcome)
+        self.found = outcome
+        self.accept()
+        if self.sync is not None:
+            self.sync.changed.emit()
+        if not home_library.linked(self.conn):
+            LinkDialog(self.conn, self.sync, self.parent()).exec()
+
+
+class LinkDialog(QDialog):
+    """Finds the songs here that the Home Library has (by their sound, or by
+    their details), then links them, after you choose whose details count
+    and whether the others are sent."""
+
+    _progress = Signal(int, int)
+    _result = Signal(object)
+
+    def __init__(self, conn, sync: HomeSync | None, parent=None):
+        super().__init__(parent)
+        self.conn = conn
+        self.sync = sync
+        self._stop = threading.Event()
+        self.found: dict[int, str] = {}
+        self.unmatched: list[int] = []
+        self.newest = 0
+        self.setWindowTitle("Link With the Home Library")
+        layout = QVBoxLayout(self)
+        self.text = QLabel("Looking for the songs on this computer in the Home Library…")
+        self.text.setWordWrap(True)
+        layout.addWidget(self.text)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        layout.addWidget(self.bar)
+        self.choices = QWidget()
+        choices = QVBoxLayout(self.choices)
+        choices.setContentsMargins(0, 6, 0, 0)
+        choices.addWidget(QLabel("For the songs on both computers:"))
+        self.keep = QButtonGroup(self)
+        for value, label, tip in (
+                ("", "Keep the details each computer has (only later edits are shared)",
+                 "Nothing changes now. From now on, edits on either side are shared."),
+                ("here", "Use the details on this computer for the Home Library",
+                 "The names, genres, lyrics, artwork, and other details of these songs here "
+                 "replace the ones on the Home Library."),
+                ("home", "Use the details on the Home Library for this computer",
+                 "The details on the Home Library replace the ones here.")):
+            button = QRadioButton(label)
+            button.setToolTip(tip)
+            button.setProperty("keep", value)
+            button.setChecked(value == "")
+            self.keep.addButton(button)
+            choices.addWidget(button)
+        self.send = QCheckBox()
+        self.send.setChecked(True)
+        choices.addSpacing(6)
+        choices.addWidget(self.send)
+        self.choices.hide()
+        layout.addWidget(self.choices)
+        buttons = QDialogButtonBox()
+        self.link_button = buttons.addButton("Link", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.link_button.setEnabled(False)
+        self.link_button.clicked.connect(self._link)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._progress.connect(self._show_progress)
+        self._result.connect(self._found)
+        self.resize(520, 0)
+        self._start()
+
+    def _start(self):
+        found = home_library.server(self.conn)
+        songs = home_library.candidates(self.conn, only_unlinked=False)
+        rows = [(s["id"], s["location"], s["audio_key"], s["audio_key_stamp"], s["media_kind"])
+                for s in songs]
+
+        def work():
+            try:
+                client = home_library.Client(found)
+                hello = client.hello()
+                keys, new = home_library.known_keys(None, rows)
+                matched: dict[int, str] = {}
+                for start in range(0, len(songs), home_library.MAX_MATCH):
+                    if self._stop.is_set():
+                        return
+                    self._progress.emit(start, len(songs))
+                    batch = home_library.match_requests(songs[start:start + home_library.MAX_MATCH],
+                                                        keys)
+                    for ref, pid in client.match(batch).items():
+                        matched[int(ref)] = pid
+                self._result.emit({"matched": matched, "all": [s["id"] for s in songs],
+                                   "newest": hello.get("seq", 0), "keys": new,
+                                   "name": hello.get("library") or hello.get("computer")})
+            except (home_library.HomeError, ValueError) as error:
+                self._result.emit(str(error))
+        threading.Thread(target=work, daemon=True, name="Home Library linking").start()
+
+    def _show_progress(self, done: int, total: int):
+        self.bar.setRange(0, max(1, total))
+        self.bar.setValue(done)
+        self.text.setText(f"Looking for the songs on this computer in the Home Library… "
+                          f"{done:,} of {total:,}")
+
+    def _found(self, outcome):
+        self.bar.hide()
+        if isinstance(outcome, str):
+            self.text.setText(f"LuxTunes could not look in the Home Library. {outcome}")
+            return
+        if outcome["keys"]:
+            home_library.save_keys(self.conn, outcome["keys"])
+        self.found = outcome["matched"]
+        self.unmatched = [i for i in outcome["all"] if i not in self.found]
+        self.newest = outcome["newest"]
+        both, alone = len(self.found), len(self.unmatched)
+        self.text.setText(
+            f"{both:,} item{'s' if both != 1 else ''} on this computer {'are' if both != 1 else 'is'} "
+            f"also on the Home Library. {alone:,} {'are' if alone != 1 else 'is'} only on this "
+            "computer.")
+        self.send.setText(f"Send the {alone:,} item{'s' if alone != 1 else ''} that "
+                          f"{'are' if alone != 1 else 'is'} only on this computer to the Home "
+                          "Library")
+        self.send.setVisible(alone > 0)
+        self.choices.show()
+        self.link_button.setEnabled(True)
+        self.adjustSize()
+
+    def _link(self):
+        keep = self.keep.checkedButton().property("keep") if self.keep.checkedButton() else ""
+        home_library.link(self.conn, self.found, self.unmatched, self.send.isChecked(),
+                          keep or "", self.newest)
+        self.accept()
+        if self.sync is not None:
+            if self.sync.window is not None:
+                self.sync.window._refresh_home_column()
+            self.sync.changed.emit()
+            self.sync.sync_now()
+
+    def done(self, result):
+        self._stop.set()
+        super().done(result)
+
+
+# ---- Preferences → Network ---------------------------------------------------------------------
+
+class HomeSettings(QWidget):
+    """The paired computers (sharing) or the Home Library (connected), with
+    Pair a Computer…, Connect…, and Forget."""
+
+    def __init__(self, conn, window=None, parent=None):
+        super().__init__(parent)
+        self.conn = conn
+        self.window = window
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        share_row = QHBoxLayout()
+        self.share_label = QLabel("Paired computers:")
+        self.pair_button = QPushButton("Pair a Computer…")
+        self.pair_button.setToolTip("Show a one-time code to type on a computer that connects "
+                                    "to this library.")
+        self.pair_button.clicked.connect(self._pair)
+        share_row.addWidget(self.share_label)
+        share_row.addStretch(1)
+        share_row.addWidget(self.pair_button)
+        layout.addLayout(share_row)
+        self.computers = QGridLayout()
+        self.computers.setColumnStretch(0, 1)
+        layout.addLayout(self.computers)
+        connect_row = QHBoxLayout()
+        self.home_label = QLabel()
+        self.home_label.setWordWrap(True)
+        self.connect_button = QPushButton("Connect…")
+        self.connect_button.setToolTip("Pair with the Home Library on another computer.")
+        self.connect_button.clicked.connect(self._connect)
+        self.forget_button = QPushButton("Forget")
+        self.forget_button.setToolTip("Stop using the Home Library. Nothing is deleted on "
+                                      "either computer.")
+        self.forget_button.clicked.connect(self._forget_home)
+        connect_row.addWidget(self.home_label, 1)
+        connect_row.addWidget(self.connect_button)
+        connect_row.addWidget(self.forget_button)
+        layout.addLayout(connect_row)
+        self.refresh()
+
+    def set_modes(self, share: bool, connect: bool):
+        """Which side the Network tab's boxes show: the rows for it are shown."""
+        self._share, self._connect_on = share, connect
+        for widget in (self.share_label, self.pair_button):
+            widget.setVisible(share)
+        for i in range(self.computers.count()):
+            item = self.computers.itemAt(i).widget()
+            if item is not None:
+                item.setVisible(share)
+        for widget in (self.home_label, self.connect_button, self.forget_button):
+            widget.setVisible(connect)
+        self.forget_button.setVisible(connect and home_library.server(self.conn) is not None)
+
+    def refresh(self):
+        while self.computers.count():
+            widget = self.computers.takeAt(0).widget()
+            if widget is not None:
+                widget.deleteLater()
+        paired = home_library.computers(self.conn)
+        if not paired:
+            self.computers.addWidget(QLabel("No computer is paired yet."), 0, 0)
+        for row, (computer_id, computer) in enumerate(
+                sorted(paired.items(), key=lambda e: e[1].get("name", "").casefold())):
+            self.computers.addWidget(QLabel(computer.get("name") or "Computer"), row, 0)
+            button = QPushButton("Forget")
+            button.clicked.connect(lambda _=False, i=computer_id, n=computer.get("name"):
+                                   self._forget_computer(i, n or "Computer"))
+            self.computers.addWidget(button, row, 1)
+        found = home_library.server(self.conn)
+        if found:
+            where = found["address"] if found.get("port") == home_library.PORT else \
+                f"{found['address']}:{found.get('port')}"
+            self.home_label.setText(f"Home Library: <b>{found.get('name')}</b> · {where}")
+            self.connect_button.setText("Connect Again…")
+        else:
+            self.home_label.setText("Not connected to a Home Library yet.")
+            self.connect_button.setText("Connect…")
+        self.set_modes(getattr(self, "_share", False), getattr(self, "_connect_on", False))
+
+    def _pair(self):
+        if not home_library.sharing(self.conn):
+            network_prefs.set_allowed(self.conn, "home_share", True)
+            self._ask_firewall()
+        sharing = getattr(self.window, "home_sharing", None)
+        PairComputerDialog(self.conn, sharing, self.window or self).exec()
+        self.refresh()
+
+    def _ask_firewall(self):
+        try:
+            wifi.ask_firewall(home_library.port(self.conn))
+        except OSError:
+            pass
+
+    def _connect(self):
+        sync = getattr(self.window, "home_sync", None)
+        ConnectDialog(self.conn, sync, self.window or self).exec()
+        self.refresh()
+
+    def _forget_computer(self, computer_id: str, name: str):
+        answer = QMessageBox.question(
+            self, "Forget Computer",
+            f"Forget “{name}”? It can then no longer send songs and edits here, or copy songs "
+            "from here. To use it again, pair it again with Pair a Computer….",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        sharing = getattr(self.window, "home_sharing", None)
+        if sharing is not None:
+            sharing.forget(computer_id)
+        else:
+            home_library.forget_computer(self.conn, computer_id)
+        self.refresh()
+
+    def _forget_home(self):
+        answer = QMessageBox.question(
+            self, "Forget Home Library",
+            "Forget the Home Library? Songs added and details edited here are then no longer "
+            "sent to it. Nothing is deleted on either computer. Songs and edits that have not "
+            "been sent yet are not sent.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        sync = getattr(self.window, "home_sync", None)
+        if sync is not None:
+            sync.forget()
+        else:
+            home_library.forget_server(self.conn)
+        if self.window is not None and hasattr(self.window, "_refresh_home_column"):
+            self.window._refresh_home_column()
+        self.refresh()

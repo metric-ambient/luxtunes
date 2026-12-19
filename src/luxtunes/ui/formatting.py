@@ -162,6 +162,19 @@ def progress_text(track: dict) -> str:
     return f"{max(1, int(done * 100))}%"
 
 
+HOME_MARKS = {"home": "⌂", "sending": "↑", "here": "○"}
+HOME_ORDER = {"⌂": 0, "↑": 1, "○": 2, "": 3}
+
+
+def home_text(track: dict) -> str:
+    """The Home Library column: ⌂ on the Home Library, ↑ waiting to be sent
+    there, ○ only on this computer (nothing for podcasts, which stay here)."""
+    if (track.get("media_kind") or "music") == "podcast":
+        return ""
+    from luxtunes.core.home_library import status
+    return HOME_MARKS[status(track)]
+
+
 def display_value(track: dict, key: str) -> str:
     """The text shown in a column for a track."""
     value = track.get(key)
@@ -169,6 +182,8 @@ def display_value(track: dict, key: str) -> str:
         return name_with_featured(track)
     if key == "progress":
         return progress_text(track)
+    if key == "home":
+        return home_text(track)
     if key == "total_time":
         return format_duration(value)
     if key in DATE_KEYS:
@@ -250,6 +265,8 @@ def sort_key(key: str):
         return lambda t: (t.get(key) or "",) + _artist_key(t)
     if key == "progress":
         return lambda t: (-1 if progress(t) is None else progress(t),) + _artist_key(t)
+    if key == "home":
+        return lambda t: (HOME_ORDER.get(home_text(t), 3),) + _artist_key(t)
     # Numbers: rating, plays, year, bit rate, time, enabled...
     return lambda t: (t.get(key) or 0,) + _artist_key(t)
 

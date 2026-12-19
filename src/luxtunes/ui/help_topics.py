@@ -382,6 +382,34 @@ TV is playing, its name shows at the top left, beside Devices.</li>
 in Preferences → Network.</li>
 </ul>"""),
 
+    ("Home Library", "Keep every song on one computer at home", """
+<p>One computer at home can keep every song (the Home Library), while each person's own
+computer keeps only the songs they want. LuxTunes keeps them in step over your home network.</p>
+<ul>
+<li>On the computer that keeps everything, turn on <i>Share this library as the Home
+Library</i> in <b>Preferences → Network</b> and click <b>Pair a Computer…</b>.</li>
+<li>On your own computer, turn on <i>Connect to a Home Library</i>, click <b>Connect…</b>,
+and type the address and code the other computer shows. LuxTunes then finds the songs you
+both have and asks whose details to keep, and whether to send the songs only you have.</li>
+<li>From then on, songs you add or import are sent to the Home Library, and details you edit
+(names, genres, lyrics, timed lyrics, and artwork) go there too. Edits made on another
+connected computer come back to the songs you have. Plays, ratings, and playlists stay on
+each computer.</li>
+<li>LuxTunes sends and checks for edits when something is waiting, and every 15 minutes,
+while you are on your home network and LuxTunes is open on both computers. <b>Sync Now</b>
+on the Home tab does it at once.</li>
+<li><b>Home</b>, at the top left, shows the Home Library's songs, with the same section
+tabs. Songs you have already are greyed. Select songs and click <b>Copy to My Library</b>
+(or drag them onto <b>My Library</b>) to copy them here.</li>
+<li>The ⌂ column shows where each song is: ⌂ on the Home Library, ↑ waiting to be sent, ○
+only on this computer. Right-click a song for <b>Send to Home Library</b> or <b>Delete from
+Home Library…</b>.</li>
+<li>Deleting a song here never deletes it from the Home Library. If it has not been sent
+yet, LuxTunes offers to send it first.</li>
+<li>On the Home Library, timed lyrics are also saved beside each song as a .lrc file, so
+other players (such as a media server) can show them.</li>
+</ul>"""),
+
     ("Deleting songs", "Remove from a playlist or the library", """
 <ul>
 <li>In a playlist, <b>Delete</b> only takes songs out of that playlist.</li>
@@ -478,15 +506,19 @@ installed.</li>
 </ul>
 <p><b>On your home network</b></p>
 <ul>
-<li>LuxTunes accepts connections only for Wi-Fi sync and TV streaming. Both are off at first,
-and each works only while it is turned on and LuxTunes is open.</li>
+<li>LuxTunes accepts connections only for Wi-Fi sync, TV streaming, and sharing the Home
+Library. All are off at first, and each works only while it is turned on and LuxTunes is
+open.</li>
 <li>It listens on this computer's local network address only, on its own port (by default
-52740 for phones and 52790 for TVs, plus 52791 while Pair a TV… is open), and only while
-this computer is on the network where the device was paired. Connections from outside your
-local network are refused.</li>
-<li>Only devices you paired can connect: a phone by syncing it once by cable, a TV with a
-one-time code that works for 5 minutes. Each side checks the other's certificate, and
-everything sent is encrypted (TLS 1.3).</li>
+52740 for phones, 52790 for TVs, and 52760 for computers connected to the Home Library, plus
+the port after it while Pair a TV… or Pair a Computer… is open), and only while this computer
+is on the network where the device was paired. Connections from outside your local network
+are refused.</li>
+<li>Only devices you paired can connect: a phone by syncing it once by cable, a TV or a
+computer with a one-time code that works for 5 minutes. Each side checks the other's
+certificate, and everything sent is encrypted (TLS 1.3).</li>
+<li>A computer connected to a Home Library connects only to the one it was paired with, only
+on your home network.</li>
 <li>Phones and TVs connect straight to this computer, with no server in between, so your
 music and library stay on your own network.</li>
 <li>Turn the option off to stop a device connecting. A TV can also be forgotten in

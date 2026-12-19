@@ -126,7 +126,8 @@ def confirm_going_online(parent, feature: str) -> bool:
     """Before something may go online (or on the local network) without asking:
     say plainly what it means and what it sends. True after a yes."""
     if feature in network_prefs.LOCAL:
-        title = "Allow TV Streaming" if feature == "tv_streaming" else "Allow Wi-Fi Sync"
+        title = {"tv_streaming": "Allow TV Streaming", "home_share": "Share as the Home Library",
+                 "home_connect": "Connect to a Home Library"}.get(feature, "Allow Wi-Fi Sync")
         first = (f"You are choosing to allow “{network_prefs.FEATURES[feature]}” on your "
                  "local network.")
     else:
@@ -409,6 +410,22 @@ class PreferencesDialog(QDialog):
         if tv_box is not None:
             self.pair_tv.setEnabled(tv_box.isChecked())
             tv_box.toggled.connect(lambda _=False: self.pair_tv.setEnabled(tv_box.isChecked()))
+        # The Home Library: this library shared as one, or connected to one (one or
+        # the other); the paired computers, or the Home Library, under them.
+        from luxtunes.ui.home_ui import HomeSettings
+        layout.addSpacing(6)
+        self.home_settings = HomeSettings(self.conn, self.parent())
+        layout.addWidget(self.home_settings)
+        share_box = self.network_boxes["home_share"]
+        connect_box = self.network_boxes["home_connect"]
+
+        def follow(box: QCheckBox, other: QCheckBox):
+            if box.isChecked() and other.isChecked():
+                other.setChecked(False)
+            self.home_settings.set_modes(share_box.isChecked(), connect_box.isChecked())
+        share_box.toggled.connect(lambda _=False: follow(share_box, connect_box))
+        connect_box.toggled.connect(lambda _=False: follow(connect_box, share_box))
+        self.home_settings.set_modes(share_box.isChecked(), connect_box.isChecked())
         layout.addStretch(1)
         return page
 
@@ -457,8 +474,17 @@ class PreferencesDialog(QDialog):
         convert.set_delete_original(self.conn, self.delete_original.isChecked())
         wifi_before = network_prefs.allowed(self.conn, "wifi_sync")
         tv_before = network_prefs.allowed(self.conn, "tv_streaming")
-        for feature, box in self.network_boxes.items():
+        home_before = network_prefs.allowed(self.conn, "home_share")
+        for feature, box in sorted(self.network_boxes.items(), key=lambda e: e[1].isChecked()):
+            # (the boxes turned off first: of the two Home Library ones, only one is on)
             network_prefs.set_allowed(self.conn, feature, box.isChecked() and box.isEnabled())
+        if not home_before and network_prefs.allowed(self.conn, "home_share"):
+            from luxtunes.core import home_library
+            from luxtunes.core.android import wifi
+            try:
+                wifi.ask_firewall(home_library.port(self.conn))
+            except OSError:
+                pass
         if not wifi_before and network_prefs.allowed(self.conn, "wifi_sync"):
             ask_windows_firewall(self.conn)
         if not tv_before and network_prefs.allowed(self.conn, "tv_streaming"):

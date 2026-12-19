@@ -175,13 +175,14 @@ def pairing_key(code: str, salt: bytes, rounds: int = ROUNDS) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", code.encode("ascii"), salt, rounds, 32)
 
 
-def transcript(fp_computer: str, fp_tv: str, nonce_tv: bytes, nonce_computer: bytes) -> bytes:
-    return LABEL + fp_computer.encode("ascii") + fp_tv.encode("ascii") + nonce_tv + \
+def transcript(fp_computer: str, fp_tv: str, nonce_tv: bytes, nonce_computer: bytes,
+               label: bytes = LABEL) -> bytes:
+    return label + fp_computer.encode("ascii") + fp_tv.encode("ascii") + nonce_tv + \
         nonce_computer
 
 
 def proof(key: bytes, side: str, text: bytes) -> bytes:
-    """side: "tv" or "computer"."""
+    """side: "tv" or "computer" (for the Home Library: "client" or "home")."""
     return hmac.new(key, side.encode("ascii") + text, hashlib.sha256).digest()
 
 
@@ -203,10 +204,10 @@ def _unb64(text, length: int) -> bytes | None:
     return data if len(data) == length else None
 
 
-def clean_name(name) -> str:
+def clean_name(name, default: str = "TV") -> str:
     """A TV's name as it may be shown: no control characters, at most 60 characters."""
     text = "".join(c for c in str(name or "") if c.isprintable()).strip()
-    return text[:60] or "TV"
+    return text[:60] or default
 
 
 # ---- HTTP over TLS: the parts both servers share ---------------------------------------------
@@ -220,8 +221,10 @@ class _TlsServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     request_queue_size = 16
 
-    def __init__(self, address: tuple[str, int], handler, context_maker):
+    def __init__(self, address: tuple[str, int], handler, context_maker,
+                 name: str = "TV streaming"):
         self.context_maker = context_maker
+        self.name = name
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         try:
             super().__init__(address, handler)
@@ -238,7 +241,7 @@ class _TlsServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
     def process_request(self, request, client_address):
         thread = threading.Thread(target=self._serve, args=(request, client_address),
-                                  daemon=True, name="TV streaming")
+                                  daemon=True, name=self.name)
         thread.start()
 
     def _serve(self, request, client_address):
@@ -246,7 +249,7 @@ class _TlsServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             request.settimeout(HANDSHAKE_TIME)
             secure = self.context_maker().wrap_socket(request, server_side=True)
         except (OSError, ssl.SSLError) as error:
-            log.info("TV streaming: turned away %s (%s)", client_address[0], error)
+            log.info("%s: turned away %s (%s)", self.name, client_address[0], error)
             self._close(request)
             self.slots.release()
             return
@@ -254,10 +257,10 @@ class _TlsServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             secure.settimeout(IDLE)
             self.RequestHandlerClass(secure, client_address, self)
         except HUNG_UP as error:
-            log.debug("TV streaming: %s closed the connection (%s)", client_address[0],
+            log.debug("%s: %s closed the connection (%s)", self.name, client_address[0],
                       type(error).__name__)
         except Exception:
-            log.exception("TV streaming: a connection from %s failed", client_address[0])
+            log.exception("%s: a connection from %s failed", self.name, client_address[0])
         finally:
             self._close(secure)
             self.slots.release()
@@ -320,10 +323,16 @@ class _Handler(BaseHTTPRequestHandler):
 class PairingSession:
     """One code, from Pair a TV… until it is used, cancelled, or expires.
     phone_fingerprints: the certificates of phones paired for Wi-Fi sync (never
-    accepted as a TV). on_paired(tv) is called on the server's thread."""
+    accepted as a TV). on_paired(tv) is called on the server's thread.
+    The Home Library pairs computers the same way, with its own label and
+    names for the two sides (peer: the one pairing, own: this computer)."""
 
     def __init__(self, fp_computer: str, phone_fingerprints=(), on_paired=None,
-                 code: str | None = None, rounds: int = ROUNDS, now: float | None = None):
+                 code: str | None = None, rounds: int = ROUNDS, now: float | None = None,
+                 label: bytes = LABEL, peer: str = "tv", own: str = "computer",
+                 default_name: str = "TV", refusal: str = "not a tv"):
+        self.label, self.peer, self.own = label, peer, own
+        self.default_name, self.refusal = default_name, refusal
         self.code = code or new_code()
         self.salt = os.urandom(16)
         self.rounds = rounds
@@ -354,7 +363,7 @@ class PairingSession:
                 return 409, {"error": "not pairing"}
             if body.get("protocol") != PROTOCOL:
                 return 400, {"error": "protocol", "protocol": PROTOCOL}
-            tv = body.get("tv") if isinstance(body.get("tv"), dict) else {}
+            tv = body.get(self.peer) if isinstance(body.get(self.peer), dict) else {}
             tv_id = tv.get("id")
             nonce = _unb64(body.get("nonce"), 16)
             pem = body.get("certificate")
@@ -366,10 +375,11 @@ class PairingSession:
             except (ValueError, TypeError, wifi.WifiError):
                 return 400, {"error": "certificate"}
             if fp_tv in self.phone_fingerprints or fp_tv == self.fp_computer:
-                return 403, {"error": "not a tv"}
+                return 403, {"error": self.refusal}
             pairing = os.urandom(16)
             nonce_computer = os.urandom(16)
-            self.pending = {"pairing": pairing, "id": tv_id, "name": clean_name(tv.get("name")),
+            self.pending = {"pairing": pairing, "id": tv_id,
+                            "name": clean_name(tv.get("name"), self.default_name),
                             "cert": pem, "fingerprint": fp_tv, "nonce_tv": nonce,
                             "nonce_computer": nonce_computer}
             return 200, {"pairing": _b64(pairing),
@@ -388,22 +398,23 @@ class PairingSession:
                 return 410, {"error": "expired"}
             given = _unb64(body.get("proof"), 32)
             text = transcript(self.fp_computer, pending["fingerprint"], pending["nonce_tv"],
-                              pending["nonce_computer"])
-            if given is None or not hmac.compare_digest(given, proof(self.key(), "tv", text)):
+                              pending["nonce_computer"], self.label)
+            if given is None or not hmac.compare_digest(given,
+                                                        proof(self.key(), self.peer, text)):
                 self.tries_left -= 1
                 if self.tries_left <= 0:
                     self.done = True
                     self.pending = None
-                    log.info("TV pairing: the code was cancelled after %d wrong tries", MAX_TRIES)
+                    log.info("Pairing: the code was cancelled after %d wrong tries", MAX_TRIES)
                     return 403, {"error": "cancelled"}
                 return 403, {"error": "code", "tries_left": self.tries_left}
             self.done = True
             self.pending = None
             self.paired = {"id": pending["id"], "name": pending["name"],
                            "cert": pending["cert"], "fingerprint": pending["fingerprint"]}
-            answer = {"proof": _b64(proof(self.key(), "computer", text)),
+            answer = {"proof": _b64(proof(self.key(), self.own, text)),
                       "computer": computer_name()}
-        log.info("TV pairing: paired “%s”", self.paired["name"])
+        log.info("Pairing: paired “%s”", self.paired["name"])
         if self.on_paired is not None:
             self.on_paired(dict(self.paired))
         return 200, answer
@@ -413,7 +424,8 @@ class _PairingHandler(_Handler):
     def do_POST(self):
         session: PairingSession = self.server.session
         path = self.path.split("?", 1)[0]
-        if path not in ("/tv/v1/pair/start", "/tv/v1/pair/finish"):
+        prefix = self.server.prefix
+        if path not in (f"{prefix}/pair/start", f"{prefix}/pair/finish"):
             self.send_json(404, {"error": "unknown"})
             return
         body = self.read_json(MAX_PAIRING_BODY)
@@ -433,10 +445,11 @@ class _PairingHandler(_Handler):
 
 class PairingServer:
     """Listens for one TV to pair, until the code is used, cancelled, or
-    expires, or stop() (Pair a TV… closed)."""
+    expires, or stop() (Pair a TV… closed). prefix and name: the paths and
+    the name (in the log) of what is paired ("/home/v1" for the Home Library)."""
 
     def __init__(self, session: PairingSession, address: str, stream_port: int,
-                 identity_files=None):
+                 identity_files=None, prefix: str = "/tv/v1", name: str = "TV pairing"):
         from luxtunes.core.android import wifi
         self.session = session
         cert_file, key_file, _ = identity_files or wifi.identity()
@@ -448,15 +461,17 @@ class PairingServer:
             made.load_cert_chain(cert_file, key_file)
             made.verify_mode = ssl.CERT_NONE          # (the proofs check who is who)
             return made
-        self.server = _TlsServer((address, self.port), _PairingHandler, context)
+        self.name = name
+        self.server = _TlsServer((address, self.port), _PairingHandler, context, name)
+        self.server.prefix = prefix
         self.server.session = session
         self.server.stream_port = stream_port
         self.server.stop_soon = self._stop_soon
         self._stopped = threading.Event()
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.5},
-                         daemon=True, name="TV pairing").start()
-        threading.Thread(target=self._expire, daemon=True, name="TV pairing timer").start()
-        log.info("TV pairing: listening on %s port %d", address, self.port)
+                         daemon=True, name=name).start()
+        threading.Thread(target=self._expire, daemon=True, name=f"{name} timer").start()
+        log.info("%s: listening on %s port %d", name, address, self.port)
 
     def _expire(self):
         while not self._stopped.wait(1.0):
@@ -473,7 +488,7 @@ class PairingServer:
         self._stopped.set()
         self.server.shutdown()
         self.server.server_close()
-        log.info("TV pairing: stopped listening")
+        log.info("%s: stopped listening", self.name)
 
 
 # ---- What the TV is sent -------------------------------------------------------------------

@@ -172,6 +172,8 @@ def reset_plays(conn: sqlite3.Connection, track_ids: list[int]) -> dict:
 def delete_tracks(conn: sqlite3.Connection, track_ids: list[int]) -> None:
     """Remove songs from the library (and from every playlist). Files are untouched."""
     ids = list(track_ids)
+    from luxtunes.core import home_library
+    home_library.deleted(conn, ids)
     with conn:
         touched = set()
         for start in range(0, len(ids), 500):  # SQLite limits how many ?s one query can have
@@ -349,10 +351,13 @@ def clean_field_value(key: str, value):
 SORTABLE_FIELDS = ("name", "artist", "album_artist", "album", "composer")
 
 
-def update_track_fields(conn: sqlite3.Connection, track_id: int, fields: dict) -> dict:
+def update_track_fields(conn: sqlite3.Connection, track_id: int, fields: dict,
+                        from_home: bool = False) -> dict:
     """Save edited song details. Fields that live in the file's tags are also
     remembered in `dirty_fields`, so they get written into the file (now, or
-    later if the file can't be written right now). Returns the saved values."""
+    later if the file can't be written right now). Returns the saved values.
+    from_home: the details came from the Home Library (core/home_library.py),
+    so they are not sent back to it."""
     from luxtunes.core.tags import TAG_FIELDS
 
     clean = {k: clean_field_value(k, v) for k, v in fields.items()}
@@ -391,6 +396,8 @@ def update_track_fields(conn: sqlite3.Connection, track_id: int, fields: dict) -
     assignments = ", ".join(f"{k} = ?" for k in clean)
     with conn:
         conn.execute(f"UPDATE tracks SET {assignments} WHERE id = ?", [*clean.values(), track_id])
+    from luxtunes.core import home_library
+    home_library.edited(conn, track_id, clean, from_home)
     return clean
 
 
@@ -398,6 +405,8 @@ def set_synced_lyrics(conn: sqlite3.Connection, track_id: int, timed: str | None
     """Timed lyrics (LRC), kept in the library only, for highlighting as the song plays."""
     with conn:
         conn.execute("UPDATE tracks SET synced_lyrics = ? WHERE id = ?", (timed or None, track_id))
+    from luxtunes.core import home_library
+    home_library.edited(conn, track_id, {"synced_lyrics"})
 
 
 def pending_tag_fields(conn: sqlite3.Connection, track_id: int) -> set[str]:

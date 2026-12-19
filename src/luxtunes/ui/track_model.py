@@ -93,6 +93,9 @@ COLUMNS = [
     # How far into a podcast, audiobook or other long item you are ("40%"),
     # or "Played" once it was played to the end (shown in Podcasts and Audiobooks).
     Column("progress", "Progress", 70, True),
+    # On the Home Library (core/home_library.py): ⌂ there, ↑ waiting to be sent, ○ only
+    # on this computer. Offered only while this library is connected to one.
+    Column("home", "Home Library", 34, heading="⌂"),
 ]
 COLUMN_INDEX = {c.key: i for i, c in enumerate(COLUMNS)}
 ENABLED_COLUMN = COLUMN_INDEX["enabled"]
@@ -149,7 +152,8 @@ _SOURCES = {"name": ("name", "featured_artist"),
             "track_number": ("track_number", "track_count"),
             "disc_number": ("disc_number", "disc_count"), "album_track": ("track_number",),
             "progress": ("bookmark_time", "total_time", "bookmarkable", "play_count",
-                         "media_kind")}
+                         "media_kind"),
+            "home": ("home_id", "home_send", "media_kind")}
 
 
 class TrackTableModel(QAbstractTableModel):
@@ -380,6 +384,11 @@ class TrackTableModel(QAbstractTableModel):
             return f"{track['_problem']}\n{location}"      # Display Missing: what's wrong
         if role == _TOOLTIP and column.key == "name" and track["id"] in self._new_ids:
             return "New episode"
+        if role == _TOOLTIP and column.key == "home":
+            return {"⌂": "On the Home Library", "↑": "Waiting to be sent to the Home Library",
+                    "○": "Only on this computer"}.get(formatting.home_text(track))
+        if role == _ALIGN and column.key == "home":
+            return int(Qt.AlignmentFlag.AlignCenter)
         return None
 
     @staticmethod
@@ -459,6 +468,19 @@ class TrackTableModel(QAbstractTableModel):
         for row, track in enumerate(self._rows):
             if track["id"] == track_id:
                 self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
+
+    def update_many(self, changes: dict[int, dict]):
+        """Change several tracks' values at once (fields not searched, such as
+        where they are on the Home Library), refreshing the list once."""
+        if not changes:
+            return
+        for track in self._all:
+            fields = changes.get(track["id"])
+            if fields:
+                track.update(fields)
+        if self._rows:
+            self.dataChanged.emit(self.index(0, 0),
+                                  self.index(len(self._rows) - 1, len(COLUMNS) - 1))
 
     def row_of(self, track_id: int, prefer_row: int = -1) -> int:
         """The row showing a track (prefer_row wins if it shows that track)."""
