@@ -4667,5 +4667,18 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         copy = conn.execute("SELECT * FROM tracks WHERE home_id = '2222222222222222'").fetchone()
         assert copy is not None and Path(copy["location"]).is_file()
         assert window._home_have() >= {"1111111111111111", "2222222222222222"}
+
+        # A Home Library that cannot take playlists (an older LuxTunes), and an item
+        # whose artwork it cannot read: the sync still catches up, and it is reachable.
+        monkeypatch.setattr(home_library.HomeServer, "post_lists",
+                            lambda self, body, computer: (404, {"error": "unknown"}))
+        monkeypatch.setattr(home_library.HomeServer, "artwork", lambda self, item: None)
+        library.create_playlist(conn, "Brand New")
+        newest = host.call(lambda c: home_library.record_change(c, "1111111111111111",
+                                                                {"artwork", "genre"}))
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        assert window.home_sync.reachable and home_library.since(conn) == newest
+        assert "update LuxTunes" in window.home_sync.last_result
     finally:
         server.stop()

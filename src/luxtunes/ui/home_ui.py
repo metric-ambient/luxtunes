@@ -252,6 +252,7 @@ class HomeSync(QObject):
         self._reload_after = False
         self._edits: queue.Queue = queue.Queue()
         self._editing = False
+        self._lists_refused = ""            # the playlists the Home Library could not take
         self._poster = _Poster(self)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.tick)
@@ -298,6 +299,9 @@ class HomeSync(QObject):
             self.window._refresh_home_column()
         due = time.monotonic() - self._last_catch_up > CATCH_UP_EVERY or not self._last_catch_up
         lists = home_library.lists_waiting(self.conn)
+        if lists is not None and not (self._wanted or due) and \
+                home_library.lists_hash(lists) == self._lists_refused:
+            lists = None                  # (refused last time: tried again at the next catch-up)
         if not (self._wanted or due or lists is not None or home_library.has_work(self.conn)):
             return
         self._wanted = False
@@ -364,8 +368,18 @@ class HomeSync(QObject):
             if not self._stop.is_set():
                 pulled = self._catch_up(client, work)
             if work.get("lists") is not None and not self._stop.is_set():
-                client.send_lists(work["lists"])
-                self.post(home_library.lists_sent, self.conn, work["lists"])
+                try:
+                    client.send_lists(work["lists"])
+                    self.post(home_library.lists_sent, self.conn, work["lists"])
+                    self._lists_refused = ""
+                except home_library.RequestError as error:
+                    self._lists_refused = home_library.lists_hash(work["lists"])
+                    problems.append(
+                        "Playlists were not sent: update LuxTunes on the Home Library's computer."
+                        if error.answer.get("status") == 404 else f"Playlists were not sent: {error}")
+            self.reachable = True
+        except home_library.RequestError as error:  # (it answered: it can be reached)
+            problems.insert(0, str(error))
             self.reachable = True
         except home_library.HomeError as error:
             if str(error) != "Stopped.":
@@ -405,7 +419,10 @@ class HomeSync(QObject):
                     continue
                 artworks = None
                 if home_library.ARTWORK in changed.get(pid, ()):
-                    artworks = client.artwork(pid)
+                    try:
+                        artworks = client.artwork(pid)
+                    except home_library.RequestError:
+                        artworks = None         # (its file is missing there: the details still come)
                 count += 1
                 self.post(self._pulled, linked[pid], values, artworks)
         self.post(home_library.caught_up, self.conn, after, full)
@@ -424,6 +441,8 @@ class HomeSync(QObject):
         changes = home_library.apply_pulled(self.conn, track_id, values)
         if self.window is None:
             return
+        if artworks is not None and artworks == home_library.artworks_here(self.conn, track_id):
+            artworks = None                     # (the file has these pictures already)
         if artworks is not None:
             self.window._update_file(track_id, artworks, from_home=True)
         elif changes:
@@ -536,6 +555,9 @@ class HomeSync(QObject):
 
     def _copy_done(self, done: int, problems: list[str]):
         self.copying = False
+        if done:
+            self.reachable = True                   # (it answered, whatever the last sync said)
+            self.changed.emit()
         text = f"{done} item{'s' if done != 1 else ''} copied to My Library"
         if problems:
             log.warning("Home Library: copying: %s", "; ".join(problems[:20]))
@@ -598,6 +620,9 @@ class HomeSync(QObject):
 
     def _edits_done(self, sent: int, problems: list[str]):
         self._editing = False
+        if sent:
+            self.reachable = True
+            self.changed.emit()
         if not self._edits.empty():               # (one came in as the last ended)
             self._editing = True
             threading.Thread(target=self._send_edits, daemon=True,

@@ -1942,3 +1942,11 @@ def apply_lists(conn: sqlite3.Connection, computer: str, body: dict) -> dict:
         deleted += 1
     set_setting(conn, LISTS_SETTING, json.dumps(owners) if owners else None)
     return {"playlists": made, "mixes": mixes, "deleted": deleted}
+
+
+def artworks_here(conn: sqlite3.Connection, track_id: int) -> list[bytes] | None:
+    """The pictures in a song's file here (None when its file cannot be read)."""
+    from luxtunes.core.paths import find_file
+    row = conn.execute("SELECT location FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    path = find_file(row[0]) if row is not None else None
+    return _artworks_of(path) if path else None
