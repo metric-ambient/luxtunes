@@ -957,6 +957,7 @@ class MainWindow(QMainWindow):
         self.home_page.show_requested.connect(self._show_home_item)
         self.home_page.edit_requested.connect(self._edit_home_items)
         self.home_page.delete_requested.connect(self._delete_home_items)
+        self.home_page.play_requested.connect(self._play_home_item)
         self.home_page.list_copy_requested.connect(self._copy_home_list)
         self.home_page.list_delete_requested.connect(self._delete_home_list)
         self.home_page.summary_changed.connect(
@@ -1887,11 +1888,12 @@ class MainWindow(QMainWindow):
         self._release_deferred_tags()
         if self._deferred_tag_jobs:                         # e.g. the last song is still fading out
             QTimer.singleShot(int(self.player.crossfade_seconds + 1) * 1000, self._release_deferred_tags)
-        self._remember_recent(track["id"])
+        if not track.get("_home_item"):          # (played from the Home tab: not in the library)
+            self._remember_recent(track["id"])
+            self.model.set_missing(track["id"], False)  # it's back, if it was ever missing
+            self._episode_seen(track["id"])
         if self._eq_window is not None:
             self._eq_window.show_song(track)
-        self.model.set_missing(track["id"], False)  # it's back, if it was ever missing
-        self._episode_seen(track["id"])
         self._update_position_widgets(0, track.get("total_time") or 0)
         self._show_now_playing(track)
         self._find_auto_accent(track)
@@ -1951,10 +1953,14 @@ class MainWindow(QMainWindow):
         self.player.seek(ms)
 
     def _on_track_finished(self, track: dict):
+        if track.get("_home_item"):              # (played from the Home tab: not in the library)
+            return
         self.model.update_track(track["id"], library.record_play(self.conn, track["id"]))
         self._schedule_smart_refresh()
 
     def _on_track_skipped(self, track: dict):
+        if track.get("_home_item"):
+            return
         self.model.update_track(track["id"], library.record_skip(self.conn, track["id"]))
         self._schedule_smart_refresh()
 
@@ -3343,6 +3349,8 @@ class MainWindow(QMainWindow):
             self._start_tag_writes()
 
     def _on_bookmark(self, track: dict, position: int):
+        if track.get("_home_item"):
+            return
         library.save_bookmark(self.conn, track["id"], position)
         self.model.update_track(track["id"], {"bookmark_time": position})
 
@@ -6660,7 +6668,8 @@ class MainWindow(QMainWindow):
     # ---- Display Missing ------------------------------------------------------------
 
     def _on_play_problem(self, track: dict, message: str):
-        self._broken_ids.add(track["id"])
+        if not track.get("_home_item"):
+            self._broken_ids.add(track["id"])
         self.statusBar().showMessage(f"Could not play “{track.get('name')}”: {message}", 5000)
 
     def library_problems(self) -> dict[int, str]:
@@ -7307,6 +7316,22 @@ class MainWindow(QMainWindow):
                 self._home_reload_pending = False
                 self.reload_library()
             QTimer.singleShot(1500, reload)
+
+    def _play_home_item(self, item: dict):
+        """The Home tab's double-click: an item played from the Home Library,
+        brought into a cache first; it is not added here, and its plays are
+        not counted."""
+        name = item.get("name") or "Untitled"
+        self._show_status_message(f"Getting “{name}” from the Home Library…")
+
+        def ready(path, problem):
+            if path is None:
+                self._show_status_message(f"“{name}” could not be played: {problem}")
+                return
+            self.activity.clear_message()
+            track = dict(item, location=str(path), persistent_id=item["id"], _home_item=True)
+            self.player.play_queue([track], 0)
+        self.home_sync.preview(item["id"], ready)
 
     def _show_home_item(self, item: str):
         """Show in My Library: the song here that is that Home Library item."""

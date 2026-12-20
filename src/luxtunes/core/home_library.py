@@ -728,6 +728,13 @@ def merged_into(fields) -> str | None:
     return None
 
 
+def send_again(conn: sqlite3.Connection, track_ids: list[int]) -> None:
+    """Songs linked by mistake: no longer linked, and waiting to be sent."""
+    with conn:
+        conn.executemany("UPDATE tracks SET home_id = NULL, home_send = 1, home_pending = NULL "
+                         "WHERE id = ?", [(i,) for i in track_ids])
+
+
 def relink(conn: sqlite3.Connection, pairs: list[tuple[int, str]]) -> None:
     """(song here, the item it now is) pairs: linked to those items."""
     with conn:

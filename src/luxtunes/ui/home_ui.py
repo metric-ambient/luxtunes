@@ -65,6 +65,7 @@ TICK = 30_000                     # ms between looks for something to send (conn
 CATCH_UP_EVERY = 15 * 60          # seconds between catching up on edits made elsewhere
 CALL_TIME = 300                   # seconds the server waits for the window
 SHOW_SENT_MS = 500                # songs sent are shown as sent this often (not one by one)
+PREVIEWS_KEPT = 20                # files kept for listening from the Home tab
 CHECK_EVERY = 6 * 3600           # s between checks of the library's files for damage
 RELOAD_QUIET = 15_000             # ms without new songs before the library is shown again
 
@@ -259,6 +260,28 @@ class HomeSharing(QObject):
 
 # ---- Connected -------------------------------------------------------------------------------
 
+
+def preview_folder():
+    """Where items played from the Home tab are kept for a while (a cache:
+    nothing in it is in the library)."""
+    from luxtunes.core.paths import cache_home
+    return cache_home() / "luxtunes" / "Home Library previews"
+
+
+def _prune_previews(folder, keep) -> None:
+    """The newest PREVIEWS_KEPT files stay; older ones go."""
+    try:
+        files = sorted((p for p in folder.iterdir() if p.is_file()),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for path in files[PREVIEWS_KEPT:]:
+        if path != keep:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
 class HomeSync(QObject):
     """See the module's docstring. changed(): connected, linked, or busy
     changed (the Home tab and page follow); library_loaded(dict): the Home
@@ -432,6 +455,19 @@ class HomeSync(QObject):
                 from luxtunes.core.paths import find_file
                 damaged = client.damaged()
                 self.post(self._damaged_known, set(damaged))
+                # Songs here linked to an item another song here is linked to
+                # (a wrong match): linked to their own item there, by their own
+                # id, if it has one that no song here is linked to; otherwise
+                # sent as songs of their own.
+                wrong = {pid: song for pid, song in work.get("own", {}).items()
+                         if song["linked_to"] in work.get("shared", ()) and pid not in damaged
+                         and pid not in {i.upper() for i in work["linked"]}}
+                if wrong:
+                    there = {p.upper() for p in client.details(list(wrong))}
+                    self.post(self._relink, [(s["track_id"], p) for p, s in wrong.items()
+                                             if p in there])
+                    self.post(self._send_again, [s["track_id"] for p, s in wrong.items()
+                                                 if p not in there])
                 fixable = []
                 for pid in damaged:
                     song = work["here"].get(pid)
@@ -595,6 +631,12 @@ class HomeSync(QObject):
             self.window._update_file(track_id, from_home=True)
         if changes or artworks is not None:
             self.window._after_edit(track_id)
+
+    def _send_again(self, track_ids: list[int]):
+        """Songs linked by mistake: no longer linked, and sent as songs of their own."""
+        if track_ids:
+            home_library.send_again(self.conn, track_ids)
+            self._wanted = True
 
     def _relink(self, pairs: list[tuple[int, str]]):
         home_library.relink(self.conn, pairs)
@@ -760,6 +802,32 @@ class HomeSync(QObject):
         if self.window is not None and done:
             self.window.reload_library()
         self.copied.emit()
+
+    # -- listening to an item on the Home Library (the Home tab's double-click) --
+    def preview(self, item: str, then):
+        """Bring an item's file into a cache folder to play it (it is not added
+        here); then(path, problem) on the window's thread. A file brought
+        before is played again from there; only the newest few are kept."""
+        found = home_library.server(self.conn)
+        folder = preview_folder()
+        ready = [p for p in folder.glob(f"{item.upper()}.*") if p.suffix != ".part"] \
+            if folder.is_dir() else []
+        if ready:
+            then(ready[0], "")
+            return
+        if found is None:
+            then(None, "This computer is not connected to a Home Library.")
+            return
+
+        def work():
+            try:
+                path = home_library.Client(found).download(item.upper(), folder)
+            except home_library.HomeError as error:
+                self.post(then, None, str(error))
+                return
+            _prune_previews(folder, keep=path)
+            self.post(then, path, "")
+        threading.Thread(target=work, daemon=True, name="Home Library preview").start()
 
     # -- editing items on the Home Library (the Home tab's right-click) --
     def home_tracks(self, items: list[dict], artwork: bool = False) -> list[dict]:

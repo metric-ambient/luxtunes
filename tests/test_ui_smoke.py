@@ -4654,6 +4654,16 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     page.table.selectAll()
     page._copy_selected()
     assert copied == [[{"id": "2222222222222222", "name": "Only at Home"}]]
+    # A double-click plays it (copying is the right-click menu, the button, or a drag).
+    asked_play = []
+    monkeypatch.setattr(window, "_play_home_item", asked_play.append)
+    page.play_requested.disconnect()
+    page.play_requested.connect(window._play_home_item)
+    page._play_row(page.filter.index(0, 1))
+    assert asked_play and asked_play[0]["id"] == "2222222222222222" and len(copied) == 1
+    from luxtunes.ui.mpris import _track_path
+    assert _track_path({"id": "2A74FA8CE71D1A63"}) == "2A74FA8CE71D1A63"
+    assert _track_path({"id": 12}) == "12" and _track_path({}) == "0"
     # Dragged onto a library tab at the top: copied too.
     window.library_tabs[("library", "music")].items_dropped.emit([{"id": "3333333333333333"}])
     assert copied[-1] == [{"id": "3333333333333333"}]
@@ -4918,6 +4928,34 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         fixed = host.call(lambda c: c.execute("SELECT location FROM tracks WHERE persistent_id "
                                               "= '9999999999999998'").fetchone()[0])
         assert not home_library.file_damaged(fixed)
+        # A song here linked by mistake to an item another song here is linked
+        # to, while its own id is an item there: linked to that one.
+        twin_file = mp3(tmp_path / "HomeMedia" / "Music" / "s10.mp3", audio=b"\x0a" * 417,
+                        name="Blue Hour")
+        host.call(lambda c: _song(c, "ABCDEF0000000001", twin_file, name="Blue Hour"))
+        mistaken = _song(conn, "ABCDEF0000000001", mp3(tmp_path / "here" / "g.mp3",
+                                                         audio=b"\x0a" * 417, name="Blue Hour"),
+                         name="Blue Hour", home_id="2222222222222222")
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        app.processEvents()
+        assert library.load_track(conn, mistaken)["home_id"] == "ABCDEF0000000001"
+        # A double-click on the Home tab plays an item from the Home Library,
+        # brought into a cache: not added here, and its play not counted.
+        from luxtunes.core import paths
+        monkeypatch.setattr(paths, "cache_home", lambda: tmp_path / "cache")
+        heard = []
+        window.home_sync.preview("2222222222222222", lambda path, problem: heard.append(path))
+        wait(lambda: heard)
+        assert heard[0] is not None and heard[0].parent == home_ui.preview_folder()
+        before = conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+        played = []
+        monkeypatch.setattr(window.player, "play_queue", lambda tracks, start: played.extend(tracks))
+        window._play_home_item({"id": "2222222222222222", "name": "Morning"})
+        assert played and played[0]["_home_item"] and played[0]["location"] == str(heard[0])
+        window._on_track_finished(played[0])
+        window._on_track_started(played[0])
+        assert conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == before
         # An item changed from the Home tab (Get Info): saved there.
         # Each one shows in a progress bar at the bottom right; Stop leaves the rest unsent.
         window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"},

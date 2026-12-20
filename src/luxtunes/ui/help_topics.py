@@ -407,8 +407,9 @@ on the Home tab does it at once.</li>
 <li><b>Home</b>, at the top left, shows the Home Library's songs, with its own Music,
 Movies, TV Shows, Podcasts, and Audiobooks tabs under the Home Library's band (the tabs at
 the top of the window go back to this computer's library). Songs you have already are greyed.
-Select songs and click <b>Copy to My Library</b> (or drag them onto a library tab at the
-top) to copy them here. The totals at the bottom of the window are the Home Library's while
+Double-click a song to listen to it first: it plays from the Home Library without being
+added here, and its plays aren't counted. Select songs and click <b>Copy to My Library</b>
+(or right-click, or drag them onto a library tab at the top) to copy them here. The totals at the bottom of the window are the Home Library's while
 it is shown.</li>
 <li>The Home Library's playlists, smart playlists, and Radio Mixes are listed on the left;
 those you have already are greyed. Right-click one for <b>Copy to My Library</b> (its songs

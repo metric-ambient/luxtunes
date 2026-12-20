@@ -32,6 +32,13 @@ ROOT_INTERFACE = "org.mpris.MediaPlayer2"
 PLAYER_INTERFACE = "org.mpris.MediaPlayer2.Player"
 
 
+def _track_path(track: dict) -> str:
+    """The last part of a song's D-Bus path: its id (a Home Library item's,
+    16 hex digits, for one played from the Home tab), or 0."""
+    text = str(track.get("id") or 0)
+    return text if text.isascii() and text.isalnum() else "0"
+
+
 @ClassInfo({"D-Bus Interface": ROOT_INTERFACE})
 class _Root(QDBusAbstractAdaptor):
     def __init__(self, host: "Mpris"):
@@ -211,7 +218,7 @@ class Mpris(QObject):
         if track is None:
             return {"mpris:trackid": QDBusObjectPath("/org/mpris/MediaPlayer2/TrackList/NoTrack")}
         data = {
-            "mpris:trackid": QDBusObjectPath(f"/org/luxtunes/track/{int(track.get('id') or 0)}"),
+            "mpris:trackid": QDBusObjectPath(f"/org/luxtunes/track/{_track_path(track)}"),
             "xesam:title": track.get("name") or "",
             "xesam:album": track.get("album") or "",
         }

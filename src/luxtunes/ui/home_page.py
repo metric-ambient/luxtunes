@@ -12,6 +12,8 @@ browsed like the library here, with its own column of lists on the left.
     the band, choose which kind of item is shown (set_section; a kind with
     nothing in it has no tab); the search box filters it. The library tabs
     at the top of the window go back to this computer's library.
+  - A double-click (or Play, on the right-click menu) plays an item from the
+    Home Library without copying it here (play_requested).
   - Right-click: Get Info, Get Track Info Online, Get Album Artwork, and Get
     Lyrics Online change the item on the Home Library (edit_requested);
     Delete from Home Library deletes it there (delete_requested).
@@ -271,6 +273,7 @@ class HomePage(QWidget):
     show_requested = Signal(str)            # an item that is in My Library already
     edit_requested = Signal(str, list)      # "info", "online", "artwork", or "lyrics"; items
     delete_requested = Signal(list)         # items
+    play_requested = Signal(dict)           # an item, to listen to (not copied here)
     list_copy_requested = Signal(str, dict)     # "playlist" or "mix"; its entry
     list_delete_requested = Signal(str, dict)   # "playlist" or "mix"; its entry
     summary_changed = Signal()
@@ -377,7 +380,7 @@ class HomePage(QWidget):
         header.setSortIndicator(3, Qt.SortOrder.AscendingOrder)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
-        self.table.doubleClicked.connect(lambda _index: self._copy_selected())
+        self.table.doubleClicked.connect(self._play_row)
         self.table.selectionModel().selectionChanged.connect(
             lambda *_: self.summary_changed.emit())
         right_layout.addWidget(self.table, 1)
@@ -600,12 +603,20 @@ class HomePage(QWidget):
         self.filter.invalidate()
         self._show_count()
 
+    def _play_row(self, index):
+        item = self.model.items[self.filter.mapToSource(index).row()]
+        if not item.get("damaged"):
+            self.play_requested.emit(dict(item))
+
     def _menu(self, pos):
         items = self.selected_items()
         if not items:
             return
         menu = QMenu(self)
         chosen = [dict(i) for i in items]
+        play = menu.addAction("Play", lambda: self.play_requested.emit(dict(items[0])))
+        play.setEnabled(len(items) == 1 and not items[0].get("damaged"))
+        menu.addSeparator()
         for kind, label in (("info", "Get Info"), ("online", "Get Track Info Online…"),
                             ("artwork", "Get Album Artwork…"), ("lyrics", "Get Lyrics Online…")):
             menu.addAction(label, lambda k=kind: self.edit_requested.emit(k, chosen))
