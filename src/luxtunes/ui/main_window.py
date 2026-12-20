@@ -462,6 +462,7 @@ class MainWindow(QMainWindow):
         self.device_strip = DeviceStrip(self.activity)
         self.device_strip.device_clicked.connect(lambda key: self._pick_library_tab(("device", key)))
         self.device_strip.device_menu.connect(self._device_item_menu)
+        self.device_strip.device_eject.connect(self._eject_device)
         self.device_strip.items_shown_changed.connect(lambda _shown: self._update_library_tabs())
         left_row.addWidget(self.device_strip, 1)
         bar.addWidget(top_left)
@@ -6852,11 +6853,12 @@ class MainWindow(QMainWindow):
         self.up_next_button.setAccessibleName(tip)
 
     def _open_devices(self):
-        """Devices (top left): the device last shown, or the first one. With
-        no room for a button for each device beside it, and more than one
-        device, a menu of them instead."""
+        """Devices (top left): the device last shown, or the first one. A menu
+        of them instead when there is more than one and either there is no
+        room for a button for each beside Devices, or Network Device is one of
+        them (it never has a button of its own)."""
         keys = [key for key, _ in self._device_list]
-        if len(keys) > 1 and not self.device_strip.items_shown:
+        if len(keys) > 1 and (not self.device_strip.items_shown or NETWORK_DEVICE in keys):
             self._update_library_tabs()          # (a click toggled it: as it was)
             menu = self._devices_menu()
             menu.exec(self.devices_button.mapToGlobal(QPoint(0, self.devices_button.height())))
@@ -6883,11 +6885,14 @@ class MainWindow(QMainWindow):
             menu.exec(where)
 
     def _devices_menu(self) -> QMenu:
-        """Devices, when the top bar has no room for a button for each device:
-        a menu of them (the one on show ticked, "Syncing…" beside a busy one)."""
+        """Devices, when the top bar has no room for a button for each device,
+        or with Network Device: a menu of them (the one on show ticked,
+        "Syncing…" beside a busy one; Network Device last)."""
         menu = QMenu(self)
         current = self._current_source
         for key, name in self._device_list:
+            if key == NETWORK_DEVICE and not menu.isEmpty():
+                menu.addSeparator()
             busy = self.sidebar.is_busy(key)
             text = name + (" (Importing…)" if busy and key.startswith("cd:") else
                            " (Syncing…)" if busy else "")
@@ -7144,10 +7149,8 @@ class MainWindow(QMainWindow):
         if lists:
             kind = "playlist" if lists[0][0] == "playlist" else "Radio Mix"
             what = f"the {kind} “{name}”" if name else f"this {kind}"
-            detail = "The songs in it stay."
-            if lists_here:
-                detail += (f" The {kind} is also deleted from this computer, because the Home "
-                           "Library keeps everything in the libraries linked to it.")
+            detail = ("It is also deleted from this computer. " if lists_here else "") + \
+                "The songs in it stay."
         else:
             count = len(items)
             what = f"“{name}”" if count == 1 and name else \
@@ -7156,9 +7159,8 @@ class MainWindow(QMainWindow):
                 " to the Trash on that computer."
             if here:
                 n = len(here)
-                detail += (" The Home Library keeps everything in the libraries linked to it, so "
-                           + ("it is" if count == 1 else "all of them are" if n == count
-                              else "one of them is" if n == 1 else f"{n:,} of them are")
+                detail += (" " + ("It is" if count == 1 else "They are" if n == count
+                                  else "One of them is" if n == 1 else f"{n:,} of them are")
                            + " also deleted from this computer, and "
                            + ("its file goes" if n == 1 else "their files go") + " to the Trash.")
         box = QMessageBox(self)

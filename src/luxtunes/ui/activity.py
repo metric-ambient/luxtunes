@@ -27,7 +27,7 @@ from __future__ import annotations
 import time
 from collections import deque
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -326,10 +326,13 @@ class DeviceStrip(QWidget):
     but only when all of them fit (else none: Devices opens the Devices
     screen, which has them all); while a device is busy, its task instead.
     After the devices, a TV streaming from this computer shows the same way,
-    with its name (set_tvs); it is only a sign, and a click does nothing."""
+    with its name (set_tvs); it is only a sign, and a click does nothing.
+    With the mouse over a device's button, an eject button shows at its top
+    right (not for a phone connected over Wi-Fi: there is nothing to eject)."""
 
     device_clicked = Signal(str)            # the device's key
     device_menu = Signal(str, object)       # the device's key, where (global)
+    device_eject = Signal(str)              # the device's key
     items_shown_changed = Signal(bool)
 
     ITEM_WIDTH, GAP = 88, 6
@@ -342,6 +345,7 @@ class DeviceStrip(QWidget):
         self._current: str | None = None
         self.items_shown = False
         self.buttons: dict[str, QToolButton] = {}
+        self.eject_buttons: dict[str, QToolButton] = {}
         self._tvs: list[str] = []                          # names of the TVs streaming
         self.tv_buttons: list[QToolButton] = []
         self._rows: dict[str, TaskRow] = {}
@@ -386,7 +390,8 @@ class DeviceStrip(QWidget):
             button.hide()
             button.setParent(None)
             button.deleteLater()
-        self.buttons = {}
+        self.buttons, self.eject_buttons = {}, {}
+        from luxtunes.ui.widgets import NETWORK_PREFIX
         for key, name, _shape in self._devices:
             button = QToolButton()
             button.setObjectName("libraryTab")              # looks like the tabs
@@ -403,7 +408,45 @@ class DeviceStrip(QWidget):
                 lambda pos, k=key, b=button: self.device_menu.emit(k, b.mapToGlobal(pos)))
             self._items_row.insertWidget(self._items_row.count() - 1, button)
             self.buttons[key] = button
+            if not key.startswith(NETWORK_PREFIX):
+                eject = QToolButton(button)
+                eject.setObjectName("deviceEject")
+                eject.setFixedSize(18, 18)
+                eject.setIconSize(QSize(12, 12))
+                eject.setCursor(Qt.CursorShape.PointingHandCursor)
+                eject.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                eject.setToolTip(f"Eject “{name}”")
+                eject.setAccessibleName(f"Eject {name}")
+                eject.setStyleSheet(
+                    "QToolButton#deviceEject { border: none; background: transparent; "
+                    "border-radius: 9px; padding: 0; } QToolButton#deviceEject:hover "
+                    "{ background: rgba(128, 128, 128, 110); }")
+                eject.move(self.ITEM_WIDTH - 20, 2)
+                eject.clicked.connect(lambda checked=False, k=key: self.device_eject.emit(k))
+                eject.hide()
+                button.installEventFilter(self)
+                self.eject_buttons[key] = eject
         self.refresh_icons()
+
+    def eventFilter(self, watched, event):
+        """A device's eject button shows while the mouse is over its button."""
+        if event.type() in (QEvent.Type.Enter, QEvent.Type.Leave):
+            for key, button in self.buttons.items():
+                if button is watched and key in self.eject_buttons:
+                    eject = self.eject_buttons[key]
+                    if event.type() == QEvent.Type.Enter:
+                        self._color_eject(key)
+                        eject.show()
+                        eject.raise_()
+                    else:
+                        eject.hide()
+        return super().eventFilter(watched, event)
+
+    def _color_eject(self, key: str):
+        from luxtunes.ui import line_icons, theme
+        on = self.buttons[key].isChecked()
+        color = theme.current["tab_on_text"] if on else theme.current["text"]
+        self.eject_buttons[key].setIcon(line_icons.icon("eject", color, 12))
 
     def refresh_icons(self):
         """The buttons' icons and names, in the style's colors (and after a resize:

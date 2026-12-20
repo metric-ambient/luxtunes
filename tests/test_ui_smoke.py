@@ -409,6 +409,45 @@ def test_ipod_device_page(window, tmp_path):
     window.reload_library()                          # (the real devices again)
     app.processEvents()
     assert strip.items_shown
+    # The mouse over its button: an eject button at its top right.
+    from PySide6.QtCore import QEvent
+    eject = strip.eject_buttons[ipod.key]
+    assert eject.isHidden()
+    app.sendEvent(strip.buttons[ipod.key], QEvent(QEvent.Type.Enter))
+    assert not eject.isHidden() and eject.x() > strip.buttons[ipod.key].width() // 2
+    asked = []
+    strip.device_eject.disconnect(window._eject_device)        # (not ejected for real here)
+    strip.device_eject.connect(asked.append)
+    eject.click()
+    assert asked == [ipod.key]
+    strip.device_eject.disconnect(asked.append)
+    strip.device_eject.connect(window._eject_device)
+    app.sendEvent(strip.buttons[ipod.key], QEvent(QEvent.Type.Leave))
+    assert eject.isHidden()
+    # With Network Device (Wi-Fi sync on), Devices opens a menu, Network Device last.
+    from luxtunes.core import network_prefs
+    from luxtunes.ui.widgets import NETWORK_DEVICE
+    network_prefs.set_allowed(window.conn, "wifi_sync", True)
+    window.reload_library()
+    assert NETWORK_DEVICE not in strip.buttons
+    shown = []
+    real_menu = window._devices_menu
+
+    class Shown:                                   # (the menu, not opened)
+        def __init__(self, menu):
+            self.menu = menu
+
+        def exec(self, *where):
+            shown.append([x.text() for x in self.menu.actions()])
+    window._devices_menu = lambda: Shown(real_menu())
+    try:
+        window._open_devices()
+    finally:
+        del window._devices_menu
+    assert shown and shown[0][0] == window._device_name(ipod) and shown[0][-1] == \
+        "Network Device" and shown[0][1] == ""
+    network_prefs.set_allowed(window.conn, "wifi_sync", False)
+    window.reload_library()
     # Its own buttons and ⋯ are at the bottom of its page, beside how full it is.
     assert page.isAncestorOf(page.actions) and page.more_button.isVisibleTo(page)
     assert not window.screen_bar.isVisibleTo(window)
@@ -4648,7 +4687,7 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     window._delete_home_items([{"id": "6666666666666666", "name": "Linked"},
                                {"id": "2222222222222222", "name": "Only at Home"}])
     assert deleting[-1][0] == ["6666666666666666", "2222222222222222"]
-    assert "one of them is also deleted" in asked[-1]
+    assert "One of them is also deleted" in asked[-1] and "keeps" not in asked[-1]
     assert library.load_track(conn, other) is None
 
     # Forgetting the Home Library: everything about it goes again.
