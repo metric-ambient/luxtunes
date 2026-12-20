@@ -4475,6 +4475,36 @@ class MainWindow(QMainWindow):
                     noun = "song" if count == 1 else "songs"
                 elif box.clickedButton() is not delete_now:
                     return
+            # Songs whose copy on the Home Library is damaged: replaced there first.
+            damaged = self.home_sync.damaged
+            broken = [t for t in tracks if damaged and (self.conn.execute(
+                "SELECT upper(home_id) FROM tracks WHERE id = ?", (t["id"],)).fetchone()
+                or [None])[0] in damaged]
+            if broken:
+                n = len(broken)
+                box = QMessageBox(self)
+                box.setWindowTitle("LuxTunes")
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setText(f"{'One' if n == 1 else f'{n:,}'} of the selected items "
+                            f"{'is' if n == 1 else 'are'} damaged on the Home Library.")
+                box.setInformativeText("Replace First sends the copies here to the Home Library, "
+                                       "then deletes them here (their files go to the Trash).")
+                replace_first = box.addButton("Replace First", QMessageBox.ButtonRole.AcceptRole)
+                delete_now = box.addButton("Delete Now", QMessageBox.ButtonRole.DestructiveRole)
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.setDefaultButton(replace_first)
+                box.exec()
+                if box.clickedButton() is replace_first:
+                    left = {t["id"] for t in broken}
+                    self.home_sync.delete_after_repair |= left
+                    self.home_sync.sync_now()
+                    tracks = [t for t in tracks if t["id"] not in left]
+                    if not tracks:
+                        return
+                    count = len(tracks)
+                    noun = "song" if count == 1 else "songs"
+                elif box.clickedButton() is not delete_now:
+                    return
 
         # Deleting from the library itself: confirm, then ask about the files.
         answer = QMessageBox.question(

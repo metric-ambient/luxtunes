@@ -4561,6 +4561,21 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     window.home_sync.unsent.clear()
     window._home_library_loaded(copying.deepcopy(data))
     assert page.filter.rowCount() == 2
+    # An item damaged on the Home Library: ⚠, listed under Damaged, and not copied.
+    hurt = copying.deepcopy(data)
+    hurt["version"] = "v-damaged"
+    hurt["items"][1]["damaged"] = True
+    window._home_library_loaded(hurt)
+    row = next(r for r, i in enumerate(page.model.items) if i["id"] == "2222222222222222")
+    assert page.model.data(page.model.index(row, 0)) == "⚠"
+    top = page.lists.topLevelItem(0)
+    assert "Damaged" in [top.child(i).text(0) for i in range(top.childCount())]
+    before = len(copied)
+    page.table.selectAll()
+    page._copy_selected()
+    assert len(copied) == before or all(i["id"] != "2222222222222222" for i in copied[-1])
+    page.table.clearSelection()
+    window._home_library_loaded(copying.deepcopy(data))
     window.grab()
     page.section_tabs["movie"].click()
     assert window.body.currentWidget() is page and page.filter.rowCount() == 1
@@ -4794,6 +4809,27 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         wait(lambda: not window.home_sync.busy)
         assert window.home_sync.reachable and home_library.since(conn) == newest
         assert "update LuxTunes" in window.home_sync.last_result
+        # A song whose file on the Home Library is damaged: the copy here replaces
+        # it at the next sync, then is deleted here when that was asked.
+        from luxtunes.core import trash
+        monkeypatch.setattr(trash, "move_to_trash",
+                            lambda location: (Path(location).unlink(), None)[1])
+        broken = tmp_path / "HomeMedia" / "Music" / "s3.mp3"
+        broken.write_bytes(bytes(200_000))
+        host.call(lambda c: _song(c, "3333333333333333", str(broken), name="Low Tide"))
+        host.call(lambda c: home_library.check_files(
+            host.path, lambda new: home_library.save_keys(c, new)))
+        good = mp3(tmp_path / "here" / "c.mp3", audio=b"\x04" * 417, name="Low Tide")
+        c3 = _song(conn, "CCCCCCCCCCCCCCCC", good, name="Low Tide", home_id="3333333333333333")
+        window.home_sync.delete_after_repair.add(c3)
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        wait(lambda: library.load_track(conn, c3) is None)
+        fixed = host.call(lambda c: c.execute("SELECT location FROM tracks WHERE persistent_id "
+                                              "= '3333333333333333'").fetchone()[0])
+        assert not home_library.file_damaged(fixed)
+        assert "1 damaged song replaced" in window.home_sync.last_result
+        assert window.home_sync.damaged == set()
         # An item changed from the Home tab (Get Info): saved there.
         # Each one shows in a progress bar at the bottom right; Stop leaves the rest unsent.
         window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"},

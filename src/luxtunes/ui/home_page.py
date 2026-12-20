@@ -19,7 +19,9 @@ browsed like the library here, with its own column of lists on the left.
     mix: Copy to My Library (list_copy_requested) or Delete from Home Library
     (list_delete_requested).
   - Items, playlists, and mixes that are in the library here already are
-    greyed (items with a check).
+    greyed (items with a check). An item whose file is damaged on the Home
+    Library has a ⚠ instead and is not copied; HOME LIBRARY then also lists
+    Damaged.
   - The totals at the bottom of the window are the Home Library's while its
     page is shown (summary, summary_changed).
 
@@ -38,6 +40,7 @@ from PySide6.QtCore import (
     QModelIndex,
     QSortFilterProxyModel,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QColor
@@ -66,7 +69,8 @@ RECENT_DAYS = 30
 COLUMNS = (("have", "✓", 28), ("name", "Name", 280), ("total_time", "Time", 55),
            ("artist", "Artist", 180), ("album", "Album", 230), ("genre", "Genre", 100),
            ("year", "Year", 50), ("date_added", "Date Added", 130))
-LIST_ALL, LIST_RECENT, LIST_MISSING = "all", "recent", "missing"
+LIST_ALL, LIST_RECENT, LIST_MISSING, LIST_DAMAGED = "all", "recent", "missing", "damaged"
+DAMAGED_TIP = "Damaged on the Home Library: its file holds no usable sound"
 SECTIONS = (("music", "Music"), ("movie", "Movies"), ("tvshow", "TV Shows"),
             ("podcast", "Podcasts"), ("audiobook", "Audiobooks"))
 
@@ -76,15 +80,24 @@ class HomeModel(QAbstractTableModel):
         super().__init__(parent)
         self.items: list[dict] = []
         self.have: set[str] = set()
+        self._sort_keys: dict[int, list] = {}    # column -> each row's sort key (made once)
 
     def set_items(self, items: list[dict], have: set[str]):
         self.beginResetModel()
         self.items = items
         self.have = {h.upper() for h in have}
+        self._sort_keys = {}
         self.endResetModel()
+
+    def changed_rows(self, rows):
+        """These rows' details changed: their sort keys are made again."""
+        for keys in self._sort_keys.values():
+            for row in rows:
+                keys[row] = None
 
     def set_have(self, have: set[str]):
         self.have = {h.upper() for h in have}
+        self._sort_keys.pop(0, None)                # (the ✓ column sorts by it)
         if self.items:
             self.dataChanged.emit(self.index(0, 0), self.index(len(self.items) - 1,
                                                                len(COLUMNS) - 1))
@@ -115,9 +128,10 @@ class HomeModel(QAbstractTableModel):
             return None
         item = self.items[index.row()]
         key = COLUMNS[index.column()][0]
+        damaged = bool(item.get("damaged"))
         if role == Qt.ItemDataRole.DisplayRole:
             if key == "have":
-                return "✓" if self.has(item) else ""
+                return "⚠" if damaged else "✓" if self.has(item) else ""
             if key == "name":
                 return item.get("name") or ""
             if key == "total_time":
@@ -132,9 +146,14 @@ class HomeModel(QAbstractTableModel):
             color.setAlpha(120)
             return color
         if role == Qt.ItemDataRole.ForegroundRole and key == "have":
+            if damaged:
+                from luxtunes.ui import theme
+                return QColor(theme.current["warning"])
             return QColor(HOME_COLOR)
         if role == Qt.ItemDataRole.TextAlignmentRole and key in ("total_time", "year"):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.ToolTipRole and key == "have" and damaged:
+            return DAMAGED_TIP
         if role == Qt.ItemDataRole.ToolTipRole and key == "have" and self.has(item):
             return "In My Library"
         if role == Qt.ItemDataRole.UserRole:
@@ -142,6 +161,15 @@ class HomeModel(QAbstractTableModel):
         return None
 
     def sort_value(self, row: int, column: int):
+        keys = self._sort_keys.get(column)
+        if keys is None:
+            keys = self._sort_keys[column] = [None] * len(self.items)
+        value = keys[row]
+        if value is None:
+            value = keys[row] = self._sort_value(row, column)
+        return value
+
+    def _sort_value(self, row: int, column: int):
         item = self.items[row]
         key = COLUMNS[column][0]
         if key == "have":
@@ -183,6 +211,8 @@ class HomeFilter(QSortFilterProxyModel):
         elif (item.get("media_kind") or "music") != self.section:
             return False
         if self.listing == LIST_MISSING and model.has(item):
+            return False
+        if self.listing == LIST_DAMAGED and not item.get("damaged"):
             return False
         if self.listing == LIST_RECENT and (item.get("date_added") or "") < self.recent_since:
             return False
@@ -246,6 +276,7 @@ class HomePage(QWidget):
         self.playlists: list[dict] = []
         self.mixes: list[dict] = []
         self.lists_here: set[str] = set()   # playlists and mixes here (their ids)
+        self._refilter_pending = False
         self.loaded = False
         self.name, self.state = "", ""
         outer = QVBoxLayout(self)
@@ -376,6 +407,8 @@ class HomePage(QWidget):
         rows += [(key, label, line_icons.icon(shape, text, 16)) for key, label, shape in (
             (LIST_ALL, "All", "music"), (LIST_RECENT, "Recently Added", "plus"),
             (LIST_MISSING, "Not in My Library", "download_circle"))]
+        if any(i.get("damaged") for i in self.model.items):
+            rows.append((LIST_DAMAGED, "Damaged", line_icons.icon("warning", text, 16)))
         for title, smart in (("SMART PLAYLISTS", True), ("PLAYLISTS", False)):
             lists = [p for p in self.playlists if bool(p.get("smart")) == smart]
             if lists:
@@ -521,7 +554,7 @@ class HomePage(QWidget):
 
     def _copy_selected(self):
         wanted = [{"id": i["id"], "name": i.get("name")} for i in self.selected_items()
-                  if not self.model.has(i)]
+                  if not self.model.has(i) and not i.get("damaged")]
         if wanted:
             self.copy_requested.emit(wanted)
 
@@ -536,13 +569,24 @@ class HomePage(QWidget):
         if not wanted:
             return
         shown = ("name", "artist", "album_artist", "album", "genre", "year", "media_kind")
+        rows = []
         for row, item in enumerate(self.model.items):
             values = wanted.get(item["id"].upper())
             if values is None:
                 continue
             item.update({k: v for k, v in values.items() if k in item or k in shown})
-            self.model.dataChanged.emit(self.model.index(row, 0),
-                                        self.model.index(row, len(COLUMNS) - 1))
+            rows.append(row)
+        if not rows:
+            return
+        self.model.changed_rows(rows)
+        self.model.dataChanged.emit(self.model.index(min(rows), 0),
+                                    self.model.index(max(rows), len(COLUMNS) - 1))
+        if not self._refilter_pending:          # (once, after a whole batch of changes)
+            self._refilter_pending = True
+            QTimer.singleShot(0, self._refilter)
+
+    def _refilter(self):
+        self._refilter_pending = False
         self.filter.invalidate()
         self._show_count()
 
@@ -556,7 +600,7 @@ class HomePage(QWidget):
                             ("artwork", "Get Album Artwork…"), ("lyrics", "Get Lyrics Online…")):
             menu.addAction(label, lambda k=kind: self.edit_requested.emit(k, chosen))
         menu.addSeparator()
-        missing = [i for i in items if not self.model.has(i)]
+        missing = [i for i in items if not self.model.has(i) and not i.get("damaged")]
         copy = menu.addAction(f"Copy to My Library ({len(missing)})" if len(missing) > 1
                               else "Copy to My Library", self._copy_selected)
         copy.setEnabled(bool(missing))

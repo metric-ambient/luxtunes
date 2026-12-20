@@ -73,6 +73,7 @@ Items are named by their 16-hex-digit id (the library's persistent id).
 |---|---|
 | `GET /home/v1/hello` | `{"protocol": 1, "computer", "library", "app", "seq", "items"}`: `seq` is the newest change |
 | `GET /home/v1/library?since=<version>` | `{"version", "unchanged": false, "items": [...], "playlists": [...], "mixes": [...]}`, or `{"version", "unchanged": true}` |
+| `GET /home/v1/damaged` | `{"items": [<item>, ...]}`: the items whose files are damaged |
 | `GET /home/v1/changes?since=<seq>` | `{"seq", "more", "full", "changes": {"<item>": ["genre", ...]}}` |
 | `POST /home/v1/details` `{"items": [...]}` (up to 200) | `{"items": {"<item>": {details..., "artwork_count"}}}` |
 | `GET /home/v1/artwork/<item>` | `{"images": ["<base64>", ...]}` (front cover first) |
@@ -87,8 +88,8 @@ Items are named by their 16-hex-digit id (the library's persistent id).
 **Library.** Each item has its id and, when they are set: `media_kind`, `name`, `artist`,
 `album_artist`, `album`, `genre`, `year`, `track_number`, `track_count`, `disc_number`,
 `disc_count`, `total_time` (ms), `size`, `date_added`, `kind`, `compilation`, `show`,
-`season`, `episode_number`, the sort fields, `bit_rate`, `artwork_count`. No file paths and
-no lyrics. Playlists: `{"id", "name", "smart", "items": [<item>, ...]}`, without folders
+`season`, `episode_number`, the sort fields, `bit_rate`, `artwork_count`, and `"damaged":
+true` for an item whose file is damaged. No file paths and no lyrics. Playlists: `{"id", "name", "smart", "items": [<item>, ...]}`, without folders
 (a smart playlist with its rules too, `info` and `criteria`, as under Lists). Saved Radio
 Mixes: as under Lists. A connected computer can copy a playlist or mix to its own library:
 it copies the songs it lacks first, then makes it with the same id (a smart playlist from
@@ -118,6 +119,15 @@ for one hour, for this computer only), or `507` if its drive lacks room. The upl
 exactly `size` bytes; the Home Library checks the SHA-256, adds the song (keeping the item
 id when it is free), files it in its media folder, and answers its item id. A damaged or
 incomplete upload is answered `400` and discarded.
+
+**Damaged files.** The Home Library checks each of its files once, and again when the file
+changes. A file is damaged when it is empty, when its first and last 64 KiB are all zero
+bytes, or when it is an audio file the tag reader cannot open. A connected computer that has
+a good copy of a damaged item offers it with `"replace": "<item>"` added to the offer. The
+Home Library answers `409` if the item is not damaged (it looks at the file again first).
+Otherwise it takes the upload as usual, moves the damaged file to its Trash, puts the new file
+in its place, and writes the item's details into it. The answer to the upload is the item's
+own id.
 
 **Edit.** `{"id", "fields": {details...}, "artwork": ["<base64>", ...]}` (`artwork` only
 when the artwork changed; an empty list removes it). Only the details listed above are

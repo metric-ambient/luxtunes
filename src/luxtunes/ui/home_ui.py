@@ -64,6 +64,7 @@ LOOK_EVERY = 5000                 # ms between looks at the network (sharing)
 TICK = 30_000                     # ms between looks for something to send (connected)
 CATCH_UP_EVERY = 15 * 60          # seconds between catching up on edits made elsewhere
 CALL_TIME = 300                   # seconds the server waits for the window
+CHECK_EVERY = 6 * 3600           # s between checks of the library's files for damage
 RELOAD_QUIET = 15_000             # ms without new songs before the library is shown again
 
 
@@ -140,10 +141,33 @@ class HomeSharing(QObject):
                     self.call, library_name=lambda: self._library)
                 self.problem = ""
                 self._write_lrc_once()
+                self._last_check = 0.0
             except (tv_streaming.TvError, wifi.WifiError, OSError) as error:
                 if str(error) != self.problem:
                     log.warning("Home Library: %s", error)
                 self.problem = str(error)
+
+        if self.server is not None and not getattr(self, "_checking", False) and \
+                time.monotonic() - getattr(self, "_last_check", 0.0) > CHECK_EVERY:
+            self._check_files()
+
+    def _check_files(self):
+        """Every file of the library checked for damage (home_library.check_files),
+        on a thread; a file is checked again only once it changes."""
+        self._checking, self._last_check = True, time.monotonic()
+
+        def work():
+            try:
+                count = home_library.check_files(
+                    self._db_path, lambda new: self.call(home_library.save_keys, new),
+                    self._lrc_stop)
+                damaged = len(self.call(home_library.damaged_items))
+                log.info("Home Library: checked %d files; %d are damaged", count, damaged)
+            except Exception:
+                log.exception("Home Library: checking the files failed")
+            finally:
+                self._checking = False
+        threading.Thread(target=work, daemon=True, name="Home Library file check").start()
 
     def _write_lrc_once(self):
         """Timed lyrics beside every song, once (later ones as they change)."""
@@ -263,6 +287,8 @@ class HomeSync(QObject):
         self._edit_index = 0                # the change being sent, of _edit_total
         self._problems_seen: list[str] = []
         self.unsent: dict[str, dict] = {}    # item -> changes not saved there yet (shown anyway)
+        self.damaged: set[str] = set()       # items whose files are damaged there (last sync)
+        self.delete_after_repair: set[int] = set()   # songs here to delete once replaced there
         self._lists_refused = ""            # the playlists the Home Library could not take
         self._updated = 0                   # songs here changed by the sync running
         self._kind_pulled = False           # one of them moved to another section
@@ -320,10 +346,12 @@ class HomeSync(QObject):
         if lists is not None and not (self._wanted or due) and \
                 home_library.lists_hash(lists) == self._lists_refused:
             lists = None                  # (refused last time: tried again at the next catch-up)
-        if not (self._wanted or due or lists is not None or home_library.has_work(self.conn)):
+        repair = self._wanted or due or bool(self.delete_after_repair)
+        if not (repair or lists is not None or home_library.has_work(self.conn)):
             return
         self._wanted = False
         work = home_library.plan(self.conn)
+        work["repair"] = repair
         work["lists"] = lists
         work["refresh"] = home_library.needs_details(self.conn)
         self.busy = True
@@ -335,7 +363,7 @@ class HomeSync(QObject):
     def _sync(self, work: dict, found: dict):
         client = home_library.Client(found)
         problems: list[str] = []
-        sent = edits = pulled = 0
+        sent = edits = pulled = repaired = 0
         started = False
         try:
             client.hello()
@@ -387,6 +415,38 @@ class HomeSync(QObject):
                 sent += 1
                 log.info("Home Library: sent %r", song["name"])
                 self.post(self._song_sent, song["track_id"], home_id)
+            if work.get("repair") and not self._stop.is_set():
+                from luxtunes.core.paths import find_file
+                damaged = client.damaged()
+                self.post(self._damaged_known, set(damaged))
+                fixable = []
+                for pid in damaged:
+                    song = work["here"].get(pid)
+                    path = find_file(song["location"]) if song else None
+                    if path and not home_library.file_damaged(path):
+                        fixable.append((pid, song, path))
+                for track_id in list(self.delete_after_repair):      # (fine there already)
+                    pid = next((p for p, s in work["here"].items() if s["track_id"] == track_id),
+                               None)
+                    if pid is not None and pid not in damaged:
+                        self.post(self._repaired, track_id)
+                if fixable and not started:
+                    started = True
+                    self.post(self.activity.start_task, "home", "Home Library",
+                              "Replacing damaged songs…", "Stop sending to the Home Library")
+                for index, (pid, song, path) in enumerate(fixable):
+                    if self._stop.is_set():
+                        break
+                    self.post(self.activity.update_count, "home",
+                              f"Replacing “{song['name'] or 'Untitled'}”", index, len(fixable))
+                    try:
+                        client.send_song(path, song["info"], stop=self._stop, replace=pid)
+                    except home_library.RequestError as error:
+                        problems.append(f"{song['name']}: {error}")
+                        continue
+                    repaired += 1
+                    log.info("Home Library: replaced the damaged copy of %r there", song["name"])
+                    self.post(self._repaired, song["track_id"], pid)
             if not self._stop.is_set():
                 pulled = self._catch_up(client, work)
             if work.get("lists") is not None and not self._stop.is_set():
@@ -412,7 +472,7 @@ class HomeSync(QObject):
         except Exception as error:                  # (never leave the window waiting)
             log.exception("Home Library: the sync failed")
             problems.insert(0, f"{type(error).__name__}: {error}")
-        self.post(self._sync_done, started, sent, edits, pulled, problems)
+        self.post(self._sync_done, started, sent, edits, pulled, problems, repaired)
 
     def _catch_up(self, client, work: dict) -> int:
         after, full, changed = work["since"], work["full"], {}
@@ -485,11 +545,28 @@ class HomeSync(QObject):
         if self.window is not None:
             self.window._refresh_home_column(track_ids)
 
-    def _sync_done(self, started: bool, sent: int, edits: int, pulled: int, problems: list[str]):
+    def _damaged_known(self, damaged: set[str]):
+        self.damaged = damaged
+
+    def _repaired(self, track_id: int, pid: str | None = None):
+        """A song's good copy replaced the damaged one on the Home Library (or
+        it was not damaged there): deleted here now if that was asked."""
+        if pid is not None:
+            self.damaged.discard(pid)
+        if track_id in self.delete_after_repair:
+            self.delete_after_repair.discard(track_id)
+            if self.window is not None:
+                self.window._delete_after_sending(track_id)
+
+    def _sync_done(self, started: bool, sent: int, edits: int, pulled: int, problems: list[str],
+                   repaired: int = 0):
         self.busy = False
         parts = []
         if sent:
             parts.append(f"{sent} song{'s' if sent != 1 else ''} sent")
+        if repaired:
+            parts.append(f"{repaired} damaged song{'s' if repaired != 1 else ''} replaced "
+                         "on the Home Library")
         if edits:
             parts.append(f"{edits} change{'s' if edits != 1 else ''} sent")
         updated, self._updated = self._updated, 0

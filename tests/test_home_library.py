@@ -520,3 +520,65 @@ def test_the_list_is_read_again_after_a_change_even_if_file_times_stay(home, mon
         assert again["items"][0]["media_kind"] == "audiobook"
     finally:
         server.stop()
+
+
+def test_damaged_files_are_found(tmp_path):
+    good = mp3(tmp_path / "good.mp3", name="Night Swim")
+    zeros = tmp_path / "zeros.mp3"
+    zeros.write_bytes(bytes(300_000))
+    junk = tmp_path / "junk.mp3"
+    junk.write_bytes(bytes(range(1, 251)) * 400)
+    video = tmp_path / "clip.mkv"
+    video.write_bytes(bytes(range(1, 251)) * 400)
+    empty = tmp_path / "empty.flac"
+    empty.write_bytes(b"")
+    assert not home_library.file_damaged(good)
+    assert home_library.file_damaged(str(zeros)) and home_library.file_damaged(str(junk))
+    assert not home_library.file_damaged(str(video))          # (only audio is opened)
+    assert home_library.file_damaged(str(empty))
+    assert home_library.sound_key(str(zeros)) == home_library.DAMAGED
+
+
+def test_a_damaged_file_is_replaced_by_a_good_copy(home, monkeypatch):
+    from luxtunes.core import trash
+    host, tmp = home["host"], home["tmp"]
+    gone = []
+    monkeypatch.setattr(trash, "move_to_trash",
+                        lambda location: (gone.append(location), Path(location).unlink(), None)[2])
+    broken = tmp / "HomeMedia" / "Music" / "Example Band" / "Tides" / "01 Night Swim.mp3"
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(bytes(200_000))
+    fine = mp3(tmp / "HomeMedia" / "Music" / "Example Band" / "Tides" / "02 Morning.mp3",
+               audio=b"\x02" * 417, name="Morning")
+    host.call(lambda c: (_song(c, "1111111111111111", str(broken), name="Night Swim",
+                               genre="Folk"),
+                         _song(c, "2222222222222222", fine, name="Morning")))
+    checked = home_library.check_files(host.path, lambda new: host.call(home_library.save_keys,
+                                                                         new))
+    assert checked == 2 and host.call(home_library.damaged_items) == ["1111111111111111"]
+    assert home_library.check_files(host.path, lambda new: None) == 0     # (checked once)
+    found = _pair(home, "desk")
+    server = home_library.HomeServer(
+        host.path, lambda: home["paired"], "127.0.0.1", home["port"], host.call,
+        lambda: str(tmp / "HomeMedia"), identity_files=home["ids"]["home"])
+    try:
+        client = home_library.Client(found, home["ids"]["desk"])
+        shown = {i["id"]: i for i in client.library()["items"]}
+        assert shown["1111111111111111"].get("damaged") and not shown["2222222222222222"].get(
+            "damaged")
+        assert client.damaged() == ["1111111111111111"]
+        good = mp3(tmp / "desk" / "a.mp3", name="Night Swim")
+        info = {"id": "AAAAAAAAAAAAAAAA", "name": "Night Swim"}
+        with pytest.raises(home_library.RequestError) as refused:
+            client.send_song(good, info, replace="2222222222222222")     # (not damaged)
+        assert refused.value.answer["status"] == 409
+        assert client.send_song(good, info, replace="1111111111111111") == "1111111111111111"
+        assert gone == [str(broken)]
+        row = host.call(lambda c: c.execute("SELECT * FROM tracks WHERE persistent_id = "
+                                            "'1111111111111111'").fetchone())
+        assert not home_library.file_damaged(row["location"]) and row["genre"] == "Folk"
+        assert tags.read_fields(row["location"])["genre"] == "Folk"   # (its details, written in)
+        assert client.damaged() == [] and host.call(
+            lambda c: c.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]) == 2
+    finally:
+        server.stop()

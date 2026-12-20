@@ -488,6 +488,44 @@ def details_key(details: dict) -> tuple:
             text(details.get("album")))
 
 
+DAMAGED = "damaged"                 # audio_key of a file that holds no usable sound
+ZERO_CHECK = 65536                  # bytes read at each end of a file to see if it is empty
+
+
+def file_damaged(path: str) -> bool:
+    """A file that cannot be the song it is meant to be: empty, nothing but
+    zero bytes at its start and its end (what a copy that failed part-way
+    can leave), or an audio file the tag reader cannot open at all."""
+    from luxtunes.core.add_files import AUDIO_EXTENSIONS
+    from luxtunes.core.tags import TagError, _open
+    try:
+        size = os.path.getsize(path)
+        if size == 0:
+            return True
+        with open(path, "rb") as handle:
+            head = handle.read(ZERO_CHECK)
+            handle.seek(max(0, size - ZERO_CHECK))
+            tail = handle.read(ZERO_CHECK)
+    except OSError:
+        return False                    # (a file that cannot be opened now: not judged)
+    if not any(head) and not any(tail):
+        return True
+    if Path(path).suffix.lower() not in AUDIO_EXTENSIONS:
+        return False
+    try:
+        _open(path)
+    except TagError:
+        return True
+    except Exception:                   # (the tag reader can fail in other ways too)
+        return True
+    return False
+
+
+def sound_key(path: str) -> str | None:
+    """audio_key, or DAMAGED for a damaged file."""
+    return DAMAGED if file_damaged(path) else audio_key(path)
+
+
 def _stamp(path: str) -> str | None:
     try:
         st = os.stat(path)
@@ -511,11 +549,48 @@ def known_keys(conn: sqlite3.Connection, rows=None) -> tuple[dict[int, str], dic
         if now is None:
             continue
         if key is None or stamp != now:
-            key = audio_key(path)
+            key = sound_key(path)
             new[track_id] = (key, now)
-        if key:
+        if key and key != DAMAGED:
             keys[track_id] = key
     return keys, new
+
+
+def check_files(db_path: str, save, stop=None, batch: int = 200) -> int:
+    """The Home Library's files, each checked once (again when it changes):
+    its sound key, or DAMAGED (file_damaged). save(new) keeps each batch, as
+    save_keys (on the window's thread). Returns how many were checked."""
+    from luxtunes.core.paths import find_file
+    conn = tv_streaming._read_only(db_path)
+    try:
+        rows = conn.execute("SELECT id, location, audio_key, audio_key_stamp, media_kind "
+                            "FROM tracks").fetchall()
+    finally:
+        conn.close()
+    new, count = {}, 0
+    for track_id, location, key, stamp, kind in rows:
+        if stop is not None and stop.is_set():
+            break
+        if kind in LEFT_OUT:
+            continue
+        path = find_file(location)
+        now = _stamp(path) if path else None
+        if now is None or (key is not None and stamp == now):
+            continue
+        new[track_id] = (sound_key(path), now)
+        count += 1
+        if len(new) >= batch:
+            save(new)
+            new = {}
+    if new:
+        save(new)
+    return count
+
+
+def damaged_items(conn: sqlite3.Connection) -> list[str]:
+    """The Home Library's items whose files are damaged (check_files)."""
+    return [r[0] for r in conn.execute("SELECT persistent_id FROM tracks WHERE audio_key = ?",
+                                       (DAMAGED,))]
 
 
 def save_keys(conn: sqlite3.Connection, new: dict[int, tuple]) -> None:
@@ -616,6 +691,59 @@ def apply_edit(conn: sqlite3.Connection, pid: str, values: dict, artworks=None,
     return track_id
 
 
+def _still_damaged(conn: sqlite3.Connection, pid: str) -> bool:
+    """The item's file is damaged, looked at again now (it may have been
+    replaced since it was last checked)."""
+    from luxtunes.core.paths import find_file
+    row = _track_of(conn, pid)
+    if row is None or row["audio_key"] != DAMAGED:
+        return False
+    path = find_file(row["location"])
+    return path is None or file_damaged(path)
+
+
+TECHNICAL_FIELDS = ("total_time", "bit_rate", "sample_rate", "size", "kind", "artwork_count")
+
+
+def replace_upload(conn: sqlite3.Connection, path: str, info: dict) -> int:
+    """A good copy of an item whose file is damaged (received at path, inside
+    the media folder): it takes the damaged file's place (that one goes to the
+    Trash), and the item's details are written into it. Returns the track id."""
+    from luxtunes.core import library, organize, tag_sync, trash
+    from luxtunes.core.tags import read_fields
+    row = _track_of(conn, info["replace"])
+    if row is None:
+        raise HomeError("The Home Library no longer has that item.")
+    if file_damaged(path):
+        raise HomeError("The copy sent is damaged too.")
+    fields = read_fields(path)
+    track_id = row["id"]
+    old = row["location"]
+    failure = trash.move_to_trash(old)
+    if failure is not None and failure[0] != trash.MISSING:
+        log.warning("Home Library: the damaged file of %r stays (%s)", row["name"], failure)
+    root = organize.media_folder(conn)
+    target = organize.target_path(root, library.load_track(conn, track_id), path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(path, target)
+    library.set_location(conn, track_id, str(target))
+    existing = {r[1] for r in conn.execute("PRAGMA table_info(tracks)")}
+    values = {k: fields[k] for k in TECHNICAL_FIELDS if k in fields and k in existing}
+    tag_fields = [f for f in SYNC_FIELDS if f in TAG_FIELDS or f == "lyrics"]
+    with conn:
+        if values:
+            conn.execute(f"UPDATE tracks SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                         [*values.values(), track_id])
+        conn.execute("UPDATE tracks SET tags_dirty = 1, dirty_fields = ?, audio_key = NULL, "
+                     "audio_key_stamp = NULL WHERE id = ?", (json.dumps(tag_fields), track_id))
+    error = tag_sync.write_pending(conn, track_id)
+    if error:
+        log.warning("Home Library: the details of %r were not written into its new file: %s",
+                    row["name"], error)
+    log.info("Home Library: replaced the damaged file of %r", row["name"])
+    return track_id
+
+
 def import_upload(conn: sqlite3.Connection, path: str, info: dict) -> tuple[str, int | None]:
     """A song a connected computer sent (received at path, inside the media
     folder): added to the library and filed in the media folder, keeping the
@@ -709,15 +837,18 @@ BROWSE_COLUMNS = ("media_kind", "name", "artist", "album_artist", "album", "genr
 
 def browse_snapshot(conn: sqlite3.Connection) -> dict:
     """What a connected computer is shown: every item (no file paths, no
-    lyrics), the playlists, flat (folders left out; a smart playlist with
+    lyrics; "damaged" on one whose file is damaged), the playlists, flat (folders left out; a smart playlist with
     its rules too), and the saved Radio Mixes (their songs by item id)."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(tracks)")}
     columns = [c for c in BROWSE_COLUMNS if c in existing]
     items = []
+    damaged = set(damaged_items(conn)) if "audio_key" in existing else set()
     for row in conn.execute(f"SELECT persistent_id, {', '.join(columns)} FROM tracks "
                             "ORDER BY id"):
         item = {"id": row[0]}
         item.update({c: row[i + 1] for i, c in enumerate(columns) if row[i + 1] is not None})
+        if row[0] in damaged:
+            item["damaged"] = True
         items.append(item)
     persistent = {r[0]: r[1] for r in conn.execute("SELECT id, persistent_id FROM tracks")}
     playlists = []
@@ -807,6 +938,11 @@ def _upload_info(body: dict) -> dict | None:
     for key in ("synced_lyrics", "lyrics"):
         if isinstance(body.get(key), str) and len(body[key]) <= 200_000:
             info[key] = body[key]
+    replace = body.get("replace")
+    if replace is not None:
+        if not isinstance(replace, str) or not _ITEM.match(replace):
+            return None
+        info["replace"] = replace.upper()
     return info
 
 
@@ -847,6 +983,8 @@ class _HomeHandler(tv_streaming._Handler):
                 self.send_json(200, home.library(params.get("since", "")))
             elif parts == ["changes"]:
                 self.send_json(200, home.changes(_number(params.get("since"))))
+            elif parts == ["damaged"]:
+                self.send_json(200, {"items": home._read(damaged_items)})
             elif len(parts) == 2 and parts[0] == "artwork" and _ITEM.match(parts[1]):
                 found = home.artwork(parts[1])
                 if found is None:
@@ -1118,11 +1256,15 @@ class HomeServer:
         info = _upload_info(body)
         if info is None:
             return 400, {"error": "unreadable"}
-        song = {"key": info.get("key"), "time": info.get("time")}
-        song.update({k: info.get(k) for k in ("name", "artist", "album_artist", "album")})
-        pid = self.finder().find(song)
-        if pid is not None:
-            return 200, {"exists": pid}
+        if info.get("replace"):                 # a good copy of an item whose file is damaged
+            if not self._read(_still_damaged, info["replace"]):
+                return 409, {"error": "not damaged"}
+        else:
+            song = {"key": info.get("key"), "time": info.get("time")}
+            song.update({k: info.get(k) for k in ("name", "artist", "album_artist", "album")})
+            pid = self.finder().find(song)
+            if pid is not None:
+                return 200, {"exists": pid}
         root = Path(self.media_root())
         try:
             folder = root / INCOMING
@@ -1172,7 +1314,11 @@ class HomeServer:
             _remove(partial)
             return 400, {"error": "damaged"}
         try:
-            pid, _track_id = self.call(import_upload, str(partial), info)
+            if info.get("replace"):
+                pid = info["replace"]
+                self.call(replace_upload, str(partial), info)
+            else:
+                pid, _track_id = self.call(import_upload, str(partial), info)
         except Exception as error:
             _remove(partial)
             log.warning("Home Library: adding a received song failed: %s", error)
@@ -1536,9 +1682,23 @@ class Client:
     def send_lists(self, payload: dict) -> dict:
         return self._json("POST", "lists", payload, timeout=300)
 
-    def send_song(self, path: str, info: dict, progress=None, stop=None) -> str:
+    def damaged(self) -> list[str]:
+        """The Home Library's items whose files are damaged ([] from a Home
+        Library that does not say)."""
+        try:
+            items = self._json("GET", "damaged").get("items") or []
+        except RequestError as error:
+            if error.answer.get("status") == 404:
+                return []
+            raise
+        return [i.upper() for i in items if isinstance(i, str) and _ITEM.match(i)]
+
+    def send_song(self, path: str, info: dict, progress=None, stop=None,
+                  replace: str | None = None) -> str:
         """Send a song's file (info: its item id and details). Returns its
-        item id on the Home Library (another one, if it had the song already)."""
+        item id on the Home Library (another one, if it had the song already).
+        replace: an item whose file is damaged, which this file takes the
+        place of."""
         size = os.path.getsize(path)
         digest = hashlib.sha256()
         with open(path, "rb") as handle:
@@ -1548,6 +1708,8 @@ class Client:
                 digest.update(block)
         offer = dict(info, extension=Path(path).suffix.lower(), size=size,
                      sha256=digest.hexdigest())
+        if replace:
+            offer["replace"] = replace
         answer = self._json("POST", "songs", offer, timeout=1800)
         if answer.get("exists"):
             return answer["exists"]
@@ -1730,16 +1892,22 @@ def plan(conn: sqlite3.Connection) -> dict:
     for row in conn.execute("SELECT * FROM tracks WHERE home_send != 0 AND home_id IS NULL "
                             "ORDER BY id"):
         songs.append({"track_id": row["id"], "path": find_file(row["location"]),
-                      "name": row["name"], "after": row["home_send"],
-                      "info": {"id": row["persistent_id"], "name": row["name"],
-                               "artist": row["artist"], "album_artist": row["album_artist"],
-                               "album": row["album"], "time": row["total_time"],
-                               "key": row["audio_key"], "synced_lyrics": row["synced_lyrics"],
-                               "lyrics": row["lyrics"]}})
-    linked_ids = {r[0]: r[1] for r in conn.execute("SELECT home_id, id FROM tracks "
-                                                    "WHERE home_id IS NOT NULL")}
-    return {"edits": edits, "songs": songs, "linked": linked_ids, "since": since(conn),
-            "full": get_setting(conn, FULL_SETTING) == "1"}
+                      "name": row["name"], "after": row["home_send"], "info": _offer(row)})
+    linked_ids, here = {}, {}
+    for row in conn.execute("SELECT * FROM tracks WHERE home_id IS NOT NULL"):
+        linked_ids[row["home_id"]] = row["id"]
+        here[row["home_id"].upper()] = {"track_id": row["id"], "location": row["location"],
+                                        "name": row["name"], "info": _offer(row)}
+    return {"edits": edits, "songs": songs, "linked": linked_ids, "here": here,
+            "since": since(conn), "full": get_setting(conn, FULL_SETTING) == "1"}
+
+
+def _offer(row) -> dict:
+    """What a song is offered to the Home Library with (Client.send_song)."""
+    return {"id": row["persistent_id"], "name": row["name"], "artist": row["artist"],
+            "album_artist": row["album_artist"], "album": row["album"],
+            "time": row["total_time"], "key": row["audio_key"] if row["audio_key"] != DAMAGED
+            else None, "synced_lyrics": row["synced_lyrics"], "lyrics": row["lyrics"]}
 
 
 def edit_sent(conn: sqlite3.Connection, track_id: int, values: dict, artwork: bool) -> None:
