@@ -700,6 +700,18 @@ def merge_duplicate(conn: sqlite3.Connection, old_id: int, new_id: int) -> bool:
     return True
 
 
+def merge_pair(conn: sqlite3.Connection, old_pid: str, new_pid: str) -> bool:
+    """A connected computer's word that its song is both items: the damaged
+    one (its own id there, from a library both were made from) and the one it
+    is linked to (sent when the two could not be matched). Merged as
+    merge_duplicate; False if the first is not damaged or the second is."""
+    old, new = _track_of(conn, old_pid), _track_of(conn, new_pid)
+    if old is None or new is None or old["id"] == new["id"] or new["audio_key"] == DAMAGED \
+            or not _still_damaged(conn, old_pid):
+        return False
+    return merge_duplicate(conn, old["id"], new["id"])
+
+
 def merge_duplicates(conn: sqlite3.Connection) -> int:
     """Every damaged song with a working twin (find_duplicates), merged.
     Returns how many."""
@@ -1139,7 +1151,8 @@ class _HomeHandler(tv_streaming._Handler):
             return
         parts, _ = self._parts()
         home: HomeServer = self.server.owner
-        if parts not in (["details"], ["match"], ["songs"], ["edit"], ["delete"], ["lists"]):
+        if parts not in (["details"], ["match"], ["songs"], ["edit"], ["delete"], ["lists"],
+                         ["merge"]):
             self.send_json(404, {"error": "unknown"})
             return
         body = self.read_json(MAX_BODY)
@@ -1488,6 +1501,18 @@ class HomeServer:
         self._busy(computer, "lists")
         return 200, self.call(apply_lists, computer, body)
 
+    def post_merge(self, body: dict, computer: str):
+        """{"old": a damaged item, "new": the item the computer's song is}."""
+        old, new = body.get("old"), body.get("new")
+        if not all(isinstance(i, str) and _ITEM.match(i) for i in (old, new)):
+            return 400, {"error": "unreadable"}
+        self._busy(computer, "edit")
+        if not self.call(merge_pair, old.upper(), new.upper()):
+            return 409, {"error": "not merged"}
+        with self._finder_lock:
+            self._finder = None
+        return 200, {"merged": True}
+
     def post_delete(self, body: dict, computer: str):
         """An item ({"id"}), a playlist ({"playlist"}), or a saved mix ({"mix"})."""
         for kind in ("playlist", "mix"):
@@ -1811,6 +1836,11 @@ class Client:
     def delete(self, item: str) -> None:
         self._json("POST", "delete", {"id": item}, timeout=120)
 
+    def merge(self, old: str, new: str) -> None:
+        """Ask the Home Library to merge a damaged item into the one this
+        computer's song is linked to (merge_pair)."""
+        self._json("POST", "merge", {"old": old, "new": new}, timeout=300)
+
     def delete_list(self, kind: str, pid: str) -> None:
         """kind: "playlist" or "mix"."""
         self._json("POST", "delete", {kind: pid}, timeout=120)
@@ -2029,12 +2059,14 @@ def plan(conn: sqlite3.Connection) -> dict:
                             "ORDER BY id"):
         songs.append({"track_id": row["id"], "path": find_file(row["location"]),
                       "name": row["name"], "after": row["home_send"], "info": _offer(row)})
-    linked_ids, here = {}, {}
+    linked_ids, here, own = {}, {}, {}
     for row in conn.execute("SELECT * FROM tracks WHERE home_id IS NOT NULL"):
         linked_ids[row["home_id"]] = row["id"]
         here[row["home_id"].upper()] = {"track_id": row["id"], "location": row["location"],
                                         "name": row["name"], "info": _offer(row)}
-    return {"edits": edits, "songs": songs, "linked": linked_ids, "here": here,
+        if row["persistent_id"].upper() != row["home_id"].upper():
+            own[row["persistent_id"].upper()] = (row["id"], row["home_id"].upper(), row["name"])
+    return {"edits": edits, "songs": songs, "linked": linked_ids, "here": here, "own": own,
             "since": since(conn), "full": get_setting(conn, FULL_SETTING) == "1"}
 
 

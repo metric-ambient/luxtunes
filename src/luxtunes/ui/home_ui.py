@@ -368,7 +368,7 @@ class HomeSync(QObject):
     def _sync(self, work: dict, found: dict):
         client = home_library.Client(found)
         problems: list[str] = []
-        sent = edits = pulled = repaired = 0
+        sent = edits = pulled = repaired = merged = 0
         started = False
         try:
             client.hello()
@@ -430,6 +430,25 @@ class HomeSync(QObject):
                     path = find_file(song["location"]) if song else None
                     if path and not home_library.file_damaged(path):
                         fixable.append((pid, song, path))
+                # A damaged item that is a song here by its own id, while that
+                # song is linked to another item (sent when the two were not
+                # matched): the two are merged there.
+                for pid in damaged:
+                    if pid in work["here"] or pid not in work.get("own", {}):
+                        continue
+                    track_id, linked_to, name = work["own"][pid]
+                    if linked_to in damaged:
+                        continue
+                    try:
+                        client.merge(pid, linked_to)
+                    except home_library.RequestError as error:
+                        if error.answer.get("status") == 404:
+                            break                   # (a Home Library that cannot merge)
+                        continue
+                    merged += 1
+                    log.info("Home Library: merged the older copy of %r there", name)
+                    self.post(self._relink, [(track_id, pid)])
+                    damaged = [d for d in damaged if d != pid]
                 for track_id in list(self.delete_after_repair):      # (fine there already)
                     pid = next((p for p, s in work["here"].items() if s["track_id"] == track_id),
                                None)
@@ -477,7 +496,7 @@ class HomeSync(QObject):
         except Exception as error:                  # (never leave the window waiting)
             log.exception("Home Library: the sync failed")
             problems.insert(0, f"{type(error).__name__}: {error}")
-        self.post(self._sync_done, started, sent, edits, pulled, problems, repaired)
+        self.post(self._sync_done, started, sent, edits, pulled, problems, repaired, merged)
 
     def _catch_up(self, client, work: dict) -> int:
         after, full, changed = work["since"], work["full"], {}
@@ -580,7 +599,7 @@ class HomeSync(QObject):
                 self.window._delete_after_sending(track_id)
 
     def _sync_done(self, started: bool, sent: int, edits: int, pulled: int, problems: list[str],
-                   repaired: int = 0):
+                   repaired: int = 0, merged: int = 0):
         self.busy = False
         parts = []
         if sent:
@@ -588,6 +607,9 @@ class HomeSync(QObject):
         if repaired:
             parts.append(f"{repaired} damaged song{'s' if repaired != 1 else ''} replaced "
                          "on the Home Library")
+        if merged:
+            parts.append(f"{merged} duplicate{'s' if merged != 1 else ''} merged on the Home "
+                         "Library")
         if edits:
             parts.append(f"{edits} change{'s' if edits != 1 else ''} sent")
         updated, self._updated = self._updated, 0

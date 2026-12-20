@@ -4851,6 +4851,28 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         wait(lambda: not window.home_sync.busy)
         app.processEvents()
         assert library.load_track(conn, snow)["home_id"] == "5555555555555555"
+        # A damaged item that is a song here by its own id, while that song is
+        # linked to the copy it sent (renamed here, so not matched): merged there.
+        renamed_old = tmp_path / "HomeMedia" / "Music" / "s7.mp3"
+        renamed_old.write_bytes(bytes(200_000))
+        sent = mp3(tmp_path / "HomeMedia" / "Music" / "s8.mp3", audio=b"\x08" * 417, name="Ember")
+        host.call(lambda c: (_song(c, "7777777777777777", str(renamed_old),
+                                   name="Ember (ft. Example Singer)", total_time=70_000,
+                                   date_added="2021-01-01T00:00:00Z", play_count=9,
+                                   audio_key=home_library.DAMAGED),
+                             _song(c, "8888888888888888", sent, name="Ember",
+                                   total_time=70_000, date_added="2026-12-19T00:00:00Z")))
+        ember = _song(conn, "7777777777777777", mp3(tmp_path / "here" / "e.mp3",
+                                                    audio=b"\x08" * 417, name="Ember"),
+                      name="Ember", home_id="8888888888888888")
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        app.processEvents()
+        assert library.load_track(conn, ember)["home_id"] == "7777777777777777"
+        kept = host.call(lambda c: c.execute("SELECT name, play_count, location FROM tracks "
+                                             "WHERE persistent_id = '7777777777777777'").fetchone())
+        assert (kept[0], kept[1], kept[2]) == ("Ember", 9, sent)
+        assert "1 duplicate merged" in window.home_sync.last_result
         # An item changed from the Home tab (Get Info): saved there.
         # Each one shows in a progress bar at the bottom right; Stop leaves the rest unsent.
         window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"},

@@ -83,6 +83,7 @@ Items are named by their 16-hex-digit id (the library's persistent id).
 | `PUT /home/v1/upload/<token>` (the file) | `{"id": "<item>"}` |
 | `POST /home/v1/edit` | `{"saved": true}` |
 | `POST /home/v1/delete` `{"id": "<item>"}`, `{"playlist": "<id>"}`, or `{"mix": "<id>"}` | `{"deleted": true}` (`404`: not there) |
+| `POST /home/v1/merge` `{"old": <item>, "new": <item>}` | `{"merged": true}`, or `409` |
 | `POST /home/v1/lists` `{"playlists": [...], "mixes": [...]}` | `{"playlists", "mixes", "deleted"}` (how many) |
 
 **Library.** Each item has its id and, when they are set: `media_kind`, `name`, `artist`,
@@ -136,7 +137,11 @@ after it, with the same name and a length within a second) takes the twin's file
 details and keeps its own id, plays, rating, and date added. The twin's playlist places and
 saved mixes go to it, and the twin is deleted. Its change says `["deleted",
 "merged:<item>"]`, and a connected computer linked to the twin is linked to that item
-instead.
+instead. A connected computer can also name the pair: when a damaged item's id is its own id
+for a song (both libraries were made from one) that is linked to another item, it asks for
+`merge` with the damaged item as `old` and its linked item as `new`. The Home Library merges
+them the same way, if `old` is still damaged and `new` is not, and the computer links its
+song to `old`.
 
 **Edit.** `{"id", "fields": {details...}, "artwork": ["<base64>", ...]}` (`artwork` only
 when the artwork changed; an empty list removes it). Only the details listed above are
