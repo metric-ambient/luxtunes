@@ -7339,7 +7339,9 @@ class MainWindow(QMainWindow):
         images = None if artworks is UNCHANGED else list(artworks)
         if not values and images is None:
             return None
-        self.home_sync.edit_home(item, values, images)
+        name = (self._home_lookup.get(item) or {}).get("name") or next(
+            (i.get("name") for i in self.home_page.model.items if i["id"] == item), "")
+        self.home_sync.edit_home(item, values, images, name=values.get("name") or name or "")
         self.home_page.update_item(item, values)
         if item in self._home_lookup:
             self._home_lookup[item].update(values)

@@ -257,6 +257,11 @@ class HomeSync(QObject):
         self._reload_after = False
         self._edits: queue.Queue = queue.Queue()
         self._editing = False
+        self._edit_stop = threading.Event()
+        self._edit_total = 0                # changes queued since the progress bar showed
+        self._edit_count = [0, 0, 0]        # sent, not sent, stopped (shown when all are done)
+        self._edit_index = 0                # the change being sent, of _edit_total
+        self._problems_seen: list[str] = []
         self._lists_refused = ""            # the playlists the Home Library could not take
         self._updated = 0                   # songs here changed by the sync running
         self._kind_pulled = False           # one of them moved to another section
@@ -290,6 +295,9 @@ class HomeSync(QObject):
         elif key == "home_copy":
             self._copy_stop.set()
             self.activity.set_stopping("home_copy", "Stopping…")
+        elif key == "home_edit":
+            self._edit_stop.set()
+            self.activity.set_stopping("home_edit", "Stopping…")
 
     # -- syncing --
     def sync_now(self):
@@ -630,10 +638,17 @@ class HomeSync(QObject):
             tracks.append(track)
         return tracks
 
-    def edit_home(self, item: str, values: dict, artworks=None):
+    def edit_home(self, item: str, values: dict, artworks=None, name: str = ""):
         """Send a change to an item on the Home Library (on a thread of its own;
-        several changes go one after another)."""
-        self._edits.put((item, values, artworks))
+        several changes go one after another, with a progress bar at the bottom
+        right). name: the item's, for the progress bar."""
+        if self._edit_total == 0:
+            self._edit_stop.clear()
+            self._edit_count, self._edit_index = [0, 0, 0], 0
+            self.activity.start_task("home_edit", "Saving changes to the Home Library",
+                                     "Starting…", "Stop saving changes")
+        self._edit_total += 1
+        self._edits.put((item, values, artworks, name))
         self._start_edits()
 
     def _start_edits(self):
@@ -646,12 +661,16 @@ class HomeSync(QObject):
 
     def _send_edits(self, found):
         client = home_library.Client(found) if found else None
-        sent, problems = 0, []
+        sent, problems, stopped = 0, [], 0
         while True:
             try:
-                item, values, artworks = self._edits.get(timeout=1)
+                item, values, artworks, name = self._edits.get(timeout=1)
             except queue.Empty:
                 break
+            if self._edit_stop.is_set():
+                stopped += 1
+                continue
+            self.post(self._edit_progress, name)
             fields = ", ".join(sorted(values) + (["artwork"] if artworks is not None else []))
             if client is None:
                 problems.append("This computer is not connected to a Home Library.")
@@ -667,25 +686,42 @@ class HomeSync(QObject):
             except Exception as error:              # (the queue keeps going whatever happens)
                 problems.append(str(error))
                 log.exception("Home Library: sending the changes to item %s failed", item)
-        self.post(self._edits_done, sent, problems)
+        self.post(self._edits_done, sent, problems, stopped)
 
-    def _edits_done(self, sent: int, problems: list[str]):
+    def _edit_progress(self, name: str):
+        """“Name” (12 of 300), as each change is sent."""
+        self.activity.update_count("home_edit", f"“{name}”" if name else "Saving",
+                                   min(self._edit_index, self._edit_total - 1), self._edit_total)
+        self._edit_index += 1
+
+    def _edits_done(self, sent: int, problems: list[str], stopped: int = 0):
         self._editing = False
+        self._edit_count[0] += sent
+        self._edit_count[1] += len(problems)
+        self._edit_count[2] += stopped
+        self._problems_seen += problems
         if sent:
             self.reachable = True
             self.changed.emit()
         if not self._edits.empty():               # (one came in as the last ended)
             self._start_edits()
             return
+        saved, failed, left = self._edit_count
+        problems, self._problems_seen = self._problems_seen, []
+        self._edit_total = 0
+        text = f"{saved:,} change{'s' if saved != 1 else ''} saved on the Home Library"
+        if left:
+            text += f", {left:,} stopped before {'it was' if left == 1 else 'they were'} sent"
+        if failed:
+            text += f", {failed:,} not saved"
+        self.activity.finish_task("home_edit", text + ".")
         if problems:
             QMessageBox.warning(self.window, "Home Library",
                                 "Some changes could not be saved on the Home Library:\n\n"
                                 + "\n".join(dict.fromkeys(problems[:5])))
-        elif sent and self.window is not None:
-            self.window._show_status_message(
-                f"{sent} change{'s' if sent != 1 else ''} saved on the Home Library.")
-        if sent and self.window is not None and self.window.home_page.loaded:
-            self.load_library(self.window.home_page.version)
+        if (saved or left) and self.window is not None and self.window.home_page.loaded:
+            # (changes stopped before they were sent show as the Home Library has them)
+            self.load_library("" if left else self.window.home_page.version)
 
     # -- deleting from the Home Library --
     def delete_from_home(self, items: list[str], lists=(), then=None):

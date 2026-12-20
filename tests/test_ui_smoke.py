@@ -4522,7 +4522,7 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     # Right-click: Get Info and the online lookups change the item on the Home Library.
     page.table.selectRow(0)
     sent = []
-    monkeypatch.setattr(window.home_sync, "edit_home", lambda *a: sent.append(a))
+    monkeypatch.setattr(window.home_sync, "edit_home", lambda *a, **k: sent.append(a))
     window._apply_home_info("2222222222222222", {"genre": "Folk", "rating": 100,
                                                  "volume_adjustment": 5}, 80)
     assert sent == [("2222222222222222", {"genre": "Folk"}, None)]
@@ -4748,11 +4748,20 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         assert window.home_sync.reachable and home_library.since(conn) == newest
         assert "update LuxTunes" in window.home_sync.last_result
         # An item changed from the Home tab (Get Info): saved there.
-        window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"})
+        # Each one shows in a progress bar at the bottom right; Stop leaves the rest unsent.
+        window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"},
+                                   name="Morning")
+        assert "home_edit" in window.activity.tasks
         wait(lambda: not window.home_sync._editing)
         assert host.call(lambda c: c.execute(
             "SELECT media_kind FROM tracks WHERE persistent_id = '2222222222222222'"
         ).fetchone()[0]) == "audiobook"
-        assert window.activity.message == "1 change saved on the Home Library."
+        assert window.activity.tasks["home_edit"]["detail"] == \
+            "1 change saved on the Home Library."
+        window.home_sync.edit_home("2222222222222222", {"genre": "Folk"}, name="Morning")
+        window.home_sync._stop_requested("home_edit")
+        window.home_sync.edit_home("2222222222222222", {"genre": "Jazz"}, name="Morning")
+        wait(lambda: not window.home_sync._editing)
+        assert "stopped before" in window.activity.tasks["home_edit"]["detail"]
     finally:
         server.stop()
