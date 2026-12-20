@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -377,6 +378,8 @@ class PreferencesDialog(QDialog):
         for feature, text in network_prefs.FEATURES.items():
             if feature in PODCAST_FEATURES:
                 continue                    # in Podcast Settings, with the rest of podcasts
+            if feature in network_prefs.EITHER:
+                continue                    # the Home Library's choice, last (below)
             box = QCheckBox(text)
             box.setChecked(allowed[feature])
             box.setToolTip(network_prefs.SENDS[feature])
@@ -410,16 +413,44 @@ class PreferencesDialog(QDialog):
         if tv_box is not None:
             self.pair_tv.setEnabled(tv_box.isChecked())
             tv_box.toggled.connect(lambda _=False: self.pair_tv.setEnabled(tv_box.isChecked()))
-        # The Home Library: this library shared as one, or connected to one (one or
-        # the other); the paired computers, or the Home Library, under them.
+        # The Home Library, last: this library shared as the Home Library, or
+        # connected to one, as two buttons side by side (one or the other, or
+        # neither: a click on the chosen one turns it off); then the paired
+        # computers, or the Home Library, under them.
         from luxtunes.ui.home_ui import HomeSettings
-        layout.addSpacing(6)
+        layout.addSpacing(10)
+        home_row = QHBoxLayout()
+        home_row.addWidget(QLabel("Home Library:"))
+        home_row.addSpacing(6)
+        pair = QHBoxLayout()
+        pair.setSpacing(0)
+        for feature, text, segment in (("home_share", "Share This Library", "first"),
+                                       ("home_connect", "Connect to a Home Library", "last")):
+            button = QToolButton()
+            button.setObjectName("viewButton")           # (theme.py: joined, as one control)
+            button.setProperty("segment", segment)
+            button.setText(text)
+            button.setCheckable(True)
+            button.setChecked(allowed[feature])
+            button.setStyleSheet("padding: 3px 12px;")
+            button.setToolTip(network_prefs.SENDS[feature] + "\n\nClick it again to turn it off.")
+            button.toggled.connect(lambda on, f=feature, b=button: self._network_toggled(f, b, on))
+            pair.addWidget(button)
+            self.network_boxes[feature] = button
+        home_row.addLayout(pair)
+        home_row.addStretch(1)
+        layout.addLayout(home_row)
+        choice = QLabel("One or the other: share the library of the computer that keeps every "
+                        "song, and connect each other computer to it.")
+        choice.setWordWrap(True)
+        choice.setObjectName("hintNote")
+        layout.addWidget(choice)
         self.home_settings = HomeSettings(self.conn, self.parent())
         layout.addWidget(self.home_settings)
         share_box = self.network_boxes["home_share"]
         connect_box = self.network_boxes["home_connect"]
 
-        def follow(box: QCheckBox, other: QCheckBox):
+        def follow(box, other):
             if box.isChecked() and other.isChecked():
                 other.setChecked(False)
             self.home_settings.set_modes(share_box.isChecked(), connect_box.isChecked())
