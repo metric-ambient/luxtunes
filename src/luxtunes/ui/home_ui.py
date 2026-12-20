@@ -64,6 +64,7 @@ LOOK_EVERY = 5000                 # ms between looks at the network (sharing)
 TICK = 30_000                     # ms between looks for something to send (connected)
 CATCH_UP_EVERY = 15 * 60          # seconds between catching up on edits made elsewhere
 CALL_TIME = 300                   # seconds the server waits for the window
+SHOW_SENT_MS = 500                # songs sent are shown as sent this often (not one by one)
 CHECK_EVERY = 6 * 3600           # s between checks of the library's files for damage
 RELOAD_QUIET = 15_000             # ms without new songs before the library is shown again
 
@@ -162,7 +163,8 @@ class HomeSharing(QObject):
                     self._db_path, lambda new: self.call(home_library.save_keys, new),
                     self._lrc_stop)
                 damaged = len(self.call(home_library.damaged_items))
-                log.info("Home Library: checked %d files; %d are damaged", count, damaged)
+                log.info("Home Library: checked %d files (%d damaged in the library)", count,
+                         damaged)
             except Exception:
                 log.exception("Home Library: checking the files failed")
             finally:
@@ -288,6 +290,7 @@ class HomeSync(QObject):
         self._problems_seen: list[str] = []
         self.unsent: dict[str, dict] = {}    # item -> changes not saved there yet (shown anyway)
         self.damaged: set[str] = set()       # items whose files are damaged there (last sync)
+        self._sent_ids: list[int] = []          # songs sent, to show as sent (_show_sent)
         self.delete_after_repair: set[int] = set()   # songs here to delete once replaced there
         self._lists_refused = ""            # the playlists the Home Library could not take
         self._updated = 0                   # songs here changed by the sync running
@@ -522,7 +525,14 @@ class HomeSync(QObject):
         if after == 2 and self.window is not None:
             self.window._delete_after_sending(track_id)
         elif self.window is not None:
-            self.window._refresh_home_column([track_id])
+            self._sent_ids.append(track_id)
+            if len(self._sent_ids) == 1:            # (shown once for a run of songs sent)
+                QTimer.singleShot(SHOW_SENT_MS, self._show_sent)
+
+    def _show_sent(self):
+        ids, self._sent_ids = self._sent_ids, []
+        if ids and self.window is not None:
+            self.window._refresh_home_column(ids)
 
     def _pulled(self, track_id: int, values: dict, artworks):
         changes = home_library.apply_pulled(self.conn, track_id, values)

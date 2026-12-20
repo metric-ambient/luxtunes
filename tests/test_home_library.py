@@ -582,3 +582,17 @@ def test_a_damaged_file_is_replaced_by_a_good_copy(home, monkeypatch):
             lambda c: c.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]) == 2
     finally:
         server.stop()
+
+
+def test_files_with_older_sound_keys_are_checked_again(tmp_path):
+    conn = db.connect(tmp_path / "home.db")
+    zeros = tmp_path / "zeros.mp3"
+    zeros.write_bytes(bytes(100_000))
+    st = zeros.stat()
+    track = _song(conn, "1111111111111111", str(zeros))
+    conn.execute("UPDATE tracks SET audio_key = 'mp3:1:abc', audio_key_stamp = ? WHERE id = ?",
+                 (f"{st.st_size}:{st.st_mtime_ns}", track))       # (worked out without the check)
+    conn.commit()
+    assert home_library.check_files(str(tmp_path / "home.db"),
+                                    lambda new: home_library.save_keys(conn, new)) == 1
+    assert home_library.damaged_items(conn) == ["1111111111111111"]

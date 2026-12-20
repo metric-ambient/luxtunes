@@ -526,12 +526,17 @@ def sound_key(path: str) -> str | None:
     return DAMAGED if file_damaged(path) else audio_key(path)
 
 
+KEY_VERSION = "2"                   # keys worked out with the damage check (sound_key)
+
+
 def _stamp(path: str) -> str | None:
+    """What a file's sound key was worked out from: its size and time, and how
+    keys were worked out then (an older key is worked out again)."""
     try:
         st = os.stat(path)
     except OSError:
         return None
-    return f"{st.st_size}:{st.st_mtime_ns}"
+    return f"{KEY_VERSION}:{st.st_size}:{st.st_mtime_ns}"
 
 
 def known_keys(conn: sqlite3.Connection, rows=None) -> tuple[dict[int, str], dict[int, tuple]]:
