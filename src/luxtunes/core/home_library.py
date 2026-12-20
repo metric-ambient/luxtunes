@@ -614,7 +614,8 @@ def _plain(text) -> str:
 def find_duplicates(conn: sqlite3.Connection) -> list[tuple[int, int]]:
     """(damaged song, its working twin) pairs: a song whose file is damaged,
     and the one song added after it with the same name and length (to a
-    second, on the same album if one is) whose file is not. The twin is what a computer sent when its own
+    second, on the same album if one is) whose file is not. When several
+    damaged songs could be the one twin, the one with its album and kind is. The twin is what a computer sent when its own
     copy, retagged, could not be matched to the damaged one."""
     rows = conn.execute("SELECT id, name, total_time, date_added, audio_key, media_kind, album "
                         "FROM tracks").fetchall()
@@ -631,11 +632,16 @@ def find_duplicates(conn: sqlite3.Connection) -> list[tuple[int, int]]:
         same_album = [r for r in twins if _plain(r[6]) == _plain(old[6])]
         twins = same_album or twins                 # (the same album first, if one is)
         if len(twins) == 1:
-            pairs.append((old[0], twins[0][0], bool(same_album)))
-            claimed.setdefault(twins[0][0], []).append(bool(same_album))
-    # A twin two damaged songs could be: the one on its album, if only one is.
-    return [(old, new) for old, new, album in pairs
-            if len(claimed[new]) == 1 or (album and claimed[new].count(True) == 1)]
+            twin = twins[0]
+            fit = (_plain(twin[6]) == _plain(old[6]),
+                   (twin[5] or "music") == (old[5] or "music"))
+            pairs.append((old[0], twin[0], fit))
+            claimed.setdefault(twin[0], []).append(fit)
+    # A twin several damaged songs could be: the one that fits it best (its
+    # album, then its kind: an audiobook's chapter, not a copy of it in Music),
+    # if only one does.
+    return [(old, new) for old, new, fit in pairs
+            if claimed[new].count(max(claimed[new])) == 1 and fit == max(claimed[new])]
 
 
 def merge_duplicate(conn: sqlite3.Connection, old_id: int, new_id: int) -> bool:

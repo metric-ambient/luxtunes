@@ -678,3 +678,17 @@ def test_a_missing_file_counts_as_damaged_while_the_media_folder_is_there(tmp_pa
     assert home_library.check_files(str(tmp_path / "other.db"),
                                     lambda new: home_library.save_keys(other, new)) == 0
     assert home_library.damaged_items(other) == []
+
+
+def test_a_twin_goes_to_the_damaged_song_of_its_kind(tmp_path):
+    conn = db.connect(tmp_path / "home.db")
+    common = {"name": "Chapter 1", "album": "Old Stories", "total_time": 600_000,
+              "date_added": "2021-01-01T00:00:00Z", "audio_key": home_library.DAMAGED}
+    in_music = _song(conn, "1111111111111111", str(tmp_path / "gone1.m4b"), **common)
+    as_book = _song(conn, "2222222222222222", str(tmp_path / "gone2.m4b"),
+                    **dict(common, media_kind="audiobook"))
+    twin = _song(conn, "3333333333333333", mp3(tmp_path / "c1.mp3", name="Chapter 1"),
+                 **dict(common, media_kind="audiobook", audio_key=None,
+                        date_added="2026-12-19T00:00:00Z"))
+    assert home_library.find_duplicates(conn) == [(as_book, twin)]
+    assert in_music                     # (left as it is: no twin of its kind)
