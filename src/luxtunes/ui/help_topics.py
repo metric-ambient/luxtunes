@@ -425,9 +425,12 @@ yet, LuxTunes offers to send it first.</li>
 computer if you have it (the Home Library keeps everything in the libraries linked to it).
 LuxTunes says so before it deletes anything.</li>
 <li>The Home Library checks its files for damage, such as a copy that failed and left a file
-with no sound in it. On the Home tab, a damaged song has a ⚠ and is listed under
+with no sound in it, or a song whose file isn't there. On the Home tab, a damaged song has a ⚠ and is listed under
 <b>Damaged</b>. If this computer has a good copy, the next sync replaces the damaged one.
 Deleting such a song here asks first, so the good copy isn't lost.</li>
+<li>If a damaged song has a working twin on the Home Library (the same song, sent from a
+computer whose copy had other details), the two are merged: the older one gets the working
+file and the newer details, and keeps its plays, rating, and date added.</li>
 <li>On the Home Library, timed lyrics are also saved beside each song as a .lrc file, so
 other players (such as a media server) can show them.</li>
 </ul>"""),

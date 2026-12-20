@@ -162,9 +162,10 @@ class HomeSharing(QObject):
                 count = home_library.check_files(
                     self._db_path, lambda new: self.call(home_library.save_keys, new),
                     self._lrc_stop)
+                merged = self.call(home_library.merge_duplicates)
                 damaged = len(self.call(home_library.damaged_items))
-                log.info("Home Library: checked %d files (%d damaged in the library)", count,
-                         damaged)
+                log.info("Home Library: checked %d files (%d damaged in the library; %d "
+                         "duplicates merged)", count, damaged, merged)
             except Exception:
                 log.exception("Home Library: checking the files failed")
             finally:
@@ -222,7 +223,8 @@ class HomeSharing(QObject):
             self._reload_soon()
             return done
         result = function(self.conn, *args)
-        if function in (home_library.import_upload, home_library.apply_lists):
+        if function in (home_library.import_upload, home_library.apply_lists,
+                        home_library.merge_duplicates):
             self._reload_soon()
         return result
 
@@ -488,8 +490,12 @@ class HomeSync(QObject):
             if not news.get("more"):
                 break
         linked = {pid.upper(): track_id for pid, track_id in work["linked"].items()}
+        moved = {p: home_library.merged_into(fields) for p, fields in changed.items()}
+        moved = {p: item for p, item in moved.items() if item and p in linked}
+        if moved:                                   # (merged into another item there)
+            self.post(self._relink, [(linked[p], item) for p, item in moved.items()])
         gone = [linked[p] for p, fields in changed.items()
-                if home_library.DELETED in fields and p in linked]
+                if home_library.DELETED in fields and p in linked and p not in moved]
         if gone:
             self.post(self._unlink, gone)
         wanted = list(linked) if full else [p for p, fields in changed.items()
@@ -549,6 +555,11 @@ class HomeSync(QObject):
             self.window._update_file(track_id, from_home=True)
         if changes or artworks is not None:
             self.window._after_edit(track_id)
+
+    def _relink(self, pairs: list[tuple[int, str]]):
+        home_library.relink(self.conn, pairs)
+        if self.window is not None:
+            self.window._refresh_home_column([track_id for track_id, _item in pairs])
 
     def _unlink(self, track_ids: list[int]):
         home_library.unlink(self.conn, track_ids)

@@ -70,7 +70,7 @@ COLUMNS = (("have", "✓", 28), ("name", "Name", 280), ("total_time", "Time", 55
            ("artist", "Artist", 180), ("album", "Album", 230), ("genre", "Genre", 100),
            ("year", "Year", 50), ("date_added", "Date Added", 130))
 LIST_ALL, LIST_RECENT, LIST_MISSING, LIST_DAMAGED = "all", "recent", "missing", "damaged"
-DAMAGED_TIP = "Damaged on the Home Library: its file holds no usable sound"
+DAMAGED_TIP = "Damaged on the Home Library: its file is missing or holds no usable sound"
 SECTIONS = (("music", "Music"), ("movie", "Movies"), ("tvshow", "TV Shows"),
             ("podcast", "Podcasts"), ("audiobook", "Audiobooks"))
 
@@ -95,12 +95,17 @@ class HomeModel(QAbstractTableModel):
             for row in rows:
                 keys[row] = None
 
-    def set_have(self, have: set[str]):
-        self.have = {h.upper() for h in have}
+    def set_have(self, have: set[str]) -> bool:
+        """The items here. Returns False if that is what it was already."""
+        have = {h.upper() for h in have}
+        if have == self.have:
+            return False
+        self.have = have
         self._sort_keys.pop(0, None)                # (the ✓ column sorts by it)
         if self.items:
             self.dataChanged.emit(self.index(0, 0), self.index(len(self.items) - 1,
                                                                len(COLUMNS) - 1))
+        return True
 
     def has(self, item: dict) -> bool:
         return item["id"].upper() in self.have
@@ -345,6 +350,9 @@ class HomePage(QWidget):
         self.model = HomeModel(self)
         self.filter = HomeFilter(self)
         self.filter.setSourceModel(self.model)
+        # Sorted and filtered again only when asked (_refilter): sorting all the
+        # items again at each change to one of them makes a batch of changes slow.
+        self.filter.setDynamicSortFilter(False)
         self.table = QTableView()
         self.table.setObjectName("tracks")
         self.table.setModel(self.filter)
@@ -472,13 +480,15 @@ class HomePage(QWidget):
         self._show_count()
 
     def set_have(self, have: set[str], lists: set[str] | None = None):
-        """have: the items here; lists: the playlists and mixes here (ids)."""
-        self.model.set_have(have)
+        """have: the items here; lists: the playlists and mixes here (ids). The
+        list is sorted and filtered again once, after a batch of these."""
+        changed = self.model.set_have(have)
         if lists is not None and {i.upper() for i in lists} != self.lists_here:
             self.lists_here = {i.upper() for i in lists}
             self._build_lists(getattr(self, "_chosen", LIST_ALL))
-        self.filter.invalidate()
-        self._show_count()
+        if changed and not self._refilter_pending:
+            self._refilter_pending = True
+            QTimer.singleShot(0, self._refilter)
 
     def set_library(self, data: dict, have: set[str], lists: set[str] | None = None):
         """The Home Library's list (as Client.library gives it)."""

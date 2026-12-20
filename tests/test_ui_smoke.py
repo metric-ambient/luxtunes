@@ -4557,6 +4557,7 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     import copy as copying
     window.home_sync.unsent["2222222222222222"] = {"media_kind": "audiobook"}
     window._home_library_loaded(copying.deepcopy(data))
+    app.processEvents()
     assert page.filter.rowCount() == 1
     window.home_sync.unsent.clear()
     window._home_library_loaded(copying.deepcopy(data))
@@ -4830,6 +4831,26 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         assert not home_library.file_damaged(fixed)
         assert "1 damaged song replaced" in window.home_sync.last_result
         assert window.home_sync.damaged == set()
+        # A damaged song there with a working twin (sent from here): merged there,
+        # and the song here is linked to the older one.
+        older = tmp_path / "HomeMedia" / "Music" / "s5.mp3"
+        older.write_bytes(bytes(200_000))
+        twin = mp3(tmp_path / "HomeMedia" / "Music" / "s6.mp3", audio=b"\x06" * 417,
+                   name="Snowfall")
+        host.call(lambda c: (_song(c, "5555555555555555", str(older), name="Snowfall",
+                                   total_time=60_000, date_added="2021-01-01T00:00:00Z",
+                                   audio_key=home_library.DAMAGED),
+                             _song(c, "6666666666666666", twin, name="Snowfall",
+                                   total_time=60_000, date_added="2026-12-19T00:00:00Z")))
+        snow = _song(conn, "DDDDDDDDDDDDDDDD", mp3(tmp_path / "here" / "d.mp3",
+                                                    audio=b"\x06" * 417, name="Snowfall"),
+                     name="Snowfall", home_id="6666666666666666")
+        assert host.call(home_library.merge_duplicates) == 1
+        window.home_sync._last_catch_up = 0.0
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        app.processEvents()
+        assert library.load_track(conn, snow)["home_id"] == "5555555555555555"
         # An item changed from the Home tab (Get Info): saved there.
         # Each one shows in a progress bar at the bottom right; Stop leaves the rest unsent.
         window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"},

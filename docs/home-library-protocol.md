@@ -121,13 +121,22 @@ id when it is free), files it in its media folder, and answers its item id. A da
 incomplete upload is answered `400` and discarded.
 
 **Damaged files.** The Home Library checks each of its files once, and again when the file
-changes. A file is damaged when it is empty, when its first and last 64 KiB are all zero
-bytes, or when it is an audio file the tag reader cannot open. A connected computer that has
+changes. A file is damaged when it is empty, when its first 64 KiB are all zero bytes, or
+when it is an audio file the tag reader cannot open. An item whose file is not there counts
+as damaged too, but only while the Home Library's media folder is there (a drive that is not
+plugged in does not make every item damaged). A connected computer that has
 a good copy of a damaged item offers it with `"replace": "<item>"` added to the offer. The
 Home Library answers `409` if the item is not damaged (it looks at the file again first).
 Otherwise it takes the upload as usual, moves the damaged file to its Trash, puts the new file
 in its place, and writes the item's details into it. The answer to the upload is the item's
 own id.
+
+**Merged duplicates.** After each check, a damaged item with exactly one working twin (added
+after it, with the same name and a length within a second) takes the twin's file and
+details and keeps its own id, plays, rating, and date added. The twin's playlist places and
+saved mixes go to it, and the twin is deleted. Its change says `["deleted",
+"merged:<item>"]`, and a connected computer linked to the twin is linked to that item
+instead.
 
 **Edit.** `{"id", "fields": {details...}, "artwork": ["<base64>", ...]}` (`artwork` only
 when the artwork changed; an empty list removes it). Only the details listed above are

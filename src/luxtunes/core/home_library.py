@@ -494,8 +494,9 @@ ZERO_CHECK = 65536                  # bytes read at each end of a file to see if
 
 def file_damaged(path: str) -> bool:
     """A file that cannot be the song it is meant to be: empty, nothing but
-    zero bytes at its start and its end (what a copy that failed part-way
-    can leave), or an audio file the tag reader cannot open at all."""
+    zero bytes at its start (what a copy that failed part-way can leave:
+    every audio format starts with its header), or an audio file the tag
+    reader cannot open at all."""
     from luxtunes.core.add_files import AUDIO_EXTENSIONS
     from luxtunes.core.tags import TagError, _open
     try:
@@ -504,11 +505,9 @@ def file_damaged(path: str) -> bool:
             return True
         with open(path, "rb") as handle:
             head = handle.read(ZERO_CHECK)
-            handle.seek(max(0, size - ZERO_CHECK))
-            tail = handle.read(ZERO_CHECK)
     except OSError:
         return False                    # (a file that cannot be opened now: not judged)
-    if not any(head) and not any(tail):
+    if not any(head):
         return True
     if Path(path).suffix.lower() not in AUDIO_EXTENSIONS:
         return False
@@ -526,7 +525,7 @@ def sound_key(path: str) -> str | None:
     return DAMAGED if file_damaged(path) else audio_key(path)
 
 
-KEY_VERSION = "2"                   # keys worked out with the damage check (sound_key)
+KEY_VERSION = "3"                   # keys worked out with the damage check (sound_key)
 
 
 def _stamp(path: str) -> str | None:
@@ -563,15 +562,21 @@ def known_keys(conn: sqlite3.Connection, rows=None) -> tuple[dict[int, str], dic
 
 def check_files(db_path: str, save, stop=None, batch: int = 200) -> int:
     """The Home Library's files, each checked once (again when it changes):
-    its sound key, or DAMAGED (file_damaged). save(new) keeps each batch, as
-    save_keys (on the window's thread). Returns how many were checked."""
+    its sound key, or DAMAGED (file_damaged). A file that is not there counts
+    as damaged too (stamp MISSING), but only while the media folder is there:
+    a drive that is not plugged in is not a damaged library. save(new) keeps
+    each batch, as save_keys (on the window's thread). Returns how many were
+    checked."""
+    from luxtunes.core import organize
     from luxtunes.core.paths import find_file
     conn = tv_streaming._read_only(db_path)
     try:
         rows = conn.execute("SELECT id, location, audio_key, audio_key_stamp, media_kind "
                             "FROM tracks").fetchall()
+        root = organize.media_folder(conn)
     finally:
         conn.close()
+    mounted = Path(root).is_dir()
     new, count = {}, 0
     for track_id, location, key, stamp, kind in rows:
         if stop is not None and stop.is_set():
@@ -580,9 +585,14 @@ def check_files(db_path: str, save, stop=None, batch: int = 200) -> int:
             continue
         path = find_file(location)
         now = _stamp(path) if path else None
-        if now is None or (key is not None and stamp == now):
+        if now is None:
+            if not mounted or (key == DAMAGED and stamp == MISSING):
+                continue
+            new[track_id] = (DAMAGED, MISSING)
+        elif key is not None and stamp == now:
             continue
-        new[track_id] = (sound_key(path), now)
+        else:
+            new[track_id] = (sound_key(path), now)
         count += 1
         if len(new) >= batch:
             save(new)
@@ -590,6 +600,121 @@ def check_files(db_path: str, save, stop=None, batch: int = 200) -> int:
     if new:
         save(new)
     return count
+
+
+MISSING = "missing"                 # audio_key_stamp of a song whose file is not there
+MERGED = "merged:"                  # a change: this item became another one ("merged:<item>")
+SAME_TIME_MS = 1000                 # a duplicate's length differs by at most this
+
+
+def _plain(text) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def find_duplicates(conn: sqlite3.Connection) -> list[tuple[int, int]]:
+    """(damaged song, its working twin) pairs: a song whose file is damaged,
+    and the one song added after it with the same name and length (to a
+    second, on the same album if one is) whose file is not. The twin is what a computer sent when its own
+    copy, retagged, could not be matched to the damaged one."""
+    rows = conn.execute("SELECT id, name, total_time, date_added, audio_key, media_kind, album "
+                        "FROM tracks").fetchall()
+    by_name: dict[str, list] = {}
+    for row in rows:
+        if row[4] != DAMAGED and row[5] not in LEFT_OUT and row[2]:
+            by_name.setdefault(_plain(row[1]), []).append(row)
+    pairs, claimed = [], {}
+    for old in rows:
+        if old[4] != DAMAGED or not old[2] or not _plain(old[1]):
+            continue
+        twins = [r for r in by_name.get(_plain(old[1]), ())
+                 if abs(r[2] - old[2]) <= SAME_TIME_MS and (r[3] or "") > (old[3] or "")]
+        same_album = [r for r in twins if _plain(r[6]) == _plain(old[6])]
+        twins = same_album or twins                 # (the same album first, if one is)
+        if len(twins) == 1:
+            pairs.append((old[0], twins[0][0], bool(same_album)))
+            claimed.setdefault(twins[0][0], []).append(bool(same_album))
+    # A twin two damaged songs could be: the one on its album, if only one is.
+    return [(old, new) for old, new, album in pairs
+            if len(claimed[new]) == 1 or (album and claimed[new].count(True) == 1)]
+
+
+def merge_duplicate(conn: sqlite3.Connection, old_id: int, new_id: int) -> bool:
+    """The damaged song takes its twin's file and details, and keeps its own
+    id, plays, rating, and date added; the twin goes (its playlists and
+    mixes have the damaged song instead), and connected computers are told
+    which item it became (MERGED). False if either no longer fits."""
+    from luxtunes.core import library, trash
+    from luxtunes.core.paths import find_file
+    old = conn.execute("SELECT * FROM tracks WHERE id = ?", (old_id,)).fetchone()
+    new = conn.execute("SELECT * FROM tracks WHERE id = ?", (new_id,)).fetchone()
+    if old is None or new is None:
+        return False
+    old_path, new_path = find_file(old["location"]), find_file(new["location"])
+    if new_path is None or file_damaged(new_path) or (old_path and not file_damaged(old_path)):
+        return False
+    if old_path:
+        failure = trash.move_to_trash(old_path)
+        if failure is not None and failure[0] != trash.MISSING:
+            log.warning("Home Library: the damaged file of %r stays (%s)", old["name"], failure)
+    values = {k: new[k] for k in SYNC_FIELDS if k in new.keys() and new[k] != old[k]}
+    if values:
+        library.update_track_fields(conn, old_id, values)
+    existing = set(new.keys())
+    copied = [k for k in ("location", "audio_key", "audio_key_stamp", "tags_dirty",
+                          "dirty_fields", *TECHNICAL_FIELDS) if k in existing]
+    with conn:
+        conn.execute(f"UPDATE tracks SET {', '.join(f'{k} = ?' for k in copied)} WHERE id = ?",
+                     [*(new[k] for k in copied), old_id])
+        conn.execute("UPDATE playlist_items SET track_id = ? WHERE track_id = ?",
+                     (old_id, new_id))
+        conn.execute("UPDATE radio_mixes SET seed_persistent_id = ? WHERE "
+                     "upper(seed_persistent_id) = ?", (old["persistent_id"],
+                                                     new["persistent_id"].upper()))
+        for mix_id, state in conn.execute("SELECT id, state FROM radio_mixes "
+                                          "WHERE state IS NOT NULL").fetchall():
+            try:
+                data = json.loads(state)
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            changed = False
+            if data.get("seed") == new_id:
+                data["seed"], changed = old_id, True
+            tracks = data.get("tracks")
+            if isinstance(tracks, list) and new_id in tracks:
+                data["tracks"] = [old_id if t == new_id else t for t in tracks]
+                changed = True
+            if changed:
+                conn.execute("UPDATE radio_mixes SET state = ? WHERE id = ?",
+                             (json.dumps(data), mix_id))
+    record_change(conn, new["persistent_id"], {DELETED, MERGED + old["persistent_id"]})
+    library.delete_tracks(conn, [new_id])
+    log.info("Home Library: merged the duplicate of %r into the older copy", old["name"])
+    return True
+
+
+def merge_duplicates(conn: sqlite3.Connection) -> int:
+    """Every damaged song with a working twin (find_duplicates), merged.
+    Returns how many."""
+    return sum(1 for old, new in find_duplicates(conn) if merge_duplicate(conn, old, new))
+
+
+def merged_into(fields) -> str | None:
+    """The item a change says this one became, or None."""
+    for field in fields:
+        if isinstance(field, str) and field.startswith(MERGED):
+            item = field[len(MERGED):].upper()
+            if _ITEM.match(item):
+                return item
+    return None
+
+
+def relink(conn: sqlite3.Connection, pairs: list[tuple[int, str]]) -> None:
+    """(song here, the item it now is) pairs: linked to those items."""
+    with conn:
+        conn.executemany("UPDATE tracks SET home_id = ? WHERE id = ?",
+                         [(item, track_id) for track_id, item in pairs])
 
 
 def damaged_items(conn: sqlite3.Connection) -> list[str]:

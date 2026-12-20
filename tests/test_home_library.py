@@ -606,3 +606,75 @@ def test_a_song_here_is_a_home_item_only_by_its_link(tmp_path):
     assert home_library.local_tracks_for(conn, ["1111111111111111"]) == []
     assert home_library.local_tracks_for(conn, ["3333333333333333"]) == []
     assert home_library.local_tracks_for(conn, ["2222222222222222"]) == [linked]
+
+
+def test_a_damaged_song_and_its_working_twin_are_merged(tmp_path, monkeypatch):
+    from luxtunes.core import trash
+    monkeypatch.setattr(trash, "move_to_trash",
+                        lambda location: (Path(location).unlink(), None)[1])
+    home = db.connect(tmp_path / "home.db")
+    network_prefs.set_allowed(home, "home_share", True)
+    broken = tmp_path / "old" / "07 Igloo.mp3"
+    broken.parent.mkdir()
+    broken.write_bytes(bytes(150_000))
+    good = mp3(tmp_path / "new" / "07 Igloo.mp3", name="Igloo")
+    old = _song(home, "1111111111111111", str(broken), name="Igloo", artist="Old Name",
+                album="Old Album", total_time=125_000, date_added="2021-03-01T10:00:00Z",
+                play_count=12, rating=80, audio_key=home_library.DAMAGED)
+    new = _song(home, "2222222222222222", good, name="Igloo", artist="New Name",
+                album="New Album", total_time=125_400, date_added="2026-12-19T15:44:00Z")
+    lonely = tmp_path / "old" / "08 Lonely.mp3"
+    lonely.write_bytes(bytes(150_000))
+    _song(home, "3333333333333333", str(lonely), name="Night Swim", total_time=99_000,
+          audio_key=home_library.DAMAGED)
+    for n in (1, 2):                    # (two twins: not told apart, so not merged)
+        _song(home, f"444444444444444{n}", mp3(tmp_path / "new" / f"n{n}.mp3", name="Night Swim"),
+              name="Night Swim", total_time=99_000, date_added="2026-12-19T15:44:00Z")
+    road = library.create_playlist(home, "Road Trip")
+    library.add_to_playlist(home, road, [new])
+    before = home_library.latest_change(home)
+    assert home_library.find_duplicates(home) == [(old, new)]
+    assert home_library.merge_duplicates(home) == 1
+    row = home.execute("SELECT * FROM tracks WHERE id = ?", (old,)).fetchone()
+    assert row["location"] == good and row["artist"] == "New Name" and row["album"] == "New Album"
+    assert (row["play_count"], row["rating"], row["date_added"]) == (12, 80,
+                                                                     "2021-03-01T10:00:00Z")
+    assert row["audio_key"] != home_library.DAMAGED and not broken.exists()
+    assert home.execute("SELECT 1 FROM tracks WHERE id = ?", (new,)).fetchone() is None
+    assert [t["id"] for t in library.load_tracks(home, playlist_id=road)] == [old]
+    # A computer linked to the twin is told which item it became.
+    changes = home_library.changes_since(home, before)["changes"]
+    assert home_library.merged_into(changes["2222222222222222"]) == "1111111111111111"
+    desk = db.connect(tmp_path / "desk.db")
+    mine = _song(desk, "AAAAAAAAAAAAAAAA", home_id="2222222222222222")
+    home_library.relink(desk, [(mine, "1111111111111111")])
+    assert home_library.local_tracks_for(desk, ["1111111111111111"]) == [mine]
+
+
+def test_a_missing_file_counts_as_damaged_while_the_media_folder_is_there(tmp_path):
+    from luxtunes.core import organize
+    conn = db.connect(tmp_path / "home.db")
+    media = tmp_path / "Media"
+    media.mkdir()
+    organize.set_media_folder(conn, media)
+    here = mp3(media / "Igloo.mp3", name="Igloo")
+    gone = _song(conn, "1111111111111111", str(tmp_path / "Elsewhere" / "Igloo.mp3"),
+                 name="Igloo", album="Winter Songs", total_time=60_000,
+                 date_added="2021-01-01T00:00:00Z")
+    _song(conn, "2222222222222222", str(tmp_path / "Elsewhere" / "Igloo2.mp3"), name="Igloo",
+          album="Other Songs", total_time=60_000, date_added="2021-01-01T00:00:00Z")
+    twin = _song(conn, "3333333333333333", here, name="Igloo", album="Winter Songs",
+                 total_time=60_200, date_added="2026-10-30T00:00:00Z")
+    path = str(tmp_path / "home.db")
+    assert home_library.check_files(path, lambda new: home_library.save_keys(conn, new)) == 3
+    assert sorted(home_library.damaged_items(conn)) == ["1111111111111111", "2222222222222222"]
+    assert home_library.check_files(path, lambda new: None) == 0        # (noted once)
+    # Two missing songs could be its twin: the one on its album is.
+    assert home_library.find_duplicates(conn) == [(gone, twin)]
+    # The media folder not there (a drive not plugged in): nothing is marked.
+    other = db.connect(tmp_path / "other.db")
+    organize.set_media_folder(other, tmp_path / "Unplugged")
+    _song(other, "4444444444444444", str(tmp_path / "Unplugged" / "a.mp3"))
+    assert home_library.check_files(str(tmp_path / "other.db"),
+                                    lambda new: home_library.save_keys(other, new)) == 0
+    assert home_library.damaged_items(other) == []
