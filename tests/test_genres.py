@@ -81,3 +81,17 @@ def test_get_info_suggests_what_the_library_has(tmp_path):
     assert library.field_values(conn, "artist") == ["Ann", "Ember Lane", "Mira Vale"]
     assert library.field_values(conn, "featured_artist") == ["Ann", "Ember Lane", "Mira Vale"]
     assert library.field_values(conn, "genre") == ["Metalcore", "Post-hardcore"]
+    # One genre spelled several ways is listed once: the spelling most songs
+    # have among those matching the catalogue's name apart from capitals.
+    for n, genre in enumerate(["Metal Core", "Metal Core", "Post Hardcore", "Progressive Metalcore",
+                               "Post-Hardcore", "Post-Hardcore"]):
+        conn.execute("INSERT INTO tracks (persistent_id, name, genre) VALUES (?, 'Tide', ?)",
+                     (f"{0xA0 + n:016X}", genre))
+    conn.commit()
+    assert library.field_values(conn, "genre") == ["Metalcore", "Post-Hardcore",
+                                                   "Progressive Metalcore"]
+    # Only another spelling: the catalogue's name.
+    conn.execute("DELETE FROM tracks WHERE genre LIKE '%etalcore%' AND genre != 'Progressive Metalcore'")
+    conn.commit()
+    assert "Metalcore" in library.field_values(conn, "genre")
+    assert "Metal Core" not in library.field_values(conn, "genre")

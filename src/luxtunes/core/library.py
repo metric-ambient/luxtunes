@@ -451,14 +451,32 @@ def save_bookmark(conn: sqlite3.Connection, track_id: int, position_ms: int) -> 
 
 def all_genres(conn: sqlite3.Connection) -> list[str]:
     """Every genre in the library, A-Z (for Get Info's Genre list). A song
-    with several ("Metalcore; Post-hardcore") adds each of them."""
-    from luxtunes.core.genres import split_field
-    rows = conn.execute("SELECT DISTINCT genre FROM tracks WHERE genre IS NOT NULL AND genre != ''")
-    found: dict[str, str] = {}
-    for (field,) in rows:
-        for name in split_field(field):
-            found.setdefault(name.casefold(), name)
-    return sorted(found.values(), key=str.casefold)
+    with several ("Metalcore; Post-hardcore") adds each of them. Spellings of
+    one name that differ only in case, spaces, or punctuation are listed once:
+    the spelling most songs have among those that match the genre catalogue's
+    name apart from capitals; with none of those, the catalogue's name ("Metal
+    Core" is listed as "Metalcore"); for a genre the catalogue does not have,
+    the spelling most songs have."""
+    from luxtunes.core import genres
+    try:
+        spelled = {genres.key(name): name for name in genres.catalogue().names}
+    except (OSError, ValueError, KeyError):
+        spelled = {}
+    counts: dict[str, dict[str, int]] = {}      # key -> spelling -> songs
+    for field, songs in conn.execute("SELECT genre, COUNT(*) FROM tracks WHERE genre IS NOT NULL "
+                                     "AND genre != '' GROUP BY genre"):
+        for name in genres.split_field(field):
+            same = genres.key(name) or name.casefold()
+            spellings = counts.setdefault(same, {})
+            spellings[name] = spellings.get(name, 0) + songs
+    found = []
+    for same, spellings in counts.items():
+        known = spelled.get(same)
+        if known is not None:
+            matching = {n: c for n, c in spellings.items() if n.casefold() == known.casefold()}
+            spellings = matching or {known: 1}
+        found.append(min(spellings, key=lambda n: (-spellings[n], n != known, n)))
+    return sorted(found, key=str.casefold)
 
 
 SUGGESTED_FIELDS = ("artist", "album_artist", "artists", "featured_artist", "album",
