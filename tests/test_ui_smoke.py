@@ -4747,5 +4747,12 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         wait(lambda: not window.home_sync.busy)
         assert window.home_sync.reachable and home_library.since(conn) == newest
         assert "update LuxTunes" in window.home_sync.last_result
+        # An item changed from the Home tab (Get Info): saved there.
+        window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"})
+        wait(lambda: not window.home_sync._editing)
+        assert host.call(lambda c: c.execute(
+            "SELECT media_kind FROM tracks WHERE persistent_id = '2222222222222222'"
+        ).fetchone()[0]) == "audiobook"
+        assert window.activity.message == "1 change saved on the Home Library."
     finally:
         server.stop()

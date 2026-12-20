@@ -185,6 +185,11 @@ class HomeSharing(QObject):
             track_id = home_library.apply_edit(self.conn, *args, write_file=self._write_file)
             if track_id is not None and self.window is not None:
                 self.window._after_edit(track_id)
+                if "media_kind" in args[1]:         # (it moves to another section)
+                    if self._reload_timer.isActive():
+                        self._reload_soon()         # (songs are coming in)
+                    else:
+                        QTimer.singleShot(0, self.window.reload_library)
             return track_id
         if function is home_library.apply_delete:
             done = home_library.apply_delete(self.conn, *args)
@@ -254,6 +259,7 @@ class HomeSync(QObject):
         self._editing = False
         self._lists_refused = ""            # the playlists the Home Library could not take
         self._updated = 0                   # songs here changed by the sync running
+        self._kind_pulled = False           # one of them moved to another section
         self._manual = False                # Sync Now was clicked
         self._poster = _Poster(self)
         self._timer = QTimer(self)
@@ -453,6 +459,7 @@ class HomeSync(QObject):
         changes = home_library.apply_pulled(self.conn, track_id, values)
         if changes:
             self._updated += 1
+            self._kind_pulled |= "media_kind" in changes
         if self.window is None:
             return
         if artworks is not None and artworks == home_library.artworks_here(self.conn, track_id):
@@ -477,6 +484,7 @@ class HomeSync(QObject):
         if edits:
             parts.append(f"{edits} change{'s' if edits != 1 else ''} sent")
         updated, self._updated = self._updated, 0
+        moved, self._kind_pulled = self._kind_pulled, False
         if updated:
             parts.append(f"{updated} song{'s' if updated != 1 else ''} updated from the "
                          "Home Library")
@@ -492,6 +500,8 @@ class HomeSync(QObject):
         elif text or manual:                         # (a sync with nothing to send says so too)
             self.activity.show_message(text or "Up to date with the Home Library.")
         if self.window is not None:
+            if moved:
+                self.window.reload_library()
             self.window._refresh_home_column()
             if self.window.home_page.loaded:          # (its list, playlists too, as it is now)
                 self.load_library(self.window.home_page.version)
@@ -624,13 +634,17 @@ class HomeSync(QObject):
         """Send a change to an item on the Home Library (on a thread of its own;
         several changes go one after another)."""
         self._edits.put((item, values, artworks))
-        if not self._editing:
-            self._editing = True
-            threading.Thread(target=self._send_edits, daemon=True,
-                             name="Home Library edits").start()
+        self._start_edits()
 
-    def _send_edits(self):
-        found = home_library.server(self.conn)
+    def _start_edits(self):
+        if self._editing:
+            return
+        found = home_library.server(self.conn)     # (read here: the database is this thread's)
+        self._editing = True
+        threading.Thread(target=self._send_edits, args=(found,), daemon=True,
+                         name="Home Library edits").start()
+
+    def _send_edits(self, found):
         client = home_library.Client(found) if found else None
         sent, problems = 0, []
         while True:
@@ -638,13 +652,21 @@ class HomeSync(QObject):
                 item, values, artworks = self._edits.get(timeout=1)
             except queue.Empty:
                 break
+            fields = ", ".join(sorted(values) + (["artwork"] if artworks is not None else []))
             if client is None:
+                problems.append("This computer is not connected to a Home Library.")
                 continue
             try:
                 client.edit(item, values, artworks)
                 sent += 1
+                log.info("Home Library: saved the changes to item %s there (%s)", item, fields)
             except home_library.HomeError as error:
                 problems.append(str(error))
+                log.warning("Home Library: the changes to item %s were not saved: %s", item,
+                            error)
+            except Exception as error:              # (the queue keeps going whatever happens)
+                problems.append(str(error))
+                log.exception("Home Library: sending the changes to item %s failed", item)
         self.post(self._edits_done, sent, problems)
 
     def _edits_done(self, sent: int, problems: list[str]):
@@ -653,9 +675,7 @@ class HomeSync(QObject):
             self.reachable = True
             self.changed.emit()
         if not self._edits.empty():               # (one came in as the last ended)
-            self._editing = True
-            threading.Thread(target=self._send_edits, daemon=True,
-                             name="Home Library edits").start()
+            self._start_edits()
             return
         if problems:
             QMessageBox.warning(self.window, "Home Library",
