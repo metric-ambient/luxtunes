@@ -7,7 +7,10 @@
 # system, it only runs on systems that new or newer. From the project folder:
 #     python3 -m venv build/venv && source build/venv/bin/activate
 #     pip install . pyinstaller
-#     sudo apt install libxcb-cursor0 build-essential nasm pkg-config zlib1g-dev gnupg
+#     sudo apt install libxcb-cursor0 libxkbcommon-x11-0 libxkbcommon0 libxcb-glx0 \
+#         libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render0 \
+#         libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 \
+#         libxcb-xfixes0 libxcb-xkb1 build-essential nasm pkg-config zlib1g-dev gnupg
 #     bash packaging/appimage/build.sh
 # Everything it makes goes into build/ and dist/ in the project folder.
 # The AppImage carries its own small FFmpeg (build_ffmpeg.sh). Building it takes
@@ -33,15 +36,7 @@ pyinstaller --noconfirm --clean --name luxtunes \
     --collect-submodules luxtunes --collect-data luxtunes \
     "$HERE/launcher.py"
 
-# Qt 6 needs libxcb-cursor on X11 and many systems don't have it, so bring it
-# along: next to Qt's own libraries, where Qt's xcb plugin looks first. The
-# build stops if it can't be found, so a release never ships without it.
 BUNDLE="$WORK/dist/luxtunes"
-CURSOR="$(ldconfig -p | awk '/libxcb-cursor\.so\.0 / && /x86-64/ {print $NF; exit}')"
-if [ -z "$CURSOR" ]; then
-    echo "libxcb-cursor.so.0 not found: install libxcb-cursor0 and build again." >&2
-    exit 1
-fi
 QT_CORE="$(find "$BUNDLE/_internal" -name 'libQt6Core.so.6' -print -quit)"
 if [ -z "$QT_CORE" ]; then
     echo "Qt's libraries weren't found in the bundle." >&2
@@ -57,10 +52,41 @@ for part in "cryptography/hazmat/bindings/_rust*.so" "numpy" "PySide6"; do
         exit 1
     fi
 done
-for dir in "$BUNDLE/_internal" "$QT_LIB"; do
-    cp -L "$CURSOR" "$dir/libxcb-cursor.so.0"
+# Qt's X11 plugin needs the XCB extension libraries (libxcb-cursor, -icccm,
+# -keysyms, ...) and libxkbcommon, which many systems, minimal installs among
+# them, don't have; without them LuxTunes can't open a window. So they come
+# along, next to Qt's own libraries, where the plugin looks first, and in
+# _internal for the libraries they need in turn. libxcb itself and libX11 come
+# from the system, like the C library. A missing one stops the build, so a
+# release never ships without it.
+XCB_PLUGINS="$(find "$BUNDLE/_internal" \( -path '*/plugins/platforms/libqxcb.so' \
+    -o -path '*/plugins/xcbglintegrations/*.so' \) -print)"
+if ! echo "$XCB_PLUGINS" | grep -q 'libqxcb\.so$'; then
+    echo "Qt's X11 plugin (libqxcb.so) wasn't found in the bundle." >&2
+    exit 1
+fi
+x11_libs() {        # "name path" for each XCB extension or xkbcommon library needed
+    # shellcheck disable=SC2086
+    LD_LIBRARY_PATH="$QT_LIB" ldd $XCB_PLUGINS | awk '$1 ~ /^lib(xcb-|xkbcommon)/ {print $1, $3}' | sort -u
+}
+MISSING="$(x11_libs | awk '$2 == "not" {print $1}')"
+if [ -n "$MISSING" ]; then
+    echo "Qt's X11 plugin needs libraries that aren't installed:" $MISSING >&2
+    echo "install them (see .github/workflows/release.yml) and build again." >&2
+    exit 1
+fi
+x11_libs | while read -r name path; do
+    case "$path" in "$BUNDLE"/*) continue ;; esac      # (already in the bundle)
+    for dir in "$BUNDLE/_internal" "$QT_LIB"; do
+        cp -L "$path" "$dir/$name"
+    done
+    echo "Bundled $path"
 done
-echo "Bundled $CURSOR into: _internal and ${QT_LIB#"$BUNDLE/"}"
+OUTSIDE="$(x11_libs | awk -v b="$BUNDLE/" 'index($2, b) != 1 {print $1}')"
+if [ -n "$OUTSIDE" ]; then
+    echo "These didn't end up in the bundle:" $OUTSIDE >&2
+    exit 1
+fi
 
 echo "2/3  Making the AppDir"
 mkdir -p "$APPDIR/usr/lib"

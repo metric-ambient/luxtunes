@@ -102,7 +102,10 @@ jobs:
 
       - name: Build the AppImage
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q libxcb-cursor0 desktop-file-utils \
+          sudo apt-get update -q && sudo apt-get install -y -q libxcb-cursor0 libxkbcommon-x11-0 \
+            libxkbcommon0 libxcb-glx0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 \
+            libxcb-util1 libxcb-xfixes0 libxcb-xkb1 desktop-file-utils \
             build-essential nasm pkg-config zlib1g-dev gnupg
           python -m pip install -q -c packaging/build-constraints.txt . pyinstaller
           bash packaging/appimage/build.sh
