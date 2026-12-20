@@ -959,7 +959,8 @@ class HomeServer:
                  media_root=None, library_name=lambda: "", identity_files=None,
                  on_activity=None):
         from luxtunes.core.android import wifi
-        self.db_path, self.computers, self.call = db_path, computers_now, call
+        self.db_path, self.computers, self._call = db_path, computers_now, call
+        self._writes = 0                    # changes made through call (see library)
         self.library_name = library_name
         if media_root is None:
             from luxtunes.core import organize
@@ -1007,6 +1008,14 @@ class HomeServer:
                 return computer_id
         return None
 
+    def call(self, function, *args):
+        """Run function(conn, *args) where the library is changed (the window's
+        thread), and note that it may have changed."""
+        try:
+            return self._call(function, *args)
+        finally:
+            self._writes += 1
+
     def _read(self, function, *args):
         conn = tv_streaming._read_only(self.db_path)
         try:
@@ -1028,7 +1037,9 @@ class HomeServer:
                 "seq": seq, "items": count}
 
     def library(self, since_version: str) -> dict:
-        stamp = []
+        # The list is read again when the database files change, or when a
+        # change was noted (file times alone can miss one on some drives).
+        stamp = [self._read(latest_change), self._writes]
         for suffix in ("", "-wal"):
             try:
                 st = os.stat(self.db_path + suffix)

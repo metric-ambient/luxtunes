@@ -4514,6 +4514,14 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     assert not page.section_tabs["movie"].isHidden() and page.section_tabs["podcast"].isHidden()
     assert all(b.isHidden() for b in window.view_buttons)
     assert page.filter.rowCount() == 2 and "Example Server" in page.detail.text()
+    # Changes still being sent stay shown when the Home Library's list is read again.
+    import copy as copying
+    window.home_sync.unsent["2222222222222222"] = {"media_kind": "audiobook"}
+    window._home_library_loaded(copying.deepcopy(data))
+    assert page.filter.rowCount() == 1
+    window.home_sync.unsent.clear()
+    window._home_library_loaded(copying.deepcopy(data))
+    assert page.filter.rowCount() == 2
     window.grab()
     page.section_tabs["movie"].click()
     assert window.body.currentWidget() is page and page.filter.rowCount() == 1
@@ -4758,6 +4766,7 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         ).fetchone()[0]) == "audiobook"
         assert window.activity.tasks["home_edit"]["detail"] == \
             "1 change saved on the Home Library."
+        assert window.home_sync.unsent == {}
         window.home_sync.edit_home("2222222222222222", {"genre": "Folk"}, name="Morning")
         window.home_sync._stop_requested("home_edit")
         window.home_sync.edit_home("2222222222222222", {"genre": "Jazz"}, name="Morning")

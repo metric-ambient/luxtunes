@@ -495,3 +495,28 @@ def test_a_copy_takes_the_details_its_file_lacks(tmp_path):
     assert home_library.needs_details(here) == ["ABCDEF0123456789"]
     home_library.apply_pulled(here, track_id, values)
     assert library.load_track(here, track_id)["name"] == "Harbor Lights"
+
+
+def test_the_list_is_read_again_after_a_change_even_if_file_times_stay(home, monkeypatch):
+    host = home["host"]
+    host.call(lambda c: _song(c, "1111111111111111", genre="Folk"))
+    server = home_library.HomeServer(host.path, lambda: {}, "127.0.0.1", home["port"],
+                                     host.call, lambda: str(home["tmp"] / "HomeMedia"),
+                                     identity_files=home["ids"]["home"])
+    try:
+        first = server.library("")
+        real_stat = home_library.os.stat
+
+        class Still:
+            st_mtime_ns, st_size = 1, 1
+        monkeypatch.setattr(home_library.os, "stat",
+                            lambda path, *a, **k: Still() if str(path).startswith(host.path)
+                            else real_stat(path, *a, **k))
+        server.library("")
+        server.call(home_library.apply_edit, "1111111111111111", {"media_kind": "audiobook"},
+                    None, lambda *a: None)
+        again = server.library(first["version"])
+        assert not again["unchanged"]
+        assert again["items"][0]["media_kind"] == "audiobook"
+    finally:
+        server.stop()

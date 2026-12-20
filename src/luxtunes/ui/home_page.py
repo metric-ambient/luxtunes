@@ -528,13 +528,23 @@ class HomePage(QWidget):
     def update_item(self, item_id: str, values: dict):
         """An item's details were changed from here: shown at once (the Home
         Library's list is read again afterwards)."""
+        self.update_items({item_id: values})
+
+    def update_items(self, changes: dict[str, dict]):
+        """{item: details}, as update_item, for many at once."""
+        wanted = {k.upper(): v for k, v in changes.items()}
+        if not wanted:
+            return
+        shown = ("name", "artist", "album_artist", "album", "genre", "year", "media_kind")
         for row, item in enumerate(self.model.items):
-            if item["id"].upper() == item_id.upper():
-                item.update({k: v for k, v in values.items() if k in item or k in
-                             ("name", "artist", "album_artist", "album", "genre", "year")})
-                self.model.dataChanged.emit(self.model.index(row, 0),
-                                            self.model.index(row, len(COLUMNS) - 1))
+            values = wanted.get(item["id"].upper())
+            if values is None:
+                continue
+            item.update({k: v for k, v in values.items() if k in item or k in shown})
+            self.model.dataChanged.emit(self.model.index(row, 0),
+                                        self.model.index(row, len(COLUMNS) - 1))
         self.filter.invalidate()
+        self._show_count()
 
     def _menu(self, pos):
         items = self.selected_items()

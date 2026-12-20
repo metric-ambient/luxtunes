@@ -7065,6 +7065,7 @@ class MainWindow(QMainWindow):
 
     def _home_library_loaded(self, data: dict):
         self.home_page.set_library(data, self._home_have(), self._home_lists_have())
+        self.home_page.update_items(self.home_sync.unsent)   # (being sent: shown as changed)
         self._show_home_state()
 
     def _refresh_home_have(self):

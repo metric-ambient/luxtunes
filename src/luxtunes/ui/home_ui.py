@@ -262,6 +262,7 @@ class HomeSync(QObject):
         self._edit_count = [0, 0, 0]        # sent, not sent, stopped (shown when all are done)
         self._edit_index = 0                # the change being sent, of _edit_total
         self._problems_seen: list[str] = []
+        self.unsent: dict[str, dict] = {}    # item -> changes not saved there yet (shown anyway)
         self._lists_refused = ""            # the playlists the Home Library could not take
         self._updated = 0                   # songs here changed by the sync running
         self._kind_pulled = False           # one of them moved to another section
@@ -648,6 +649,7 @@ class HomeSync(QObject):
             self.activity.start_task("home_edit", "Saving changes to the Home Library",
                                      "Starting…", "Stop saving changes")
         self._edit_total += 1
+        self.unsent.setdefault(item, {}).update(values)
         self._edits.put((item, values, artworks, name))
         self._start_edits()
 
@@ -669,6 +671,7 @@ class HomeSync(QObject):
                 break
             if self._edit_stop.is_set():
                 stopped += 1
+                self.post(self._edit_finished, item, values)
                 continue
             self.post(self._edit_progress, name)
             fields = ", ".join(sorted(values) + (["artwork"] if artworks is not None else []))
@@ -686,7 +689,20 @@ class HomeSync(QObject):
             except Exception as error:              # (the queue keeps going whatever happens)
                 problems.append(str(error))
                 log.exception("Home Library: sending the changes to item %s failed", item)
+            self.post(self._edit_finished, item, values)
         self.post(self._edits_done, sent, problems, stopped)
+
+    def _edit_finished(self, item: str, values: dict):
+        """A change was sent (or given up on): the Home Library's list shows what
+        it has from now on."""
+        left = self.unsent.get(item)
+        if left is None:
+            return
+        for key, value in values.items():
+            if left.get(key) == value:
+                del left[key]
+        if not left:
+            del self.unsent[item]
 
     def _edit_progress(self, name: str):
         """“Name” (12 of 300), as each change is sent."""
