@@ -572,6 +572,25 @@ def test_recent_messages_at_the_bottom_right(window):
     for key in ("tags", "sync", "add"):
         hub.end_task(key)
     window.statusBar().clearMessage()
+    # A short message shows for a few seconds; a click on it shows the totals again.
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    from luxtunes.ui import activity
+    line = window.status_line
+    hub.show_message("Up to date with the Home Library.")
+    assert line.currentWidget() is line.message and hub._message_timer.isActive()
+    assert hub._message_timer.interval() == activity.MESSAGE_SECONDS * 1000
+    click = QMouseEvent(QEvent.Type.MouseButtonRelease, QPointF(2, 2), QPointF(2, 2),
+                        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(line.message, click)
+    assert hub.message == "" and line.currentWidget() is line.stats
+    assert hub.history[-1][1] == "Up to date with the Home Library."   # (still in the list)
+    hub.show_message("Saved.", seconds=0)
+    QApplication.processEvents()
+    hub._message_timer.timeout.emit()
+    assert hub.message == ""
 
 
 def test_a_device_task_shows_at_the_top_left(window):
@@ -4785,6 +4804,9 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         track = library.load_track(conn, a)
         assert track["comments"] == "From home" and track["home_pending"] is None
         assert "sent" in window.home_sync.last_result
+        app.processEvents()
+        noted = [text for _when, text in window.activity.history]
+        assert "“First Snow” sent to the Home Library." in noted        # (each, in recent messages)
         # The playlists here went to the Home Library too.
         here = {p["name"] for p in library.load_playlists(conn)
                 if not p["is_folder"] and not p["is_master"]

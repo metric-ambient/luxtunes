@@ -43,7 +43,8 @@ from PySide6.QtWidgets import (
 # Shown at the top left: a sync, a CD import, adding an iPod's songs to the
 # library, and a short message about a device ("note").
 DEVICE_TASKS = ("sync", "import", "device_add", "note")
-HISTORY = 100
+HISTORY = 500
+MESSAGE_SECONDS = 8                 # a short message at the bottom right shows this long
 
 
 class ActivityHub(QObject):
@@ -55,6 +56,9 @@ class ActivityHub(QObject):
         super().__init__(parent)
         self.tasks: dict[str, dict] = {}    # key -> title, detail, bar, stop_tip, stoppable, done…
         self.message = ""
+        self._message_timer = QTimer(self)
+        self._message_timer.setSingleShot(True)
+        self._message_timer.timeout.connect(self.clear_message)
         self._end_timers: dict[str, QTimer] = {}
         self.history: deque = deque(maxlen=HISTORY)    # (time.time(), text), oldest first
 
@@ -179,11 +183,23 @@ class ActivityHub(QObject):
 
     # ---- Short messages ------------------------------------------------------------
 
-    def show_message(self, text: str):
-        """A short message at the bottom right ("" takes it away)."""
+    def show_message(self, text: str, seconds: int = MESSAGE_SECONDS):
+        """A short message at the bottom right, for a few seconds ("" takes it
+        away). It stays in the recent messages."""
         self.message = text or ""
         self.remember(self.message)
+        if self.message:
+            self._message_timer.start(seconds * 1000)
+        else:
+            self._message_timer.stop()
         self.changed.emit()
+
+    def clear_message(self):
+        """The library's totals again, in the message's place."""
+        self._message_timer.stop()
+        if self.message:
+            self.message = ""
+            self.changed.emit()
 
 
 class TaskIcon(QWidget):
@@ -550,7 +566,8 @@ class DeviceStrip(QWidget):
 
 class StatusLine(QStackedWidget):
     """Bottom right, under the volume: the library stats (stats_label), or in
-    their place the newest task that is not a device's, or a short message."""
+    their place the newest task that is not a device's, or a short message
+    (for MESSAGE_SECONDS; a click on it shows the stats again)."""
 
     def __init__(self, hub: ActivityHub, stats_label: QLabel, parent=None):
         super().__init__(parent)
@@ -562,6 +579,8 @@ class StatusLine(QStackedWidget):
         self.message.setObjectName("libraryStats")
         self.message.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.message.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.message.installEventFilter(self)          # (a click takes the message away)
         self.addWidget(self.message)
         self._task_page = QWidget()
         self._task_box = QHBoxLayout(self._task_page)
@@ -592,12 +611,19 @@ class StatusLine(QStackedWidget):
                 self.row.setToolTip("\n".join(names))
         if self.hub.message:
             self.message.setText(self.hub.message)
-            self.message.setToolTip(self.hub.message)
+            self.message.setToolTip(f"{self.hub.message}\n\nClick to show the totals again.")
             self.setCurrentWidget(self.message)
         elif self.row is not None:
             self.setCurrentWidget(self._task_page)
         else:
             self.setCurrentWidget(self.stats)
+
+
+    def eventFilter(self, watched, event):
+        if watched is self.message and event.type() == QEvent.Type.MouseButtonRelease:
+            self.hub.clear_message()
+            return True
+        return super().eventFilter(watched, event)
 
 
 class MessagesPopup(QWidget):

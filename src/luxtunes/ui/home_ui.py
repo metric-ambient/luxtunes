@@ -398,6 +398,8 @@ class HomeSync(QObject):
                 edits += 1
                 log.info("Home Library: sent the changes to %r (%s)", edit["name"],
                          ", ".join(sorted(edit["values"]) + (["artwork"] if artworks else [])))
+                self._remember(f"Changes to “{edit['name'] or 'Untitled'}” sent to the Home "
+                               "Library.")
                 self.post(home_library.edit_sent, self.conn, edit["track_id"], edit["values"],
                           artworks is not None)
             for song in work["songs"]:
@@ -419,6 +421,7 @@ class HomeSync(QObject):
                     continue
                 sent += 1
                 log.info("Home Library: sent %r", song["name"])
+                self._remember(f"“{song['name'] or 'Untitled'}” sent to the Home Library.")
                 self.post(self._song_sent, song["track_id"], home_id)
             if work.get("repair") and not self._stop.is_set():
                 from luxtunes.core.paths import find_file
@@ -447,6 +450,8 @@ class HomeSync(QObject):
                         continue
                     merged += 1
                     log.info("Home Library: merged the older copy of %r there", name)
+                    self._remember(f"“{name or 'Untitled'}” merged with its older copy on the "
+                                   "Home Library.")
                     self.post(self._relink, [(track_id, pid)])
                     damaged = [d for d in damaged if d != pid]
                 for track_id in list(self.delete_after_repair):      # (fine there already)
@@ -470,6 +475,8 @@ class HomeSync(QObject):
                         continue
                     repaired += 1
                     log.info("Home Library: replaced the damaged copy of %r there", song["name"])
+                    self._remember(f"Damaged “{song['name'] or 'Untitled'}” replaced on the Home "
+                                   "Library.")
                     self.post(self._repaired, song["track_id"], pid)
             if not self._stop.is_set():
                 pulled = self._catch_up(client, work)
@@ -584,6 +591,10 @@ class HomeSync(QObject):
         home_library.unlink(self.conn, track_ids)
         if self.window is not None:
             self.window._refresh_home_column(track_ids)
+
+    def _remember(self, text: str):
+        """A line for the recent messages (the ↑ at the bottom right), from any thread."""
+        self.post(self.activity.remember, text)
 
     def _damaged_known(self, damaged: set[str]):
         self.damaged = damaged
@@ -703,6 +714,7 @@ class HomeSync(QObject):
                 try:
                     result.result(timeout=CALL_TIME)
                     done += 1
+                    self._remember(f"“{name}” copied from the Home Library.")
                 except Exception as error:
                     problems.append(f"{name}: {error}")
             self.post(self._copy_done, done, problems)
@@ -802,6 +814,7 @@ class HomeSync(QObject):
                 client.edit(item, values, artworks)
                 sent += 1
                 log.info("Home Library: saved the changes to item %s there (%s)", item, fields)
+                self._remember(f"Changes to “{name or 'Untitled'}” saved on the Home Library.")
             except home_library.HomeError as error:
                 problems.append(str(error))
                 log.warning("Home Library: the changes to item %s were not saved: %s", item,

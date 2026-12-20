@@ -13,6 +13,8 @@ your <i>iTunes Music Library.xml</i>. Songs, ratings, play counts, and playlists
 too) come along.</li>
 <li><b>Adding files:</b> <b>File → Add File to Library…</b> (Ctrl+O) or <b>Add Folder to
 Library…</b>. The progress shows at the bottom right, with ✕ to stop.</li>
+<li>Short messages show at the bottom right for a few seconds; click one to see the totals
+again. The <b>↑</b> beside them lists recent messages.</li>
 <li>What you add is copied into your LuxTunes Media folder, so your whole library is in one
 place. The originals stay where they were. (To leave songs where they are instead, see
 <i>Your LuxTunes Media folder</i>.)</li>
