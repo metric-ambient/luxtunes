@@ -4940,6 +4940,28 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         wait(lambda: not window.home_sync.busy)
         app.processEvents()
         assert library.load_track(conn, mistaken)["home_id"] == "ABCDEF0000000001"
+        # The same file as a song here that is linked already (a single and its
+        # album, say): sent as a song of its own; a Home Library that cannot do
+        # that leaves it unsent, with a message.
+        import shutil
+        second = tmp_path / "here" / "a-again.mp3"
+        shutil.copy(library.load_track(conn, a)["location"], second)
+        again = _song(conn, "ABCDEF0000000002", str(second), name="Night Swim",
+                      album="Another Album", home_send=1)
+        real_post = home_library.HomeServer.post_songs
+        monkeypatch.setattr(home_library.HomeServer, "post_songs",
+                            lambda self, body, computer: real_post(
+                                self, {k: v for k, v in body.items() if k != "new"}, computer))
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        app.processEvents()
+        row = library.load_track(conn, again)
+        assert row["home_id"] is None and row["home_send"] == 0
+        assert "Update LuxTunes" in window.home_sync.last_result
+        monkeypatch.setattr(home_library.HomeServer, "post_songs", real_post)
+        window._send_to_home([again])
+        wait(lambda: not window.home_sync.busy and library.load_track(conn, again)["home_id"])
+        assert library.load_track(conn, again)["home_id"] not in (None, "1111111111111111")
         # A double-click on the Home tab plays an item from the Home Library,
         # brought into a cache: not added here, and its play not counted.
         from luxtunes.core import paths

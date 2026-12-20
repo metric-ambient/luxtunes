@@ -446,6 +446,11 @@ class HomeSync(QObject):
                 except home_library.RequestError as error:
                     problems.append(f"{song['name']}: {error}")
                     continue
+                if home_id.upper() in taken:        # (a Home Library that cannot take it as new)
+                    problems.append(f"{song['name']}: not sent. Update LuxTunes on the Home "
+                                    "Library's computer, then send it again.")
+                    self.post(home_library.not_sent, self.conn, song["track_id"])
+                    continue
                 taken.add(home_id.upper())
                 sent += 1
                 log.info("Home Library: sent %r", song["name"])

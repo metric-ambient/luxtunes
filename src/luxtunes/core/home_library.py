@@ -728,6 +728,13 @@ def merged_into(fields) -> str | None:
     return None
 
 
+def not_sent(conn: sqlite3.Connection, track_id: int) -> None:
+    """A song that could not be sent: it no longer waits (Send to Home Library
+    sends it again)."""
+    with conn:
+        conn.execute("UPDATE tracks SET home_send = 0 WHERE id = ?", (track_id,))
+
+
 def send_again(conn: sqlite3.Connection, track_ids: list[int]) -> None:
     """Songs linked by mistake: no longer linked, and waiting to be sent."""
     with conn:
@@ -916,7 +923,7 @@ def import_upload(conn: sqlite3.Connection, path: str, info: dict) -> tuple[str,
     try:
         track_id = add_files.add_file(conn, path, False, root, file_it=False,
                                       persistent_id=wanted.upper() if wanted else None,
-                                      songs=add_files._known_songs(conn))
+                                      songs=None if info.get("new") else add_files._known_songs(conn))
     except add_files.AlreadyAdded as already:
         try:
             os.remove(path)
