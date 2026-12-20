@@ -204,7 +204,8 @@ and press <b>Enter</b> to add it; click its ✕ to remove it.</li>
 (<i>Lümen &amp; Grayfield</i>), and Artists lists each one, so the song shows under both in
 Grid → Artists and Radio Mix.</li>
 <li>With several songs selected, only the fields you change are applied (a whole season of
-episodes at once, say).</li>
+episodes at once, say). To edit several albums, Ctrl-click or Shift-click their covers in
+Album List or their tiles in Grid.</li>
 <li>Right-click → <b>Get Track Info Online…</b> (also in the File menu) looks songs up on
 MusicBrainz and lists every suggested change, and missing covers, for you to tick before
 anything changes. The boxes above the list tick a change for every song at once.</li>
@@ -462,6 +463,9 @@ columns. Each library section keeps its own; playlists use Music's.</li>
 composers, or song names.</li>
 <li><b>File → Display Duplicates</b> and <b>Display Missing</b> help clean up. <b>Display
 All</b> goes back.</li>
+<li>Display Duplicates shows songs with the same name and artist. Click <b>Display Exact
+Duplicates</b> under the list to see only songs that also have the same album and length
+(within 2 seconds), and <b>Display All Duplicates</b> to go back.</li>
 </ul>"""),
 
     ("Podcasts", "Subscribe to podcasts and get new episodes", """

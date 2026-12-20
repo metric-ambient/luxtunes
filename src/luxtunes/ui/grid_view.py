@@ -12,7 +12,7 @@ Tabs at the top choose the grouping: Albums, Artists, Genres or Composers.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QEvent, QItemSelectionModel, QModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygon
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -216,9 +216,10 @@ class GridView(QWidget):
         self.list.setGridSize(QSize(TILE_W, TILE_H))
         self.list.setSpacing(6)
         self.list.setMouseTracking(True)              # for the hover play button
-        self.list.setSelectionMode(QListView.SelectionMode.SingleSelection)
+        # Ctrl- and Shift-click select several tiles (Get Info edits them all).
+        self.list.setSelectionMode(QListView.SelectionMode.ExtendedSelection)
         self.list.viewport().installEventFilter(self)
-        self.list.clicked.connect(lambda i: self.group_selected.emit(i.data(GroupRole)))
+        self.list.clicked.connect(self._on_clicked)
         self.list.doubleClicked.connect(lambda i: self.group_opened.emit(i.data(GroupRole)))
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._on_context_menu)
@@ -280,6 +281,29 @@ class GridView(QWidget):
             self.model.new_ids = track_ids
             self.list.viewport().update()
 
+    def _on_clicked(self, index):
+        group = self.selected_group()
+        if group:
+            self.group_selected.emit(group)
+
+    def selected_group(self) -> dict | None:
+        """The selected tile's group; for several tiles, one group holding all
+        of their songs (in the Grid's order)."""
+        rows = sorted(i.row() for i in self.list.selectionModel().selectedIndexes())
+        groups = [self.model.groups[r] for r in rows if 0 <= r < len(self.model.groups)]
+        if not groups:
+            current = self.list.currentIndex()
+            return current.data(GroupRole) if current.isValid() else None
+        if len(groups) == 1:
+            return groups[0]
+        tracks, seen = [], set()
+        for track in (t for g in groups for t in g["tracks"]):
+            if track["id"] not in seen:          # (a song can be under two tiles)
+                seen.add(track["id"])
+                tracks.append(track)
+        return {"key": None, "title": f"{len(groups)} {self.TAB_TITLES[self.grouping]}",
+                "tracks": tracks}
+
     def set_tracks(self, tracks: list[dict], keep_place: bool = False):
         """Show these songs' tiles. keep_place: the same screen refreshed (an
         edit, say), so stay scrolled where it was with the same tile selected."""
@@ -287,6 +311,8 @@ class GridView(QWidget):
         scroll = self.list.verticalScrollBar().value()
         current = self.list.currentIndex()
         selected = current.data(GroupRole)["key"] if keep_place and current.isValid() else None
+        others = {i.data(GroupRole)["key"] for i in self.list.selectionModel().selectedIndexes()
+                  } if keep_place else set()
         self.model.set_groups(grid_groups(tracks, self.grouping))
         if not keep_place:
             return
@@ -294,6 +320,11 @@ class GridView(QWidget):
             row = next((i for i, g in enumerate(self.model.groups) if g["key"] == selected), -1)
             if row >= 0:
                 self.list.setCurrentIndex(self.model.index(row))
+        others.discard(selected)
+        for row, group in enumerate(self.model.groups):     # the other selected tiles
+            if group["key"] in others:
+                self.list.selectionModel().select(
+                    self.model.index(row), QItemSelectionModel.SelectionFlag.Select)
         self.list.doItemsLayout()                 # so the old scroll position exists again
         self.list.verticalScrollBar().setValue(scroll)
 
@@ -308,8 +339,9 @@ class GridView(QWidget):
         index = self.list.indexAt(pos)
         if not index.isValid():
             return
-        self.list.setCurrentIndex(index)
-        group = index.data(GroupRole)
+        if not self.list.selectionModel().isSelected(index):
+            self.list.setCurrentIndex(index)     # (a tile outside the selection: just it)
+        group = self.selected_group() or index.data(GroupRole)
         self.group_selected.emit(group)
         self.menu_requested.emit(group, self.list.viewport().mapToGlobal(pos))
 

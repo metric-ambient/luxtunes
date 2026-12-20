@@ -16,7 +16,8 @@ from __future__ import annotations
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QCursor, QDrag, QFont, QPainter, QPainterPath, QPalette, QPen,
                            QPixmap)
-from PySide6.QtWidgets import QApplication, QStyledItemDelegate, QStyleOptionViewItem, QTableView
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QStyledItemDelegate,
+                               QStyleOptionViewItem, QTableView)
 
 from luxtunes.core import albums
 from luxtunes.ui import formatting
@@ -169,6 +170,9 @@ class TopStripDelegate(QStyledItemDelegate):
 class TrackTableView(QTableView):
     """The song list. set_album_mode(True) turns on the Album List look."""
 
+    ROWS_FOR_3 = 1000          # wheelEvent: lists this long scroll 3 rows a notch
+    ROWS_FOR_4 = 5000          # ...and this long, 4
+
     def __init__(self, parent=None):
         super().__init__(parent)
         # Column header with a landing marker and drag-off-to-hide (header_view.py).
@@ -277,20 +281,70 @@ class TrackTableView(QTableView):
                 header.resizeSection(row, height)
         self._heights_moved = bool(wanted)
 
-    def _on_clicked(self, index):
-        # Clicking the album cell selects the whole album.
-        if self.album_mode and index.column() == ALBUM_GROUP_COLUMN:
+    def mousePressEvent(self, event):
+        # Before Qt changes the selection: was the clicked album already all
+        # selected? (Ctrl-click on its cell then takes it out of the selection.)
+        self._album_was_selected = False
+        index = self.indexAt(event.position().toPoint())
+        if self.album_mode and index.isValid() and index.column() == ALBUM_GROUP_COLUMN:
             group = self.group_at(index.row())
             if group:
                 start, count = group
-                model = self.model()
-                selection = QItemSelection(model.index(start, 0),
-                                           model.index(start + count - 1, model.columnCount() - 1))
-                flags = (QItemSelectionModel.SelectionFlag.ClearAndSelect
-                         | QItemSelectionModel.SelectionFlag.Rows)
-                self.selectionModel().select(selection, flags)
-                self.selectionModel().setCurrentIndex(
-                    model.index(start, 1), QItemSelectionModel.SelectionFlag.NoUpdate)
+                self._album_was_selected = all(
+                    self.selectionModel().isRowSelected(r) for r in range(start, start + count))
+        super().mousePressEvent(event)
+
+    def _on_clicked(self, index):
+        # Clicking the album cell selects the whole album; Ctrl-click adds or
+        # removes it, and Shift-click selects every album from the last one
+        # clicked to this one.
+        if not (self.album_mode and index.column() == ALBUM_GROUP_COLUMN):
+            return
+        group = self.group_at(index.row())
+        if not group:
+            return
+        start, count = group
+        end = start + count - 1
+        modifiers = QApplication.keyboardModifiers()
+        ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        Flag = QItemSelectionModel.SelectionFlag
+        anchor = getattr(self, "_album_anchor", None)
+        if shift and anchor in self._group_starts:
+            first, last = min(anchor, start), max(anchor + self._group_starts[anchor] - 1, end)
+            flags = Flag.Select if ctrl else Flag.ClearAndSelect
+        elif ctrl:
+            first, last = start, end
+            flags = Flag.Deselect if getattr(self, "_album_was_selected", False) else Flag.Select
+            self._album_anchor = start
+        else:
+            first, last = start, end
+            flags = Flag.ClearAndSelect
+            self._album_anchor = start
+        model = self.model()
+        selection = QItemSelection(model.index(first, 0),
+                                   model.index(last, model.columnCount() - 1))
+        self.selectionModel().select(selection, flags | Flag.Rows)
+        self.selectionModel().setCurrentIndex(model.index(start, 1), Flag.NoUpdate)
+
+    def wheelEvent(self, event):
+        """The scroll wheel moves whole rows, more of them in a longer list
+        (2 rows a notch up to ROWS_FOR_3, 3 up to ROWS_FOR_4, then 4)."""
+        if self.verticalScrollMode() != QAbstractItemView.ScrollMode.ScrollPerItem \
+                or event.modifiers() & Qt.KeyboardModifier.ControlModifier \
+                or not event.angleDelta().y():
+            super().wheelEvent(event)
+            return
+        rows = self.model().rowCount() if self.model() is not None else 0
+        step = 2 if rows < self.ROWS_FOR_3 else 3 if rows < self.ROWS_FOR_4 else 4
+        # Fine-grained wheels and touchpads send parts of a notch: add them up.
+        self._wheel_left = getattr(self, "_wheel_left", 0) + event.angleDelta().y()
+        notches = int(self._wheel_left / 120)
+        self._wheel_left -= notches * 120
+        if notches:
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() - notches * step)
+        event.accept()
 
     def startDrag(self, supported_actions):
         """One song drags as its row (in Album List, without the album's cell

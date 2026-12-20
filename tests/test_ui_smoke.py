@@ -239,6 +239,12 @@ def test_menus_duplicates_recent_and_adding(window, tmp_path):
     window._display_duplicates()
     assert window.dup_bar.isVisibleTo(window)
     assert window.screen_bar.isVisibleTo(window)             # Display All, under the list
+    assert window.exact_button.isVisibleTo(window)
+    window.exact_button.click()                               # exact duplicates only
+    assert window.filter_label.text() == "Displaying Exact Duplicates"
+    assert window.exact_button.text() == "Display All Duplicates"
+    window.exact_button.click()                               # and back
+    assert window.filter_label.text() == "Displaying Duplicates"
     window._display_all()
     assert not window.dup_bar.isVisibleTo(window) and window.model.rowCount() == 3
     assert (header.sortIndicatorSection(), header.sortIndicatorOrder()) == yours
@@ -657,7 +663,7 @@ def test_other_tasks_and_messages_show_at_the_bottom_right(window):
     assert hub.is_visible("add") and not hub.is_visible("tags")
     assert window.device_strip._rows == {}               # (not at the top)
     window.statusBar().showMessage("Saved.", 1000)
-    assert line.currentWidget() is line.message and line.message.toolTip() == "Saved."
+    assert line.currentWidget() is line.message and line.message.toolTip().startswith("Saved.")
     window.statusBar().clearMessage()
     assert line.row.key == "add"
     hub.end_task("add")

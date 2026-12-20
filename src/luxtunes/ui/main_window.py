@@ -302,6 +302,7 @@ class MainWindow(QMainWindow):
         self._grid_group = None          # the Grid tile last clicked
         self._info_changed = self._kind_changed = False   # set while Get Info is open
         self._dup_ids: set[int] | None = None   # File → Display Duplicates is on
+        self._exact_duplicates = False          # ...showing exact duplicates only
         self._showing_missing = False           # File → Display Missing is on
         self._broken_ids: set[int] = set()      # songs that failed to play this session
         self._resort_pending = False            # songs were edited: re-sort the list soon
@@ -866,6 +867,13 @@ class MainWindow(QMainWindow):
         self.dup_button.setObjectName("dupButton")
         self.dup_button.setText("Display All")
         bar.addWidget(self.dup_button)
+        # While duplicates show: switch between every duplicate and exact ones only.
+        self.exact_button = QToolButton()
+        self.exact_button.setObjectName("dupButton")
+        self.exact_button.setText("Display Exact Duplicates")
+        self.exact_button.setToolTip("Show only songs with the same name, artist, and album, "
+                                     "and the same length (within 2 seconds).")
+        bar.addWidget(self.exact_button)
         self.dup_bar.hide()
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -1238,6 +1246,7 @@ class MainWindow(QMainWindow):
         self.player.queue_changed.connect(self._on_queue_changed)
         self.player.bookmark_changed.connect(self._on_bookmark)
         self.dup_button.clicked.connect(self._display_all)
+        self.exact_button.clicked.connect(self._toggle_exact_duplicates)
         self.sidebar.device_renamed.connect(self._on_device_renamed)
         self.sidebar.eject_requested.connect(self._eject_device)
         self.device_page.sync_requested.connect(self._sync_device)
@@ -6616,26 +6625,67 @@ class MainWindow(QMainWindow):
         return ((track.get("name") or "").strip().casefold(),
                 (track.get("artist") or "").strip().casefold())
 
-    def _display_duplicates(self):
+    EXACT_SECONDS = 2        # Exact duplicates: lengths at most this far apart
+
+    @classmethod
+    def exact_duplicate_ids(cls, tracks: list[dict]) -> set[int]:
+        """Songs that share their name, artist, and album with another song whose
+        length is within EXACT_SECONDS of theirs (or either length is unknown)."""
+        groups: dict[tuple, list[dict]] = {}
+        for t in tracks:
+            key = cls._duplicate_key(t) + ((t.get("album") or "").strip().casefold(),)
+            groups.setdefault(key, []).append(t)
+        found = set()
+        limit = cls.EXACT_SECONDS * 1000
+        for group in groups.values():
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    length_a, length_b = a.get("total_time") or 0, b.get("total_time") or 0
+                    if not length_a or not length_b or abs(length_a - length_b) <= limit:
+                        found.update((a["id"], b["id"]))
+        return found
+
+    def _display_duplicates(self, exact: bool = False):
         """Show only songs that share their name and artist with another song
-        in this list, until Display All is clicked (or another list is chosen)."""
+        in this list (or exact duplicates only), until Display All is clicked
+        (or another list is chosen)."""
         if self._dup_ids is not None or self._showing_missing:
             return
         if self._drilled:
             self._leave_drill(show_grid=self.view_mode == "grid")
-        self.filter_label.setText("Displaying Duplicates")
-        tracks = self.model.all_tracks()
-        counts = Counter(self._duplicate_key(t) for t in tracks)
-        self._dup_ids = {t["id"] for t in tracks if counts[self._duplicate_key(t)] > 1}
-        self.model.set_id_filter(self._dup_ids)
         header = self.table.horizontalHeader()
         # Display All puts your own sort back (Duplicates' by-name sort is its own).
         self._sort_before_duplicates = (header.sortIndicatorSection(), header.sortIndicatorOrder())
+        self._show_duplicates(exact)
         if self.view_mode != "grid":
             self._automatic_sort = True               # not a sort you chose for this screen
             self.table.sortByColumn(NAME_COLUMN, Qt.SortOrder.AscendingOrder)   # pairs side by side
             self._automatic_sort = False
         self.dup_bar.show()
+        self._update_summary()
+
+    def _show_duplicates(self, exact: bool):
+        self._exact_duplicates = exact
+        self.filter_label.setText("Displaying Exact Duplicates" if exact
+                                  else "Displaying Duplicates")
+        self.exact_button.setText("Display All Duplicates" if exact
+                                  else "Display Exact Duplicates")
+        self.exact_button.show()
+        tracks = self.model.all_tracks()
+        if exact:
+            self._dup_ids = self.exact_duplicate_ids(tracks)
+        else:
+            counts = Counter(self._duplicate_key(t) for t in tracks)
+            self._dup_ids = {t["id"] for t in tracks if counts[self._duplicate_key(t)] > 1}
+        self.model.set_id_filter(self._dup_ids)
+
+    def _toggle_exact_duplicates(self):
+        """Display Exact Duplicates / Display All Duplicates, under the list."""
+        if self._dup_ids is None:
+            return
+        if self._drilled:
+            self._leave_drill(show_grid=self.view_mode == "grid")
+        self._show_duplicates(not self._exact_duplicates)
         self._update_summary()
 
     def _display_all(self):
@@ -6727,6 +6777,7 @@ class MainWindow(QMainWindow):
         self.radio_bar.hide()
         self.podcast_bar.hide()
         self.filter_label.setText("Displaying Missing")
+        self.exact_button.hide()
         self.dup_bar.show()
         missing = sum(1 for p in problems.values() if p == "File not found")
         others = len(problems) - missing
