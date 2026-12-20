@@ -596,3 +596,13 @@ def test_files_with_older_sound_keys_are_checked_again(tmp_path):
     assert home_library.check_files(str(tmp_path / "home.db"),
                                     lambda new: home_library.save_keys(conn, new)) == 1
     assert home_library.damaged_items(conn) == ["1111111111111111"]
+
+
+def test_a_song_here_is_a_home_item_only_by_its_link(tmp_path):
+    conn = db.connect(tmp_path / "desk.db")
+    linked = _song(conn, "1111111111111111", home_id="2222222222222222")
+    _song(conn, "3333333333333333", name="Only Here")
+    # Its own id is another item's there (a damaged duplicate, say): not that item.
+    assert home_library.local_tracks_for(conn, ["1111111111111111"]) == []
+    assert home_library.local_tracks_for(conn, ["3333333333333333"]) == []
+    assert home_library.local_tracks_for(conn, ["2222222222222222"]) == [linked]

@@ -7083,13 +7083,10 @@ class MainWindow(QMainWindow):
         self.home_page.set_state(sync.name(), state)
 
     def _home_have(self) -> set[str]:
-        """The Home Library's items that are in the library here."""
-        have = set()
-        for pid, home_id in self.conn.execute("SELECT persistent_id, home_id FROM tracks"):
-            have.add(pid)
-            if home_id:
-                have.add(home_id)
-        return have
+        """The Home Library's items that are in the library here: those songs
+        here are linked to (home_library.local_tracks_for)."""
+        return {r[0] for r in self.conn.execute(
+            "SELECT home_id FROM tracks WHERE home_id IS NOT NULL")}
 
     def _home_lists_have(self) -> set[str]:
         """The playlists and saved mixes here (their ids, the same on the Home

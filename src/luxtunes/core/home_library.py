@@ -2220,11 +2220,13 @@ def artworks_here(conn: sqlite3.Connection, track_id: int) -> list[bytes] | None
 
 def local_tracks_for(conn: sqlite3.Connection, items: list[str]) -> list[int]:
     """The songs here that are these Home Library items, in order (items not
-    here are left out)."""
+    here are left out). Only a song linked to an item is that item: a song
+    here can have the same id as another item there (both libraries were
+    made from one, say)."""
     found = {}
-    for track_id, pid, home_id in conn.execute("SELECT id, persistent_id, home_id FROM tracks"):
-        found.setdefault((home_id or pid).upper(), track_id)
-        found.setdefault(pid.upper(), track_id)
+    for track_id, home_id in conn.execute("SELECT id, home_id FROM tracks "
+                                          "WHERE home_id IS NOT NULL"):
+        found.setdefault(home_id.upper(), track_id)
     return [found[i.upper()] for i in items if isinstance(i, str) and i.upper() in found]
 
 
