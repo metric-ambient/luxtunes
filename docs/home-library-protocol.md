@@ -115,7 +115,9 @@ its album, compared without case and extra spaces, with a length within 2 second
 song has on the connecting computer, the file's extension, size in bytes, and SHA-256 of the
 file), and to find it among the songs already there, `key`, `name`, `artist`,
 `album_artist`, `album`, `time`; and `synced_lyrics` and `lyrics`, kept with it. If the Home
-Library has the song, it answers `exists` with its item. Otherwise it answers a token (good
+Library has the song, it answers `exists` with its item; `"new": true` in the offer skips
+that (the computer has another song linked to that item, so this one is not it). A match by
+details never pairs songs whose artists differ. Otherwise it answers a token (good
 for one hour, for this computer only), or `507` if its drive lacks room. The upload sends
 exactly `size` bytes; the Home Library checks the SHA-256, adds the song (keeping the item
 id when it is free), files it in its media folder, and answers its item id. A damaged or

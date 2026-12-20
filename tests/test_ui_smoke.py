@@ -591,6 +591,13 @@ def test_recent_messages_at_the_bottom_right(window):
     QApplication.processEvents()
     hub._message_timer.timeout.emit()
     assert hub.message == ""
+    # Earlier edits that still cannot be written into their files: each one named.
+    window._tag_run_quiet = True
+    window._on_tags_done(0, ["Night Swim: file not found", "Low Tide: read-only"])
+    window._tag_run_quiet = False
+    noted = [text for _when, text in hub.history]
+    assert "Not updated with earlier edits: Night Swim: file not found" in noted
+    assert "Not updated with earlier edits: Low Tide: read-only" in noted
 
 
 def test_a_device_task_shows_at_the_top_left(window):
@@ -4895,6 +4902,22 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
                                              "WHERE persistent_id = '7777777777777777'").fetchone())
         assert (kept[0], kept[1], kept[2]) == ("Ember", 9, sent)
         assert "1 duplicate merged" in window.home_sync.last_result
+        # Two songs here wrongly linked to one item, one of them a damaged item
+        # there by its own id: that one is linked to its own item and replaces it.
+        wrong_old = tmp_path / "HomeMedia" / "Music" / "s9.mp3"
+        wrong_old.write_bytes(bytes(200_000))
+        host.call(lambda c: _song(c, "9999999999999998", str(wrong_old), name="Come Home",
+                                  audio_key=home_library.DAMAGED))
+        right = mp3(tmp_path / "here" / "f.mp3", audio=b"\x09" * 417, name="Come Home")
+        wrongly = _song(conn, "9999999999999998", right, name="Come Home",
+                        home_id="2222222222222222")         # (the copied song's item)
+        window.home_sync.sync_now()
+        wait(lambda: not window.home_sync.busy)
+        app.processEvents()
+        assert library.load_track(conn, wrongly)["home_id"] == "9999999999999998"
+        fixed = host.call(lambda c: c.execute("SELECT location FROM tracks WHERE persistent_id "
+                                              "= '9999999999999998'").fetchone()[0])
+        assert not home_library.file_damaged(fixed)
         # An item changed from the Home tab (Get Info): saved there.
         # Each one shows in a progress bar at the bottom right; Stop leaves the rest unsent.
         window.home_sync.edit_home("2222222222222222", {"media_kind": "audiobook"},

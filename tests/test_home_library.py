@@ -692,3 +692,24 @@ def test_a_twin_goes_to_the_damaged_song_of_its_kind(tmp_path):
                         date_added="2026-12-19T00:00:00Z"))
     assert home_library.find_duplicates(conn) == [(as_book, twin)]
     assert in_music                     # (left as it is: no twin of its kind)
+
+
+def test_two_songs_of_one_name_on_a_compilation_are_not_one_item(tmp_path):
+    conn = db.connect(tmp_path / "home.db")
+    _song(conn, "1111111111111111", name="Come Home", artist="Example Band",
+          album_artist="Example Mixes", album="Example Mixes", total_time=211_500)
+    rows = conn.execute("SELECT * FROM tracks").fetchall()
+    finder = home_library.Finder(rows, {})
+    other = {"name": "Come Home", "artist": "Another Band", "album_artist": "Example Mixes",
+             "album": "Example Mixes", "time": 212_500}
+    assert finder.find(other) is None
+    assert finder.find(dict(other, artist="Example Band")) == "1111111111111111"
+    # Two songs here found to be one item: the second is sent as a song of its own.
+    desk = db.connect(tmp_path / "desk.db")
+    a = _song(desk, "AAAAAAAAAAAAAAAA")
+    b = _song(desk, "BBBBBBBBBBBBBBBB")
+    home_library.link(desk, {a: "1111111111111111", b: "1111111111111111"}, [], send=True,
+                      keep="", newest=0)
+    assert library.load_track(desk, a)["home_id"] == "1111111111111111"
+    assert library.load_track(desk, b)["home_id"] is None
+    assert library.load_track(desk, b)["home_send"] == 1

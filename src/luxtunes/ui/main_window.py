@@ -2619,9 +2619,14 @@ class MainWindow(QMainWindow):
         self._refresh_artwork()
         self._update_summary()
         if problems and getattr(self, "_tag_run_quiet", False):
+            for problem in problems:                # (each in the recent messages, ↑)
+                log.warning("tags not written: %s", problem)
+                self.activity.remember(f"Not updated with earlier edits: {problem}")
             self.statusBar().showMessage(
-                f"{len(problems):,} file(s) still cannot be updated with your earlier edits "
-                "(missing or read-only).", 8000)
+                f"“{problems[0].split(': ', 1)[0]}” still cannot be updated with your earlier "
+                f"edits: {problems[0].split(': ', 1)[-1]}." if len(problems) == 1 else
+                f"{len(problems):,} files still cannot be updated with your earlier edits. "
+                "The recent messages (↑) list them.", 8000)
         elif problems and getattr(self, "_closing_with_tags", False):
             log.info("closing: %d file(s) not updated yet; tried again next start", len(problems))
         elif problems:

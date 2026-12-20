@@ -378,6 +378,7 @@ class HomeSync(QObject):
                 self.post(self.activity.start_task, "home", "Home Library",
                           "Sending…", "Stop sending to the Home Library")
             done = 0
+            taken = {item.upper() for item in work["linked"]}    # items songs here are
             for edit in work["edits"]:
                 if self._stop.is_set():
                     break
@@ -416,9 +417,13 @@ class HomeSync(QObject):
                     info["key"] = home_library.audio_key(song["path"])
                 try:
                     home_id = client.send_song(song["path"], info, stop=self._stop)
+                    if home_id.upper() in taken:    # (another song here is that item)
+                        home_id = client.send_song(song["path"], info, stop=self._stop,
+                                                   new=True)
                 except home_library.RequestError as error:
                     problems.append(f"{song['name']}: {error}")
                     continue
+                taken.add(home_id.upper())
                 sent += 1
                 log.info("Home Library: sent %r", song["name"])
                 self._remember(f"“{song['name'] or 'Untitled'}” sent to the Home Library.")
@@ -435,11 +440,20 @@ class HomeSync(QObject):
                         fixable.append((pid, song, path))
                 # A damaged item that is a song here by its own id, while that
                 # song is linked to another item (sent when the two were not
-                # matched): the two are merged there.
+                # matched): the two are merged there. When another song here
+                # is linked to that item too (a wrong match), the song is
+                # linked to its own item instead, and replaces its file.
                 for pid in damaged:
                     if pid in work["here"] or pid not in work.get("own", {}):
                         continue
-                    track_id, linked_to, name = work["own"][pid]
+                    song = work["own"][pid]
+                    track_id, linked_to, name = song["track_id"], song["linked_to"], song["name"]
+                    if linked_to in work.get("shared", ()):
+                        path = find_file(song["location"])
+                        if path and not home_library.file_damaged(path):
+                            self.post(self._relink, [(track_id, pid)])
+                            fixable.append((pid, song, path))
+                        continue
                     if linked_to in damaged:
                         continue
                     try:

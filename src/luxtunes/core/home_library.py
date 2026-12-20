@@ -763,7 +763,8 @@ class Finder:
                 self.by_key.setdefault(key, pid)
             found = details_key(dict(row))
             if found[0]:
-                self.by_details.setdefault(found, []).append((pid, row["total_time"]))
+                self.by_details.setdefault(found, []).append(
+                    (pid, row["total_time"], _plain(row["artist"])))
 
     def find(self, song: dict) -> str | None:
         key = song.get("key")
@@ -773,7 +774,10 @@ class Finder:
         if not found[0] or not (found[1] or found[2]):
             return None
         length = song.get("time")
-        for pid, known in self.by_details.get(found, ()):
+        artist = _plain(song.get("artist"))
+        for pid, known, their_artist in self.by_details.get(found, ()):
+            if artist and their_artist and artist != their_artist:
+                continue                    # (two songs of one name on a compilation)
             if not isinstance(length, int) or not known or abs(known - length) <= SAME_LENGTH_MS:
                 return pid
         return None
@@ -1086,6 +1090,8 @@ def _upload_info(body: dict) -> dict | None:
     for key in ("synced_lyrics", "lyrics"):
         if isinstance(body.get(key), str) and len(body[key]) <= 200_000:
             info[key] = body[key]
+    if body.get("new") is True:
+        info["new"] = True
     replace = body.get("replace")
     if replace is not None:
         if not isinstance(replace, str) or not _ITEM.match(replace):
@@ -1408,7 +1414,7 @@ class HomeServer:
         if info.get("replace"):                 # a good copy of an item whose file is damaged
             if not self._read(_still_damaged, info["replace"]):
                 return 409, {"error": "not damaged"}
-        else:
+        elif not info.get("new"):              # ("new": it is not any item here)
             song = {"key": info.get("key"), "time": info.get("time")}
             song.update({k: info.get(k) for k in ("name", "artist", "album_artist", "album")})
             pid = self.finder().find(song)
@@ -1860,11 +1866,11 @@ class Client:
         return [i.upper() for i in items if isinstance(i, str) and _ITEM.match(i)]
 
     def send_song(self, path: str, info: dict, progress=None, stop=None,
-                  replace: str | None = None) -> str:
+                  replace: str | None = None, new: bool = False) -> str:
         """Send a song's file (info: its item id and details). Returns its
         item id on the Home Library (another one, if it had the song already).
         replace: an item whose file is damaged, which this file takes the
-        place of."""
+        place of. new: it is not any item there (sent even if one looks like it)."""
         size = os.path.getsize(path)
         digest = hashlib.sha256()
         with open(path, "rb") as handle:
@@ -1876,6 +1882,8 @@ class Client:
                      sha256=digest.hexdigest())
         if replace:
             offer["replace"] = replace
+        if new:
+            offer["new"] = True
         answer = self._json("POST", "songs", offer, timeout=1800)
         if answer.get("exists"):
             return answer["exists"]
@@ -1999,6 +2007,16 @@ def link(conn: sqlite3.Connection, found: dict[int, str], unmatched: list[int], 
     songs not found are sent. newest: the Home Library's newest change (only
     changes after it are caught up on)."""
     from luxtunes.core.library import now_utc
+    # One item for one song: a second song found to be the same item is sent
+    # as a song of its own instead.
+    seen, unique = set(), {}
+    for track_id, pid in found.items():
+        if pid.upper() in seen:
+            unmatched = [*unmatched, track_id]
+        else:
+            seen.add(pid.upper())
+            unique[track_id] = pid
+    found = unique
     with conn:
         conn.executemany("UPDATE tracks SET home_id = ?, home_send = 0 WHERE id = ?",
                          [(pid, track_id) for track_id, pid in found.items()])
@@ -2059,14 +2077,23 @@ def plan(conn: sqlite3.Connection) -> dict:
                             "ORDER BY id"):
         songs.append({"track_id": row["id"], "path": find_file(row["location"]),
                       "name": row["name"], "after": row["home_send"], "info": _offer(row)})
-    linked_ids, here, own = {}, {}, {}
+    linked_ids, here, own, links = {}, {}, {}, {}
     for row in conn.execute("SELECT * FROM tracks WHERE home_id IS NOT NULL"):
+        item = row["home_id"].upper()
+        links[item] = links.get(item, 0) + 1
         linked_ids[row["home_id"]] = row["id"]
-        here[row["home_id"].upper()] = {"track_id": row["id"], "location": row["location"],
-                                        "name": row["name"], "info": _offer(row)}
-        if row["persistent_id"].upper() != row["home_id"].upper():
-            own[row["persistent_id"].upper()] = (row["id"], row["home_id"].upper(), row["name"])
+        song = {"track_id": row["id"], "location": row["location"], "name": row["name"],
+                "info": _offer(row), "linked_to": item}
+        here[item] = song
+        if row["persistent_id"].upper() != item:
+            own[row["persistent_id"].upper()] = song
+    # An item two songs here are linked to (a wrong match): neither is sent in
+    # its place; one whose own id is a damaged item is linked to that instead.
+    shared = {item for item, count in links.items() if count > 1}
+    for item in shared:
+        here.pop(item, None)
     return {"edits": edits, "songs": songs, "linked": linked_ids, "here": here, "own": own,
+            "shared": shared,
             "since": since(conn), "full": get_setting(conn, FULL_SETTING) == "1"}
 
 
