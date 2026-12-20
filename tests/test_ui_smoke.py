@@ -4685,7 +4685,15 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     menu = window._song_menu(tracks, tracks[0], "x", lambda: None)
     texts = [a.text() for a in menu.actions() if a.text()]
     assert "Send to Home Library" in texts and "Delete from Home Library…" in texts
+    assert "Send Details to Home Library" in texts
     menu.deleteLater()
+    monkeypatch.setattr(window.home_sync, "sync_now", lambda: None)
+    window._send_details_home([mine[0]])
+    assert "artwork" in library.load_track(conn, mine[0])["home_pending"]
+    conn.execute("UPDATE tracks SET home_pending = NULL WHERE id = ?", (mine[0],))
+    conn.commit()
+    from luxtunes.ui.home_page import COLUMNS
+    assert {"kind", "bit_rate", "size"} <= {key for key, _title, _width in COLUMNS}
     synced = []
     monkeypatch.setattr(window.home_sync, "sync_now", lambda: synced.append(1))
     window._send_to_home([mine[1]], then_delete=True)

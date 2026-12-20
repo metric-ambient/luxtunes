@@ -495,8 +495,8 @@ ZERO_CHECK = 65536                  # bytes read at each end of a file to see if
 def file_damaged(path: str) -> bool:
     """A file that cannot be the song it is meant to be: empty, nothing but
     zero bytes at its start (what a copy that failed part-way can leave:
-    every audio format starts with its header), or an audio file the tag
-    reader cannot open at all."""
+    every audio format starts with its header), an MP3 with no run of MPEG
+    frames near its start, or an audio file the tag reader cannot open."""
     from luxtunes.core.add_files import AUDIO_EXTENSIONS
     from luxtunes.core.tags import TagError, _open
     try:
@@ -511,6 +511,8 @@ def file_damaged(path: str) -> bool:
         return True
     if Path(path).suffix.lower() not in AUDIO_EXTENSIONS:
         return False
+    if Path(path).suffix.lower() == ".mp3" and not _has_mpeg_frames(path, size):
+        return True
     try:
         _open(path)
     except TagError:
@@ -520,12 +522,71 @@ def file_damaged(path: str) -> bool:
     return False
 
 
+_BIT_RATES = {  # kbps by (MPEG 1?, layer) and index 1-14
+    (True, 1): (32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448),
+    (True, 2): (32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384),
+    (True, 3): (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+    (False, 1): (32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256),
+    (False, 2): (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+    (False, 3): (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+}
+_SAMPLE_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+MPEG_SCAN = 262144                  # bytes looked through for the first frames of an MP3
+
+
+def _mpeg_frame(data: bytes, at: int):
+    """(header, length) of an MPEG audio frame starting at data[at], or None."""
+    if at + 4 > len(data) or data[at] != 0xFF or data[at + 1] & 0xE0 != 0xE0:
+        return None
+    version, layer_bits = (data[at + 1] >> 3) & 3, (data[at + 1] >> 1) & 3
+    rate_index, sample_index = data[at + 2] >> 4, (data[at + 2] >> 2) & 3
+    if version == 1 or layer_bits == 0 or rate_index in (0, 15) or sample_index == 3:
+        return None
+    layer = 4 - layer_bits
+    bit_rate = _BIT_RATES[(version == 3, layer)][rate_index - 1] * 1000
+    sample_rate = _SAMPLE_RATES[version][sample_index]
+    padding = (data[at + 2] >> 1) & 1
+    if layer == 1:
+        length = (12 * bit_rate // sample_rate + padding) * 4
+    elif layer == 3 and version != 3:
+        length = 72 * bit_rate // sample_rate + padding
+    else:
+        length = 144 * bit_rate // sample_rate + padding
+    return (version, layer, sample_index), length
+
+
+def _has_mpeg_frames(path: str, size: int) -> bool:
+    """An MP3 has sound: two MPEG frames in a row, one right after the other,
+    near its start (after its ID3 tag). Bytes that only happen to look like a
+    frame now and then (a file that is not audio) do not."""
+    try:
+        with open(path, "rb") as handle:
+            region = _mpeg_region(handle, size)
+            if region is None:
+                return False
+            handle.seek(region[0])
+            data = handle.read(MPEG_SCAN)
+    except OSError:
+        return True                     # (a file that cannot be read now: not judged)
+    for at in range(len(data) - 4):
+        first = _mpeg_frame(data, at)
+        if first is None:
+            continue
+        after = at + first[1]
+        second = _mpeg_frame(data, after)
+        if second is not None and second[0] == first[0]:
+            third = _mpeg_frame(data, after + second[1])
+            if third is not None and third[0] == first[0]:
+                return True
+    return False
+
+
 def sound_key(path: str) -> str | None:
     """audio_key, or DAMAGED for a damaged file."""
     return DAMAGED if file_damaged(path) else audio_key(path)
 
 
-KEY_VERSION = "3"                   # keys worked out with the damage check (sound_key)
+KEY_VERSION = "4"                   # keys worked out with the damage check (sound_key)
 
 
 def _stamp(path: str) -> str | None:
@@ -726,6 +787,15 @@ def merged_into(fields) -> str | None:
             if _ITEM.match(item):
                 return item
     return None
+
+
+def send_details(conn: sqlite3.Connection, track_ids) -> None:
+    """All these linked songs' details and artwork wait to be sent, so the
+    Home Library has them as they are here."""
+    everything = json.dumps(sorted(set(SYNC_FIELDS) | {ARTWORK}))
+    with conn:
+        conn.executemany("UPDATE tracks SET home_pending = ? WHERE id = ? AND home_id IS NOT NULL",
+                         [(everything, i) for i in track_ids])
 
 
 def not_sent(conn: sqlite3.Connection, track_id: int) -> None:
@@ -2106,8 +2176,13 @@ def plan(conn: sqlite3.Connection) -> dict:
     shared = {item for item, count in links.items() if count > 1}
     for item in shared:
         here.pop(item, None)
+    # The song whose own id is a shared item: its details went there mixed with
+    # the other song's (sent again in full once the other is unlinked).
+    keepers = [r[0] for r in conn.execute("SELECT id, persistent_id, home_id FROM tracks "
+                                          "WHERE home_id IS NOT NULL")
+               if r[2].upper() in shared and r[1].upper() == r[2].upper()]
     return {"edits": edits, "songs": songs, "linked": linked_ids, "here": here, "own": own,
-            "shared": shared,
+            "shared": shared, "keepers": keepers,
             "since": since(conn), "full": get_setting(conn, FULL_SETTING) == "1"}
 
 

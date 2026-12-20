@@ -420,8 +420,9 @@ songs) or <b>Delete from Home Library…</b>.</li>
 Home Library, even for songs that are not on this computer. <b>Delete from Home
 Library…</b> deletes them there.</li>
 <li>The ⌂ column shows where each song is: ⌂ on the Home Library, ↑ waiting to be sent, ○
-only on this computer. Right-click a song for <b>Send to Home Library</b> or <b>Delete from
-Home Library…</b>.</li>
+only on this computer. Right-click a song for <b>Send to Home Library</b>, <b>Send Details to Home
+Library</b> (all its details and artwork, as they are here), or <b>Delete from Home
+Library…</b>.</li>
 <li>Deleting a song here never deletes it from the Home Library. If it has not been sent
 yet, LuxTunes offers to send it first.</li>
 <li>Deleting from the Home Library also deletes the song, playlist, or mix from this

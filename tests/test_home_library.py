@@ -537,6 +537,16 @@ def test_damaged_files_are_found(tmp_path):
     assert not home_library.file_damaged(str(video))          # (only audio is opened)
     assert home_library.file_damaged(str(empty))
     assert home_library.sound_key(str(zeros)) == home_library.DAMAGED
+    # Bytes that are not audio, with now and then what looks like an MPEG frame
+    # (the tag reader can open those): no run of frames, so damaged.
+    import random
+    rng = random.Random(4)
+    noise = tmp_path / "noise.mp3"
+    noise.write_bytes(bytes(rng.randrange(1, 256) for _ in range(300_000)))
+    assert home_library.file_damaged(str(noise))
+    tagged = mp3(tmp_path / "tagged.mp3", name="Night Swim", artist="Example Band",
+                 comments="x" * 5000)             # (frames after a large ID3 tag)
+    assert not home_library.file_damaged(tagged)
 
 
 def test_a_damaged_file_is_replaced_by_a_good_copy(home, monkeypatch):

@@ -468,6 +468,7 @@ class HomeSync(QObject):
                          if song["linked_to"] in work.get("shared", ()) and pid not in damaged
                          and pid not in {i.upper() for i in work["linked"]}}
                 if wrong:
+                    self.post(home_library.send_details, self.conn, work.get("keepers", []))
                     there = {p.upper() for p in client.details(list(wrong))}
                     self.post(self._relink, [(s["track_id"], p) for p, s in wrong.items()
                                              if p in there])

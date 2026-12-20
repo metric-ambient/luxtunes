@@ -3987,6 +3987,8 @@ class MainWindow(QMainWindow):
             if unsent:
                 menu.addAction("Send to Home Library", lambda: self._send_to_home(unsent))
             if on_home:
+                menu.addAction("Send Details to Home Library",
+                               lambda: self._send_details_home([t["id"] for t in on_home]))
                 menu.addAction("Delete from Home Library…",
                                lambda: self._delete_from_home(on_home))
             if unsent or on_home:
@@ -7158,6 +7160,13 @@ class MainWindow(QMainWindow):
                                   "home_id IS NULL",
                                   [(2 if then_delete else 1, i) for i in track_ids])
         self._refresh_home_column(track_ids)
+        self.home_sync.sync_now()
+
+    def _send_details_home(self, track_ids: list[int]):
+        """Right-click → Send Details to Home Library: every detail and the
+        artwork of these songs go to the Home Library as they are here."""
+        from luxtunes.core import home_library
+        home_library.send_details(self.conn, track_ids)
         self.home_sync.sync_now()
 
     def _delete_from_home(self, tracks: list[dict]):

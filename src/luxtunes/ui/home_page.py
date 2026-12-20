@@ -70,7 +70,8 @@ RECENT_DAYS = 30
 
 COLUMNS = (("have", "✓", 28), ("name", "Name", 280), ("total_time", "Time", 55),
            ("artist", "Artist", 180), ("album", "Album", 230), ("genre", "Genre", 100),
-           ("year", "Year", 50), ("date_added", "Date Added", 130))
+           ("year", "Year", 50), ("kind", "Kind", 150), ("bit_rate", "Bit Rate", 75),
+           ("size", "Size", 75), ("date_added", "Date Added", 130))
 LIST_ALL, LIST_RECENT, LIST_MISSING, LIST_DAMAGED = "all", "recent", "missing", "damaged"
 DAMAGED_TIP = "Damaged on the Home Library: its file is missing or holds no usable sound"
 SECTIONS = (("music", "Music"), ("movie", "Movies"), ("tvshow", "TV Shows"),
@@ -145,6 +146,10 @@ class HomeModel(QAbstractTableModel):
                 return formatting.format_duration(item.get("total_time"))
             if key == "date_added":
                 return formatting.format_date(item.get("date_added"))
+            if key == "bit_rate":
+                return formatting.format_bit_rate(item.get("bit_rate"))
+            if key == "size":
+                return formatting.format_size(item.get("size"))
             value = item.get(key)
             return "" if value is None else str(value)
         if role == Qt.ItemDataRole.ForegroundRole and self.has(item):
@@ -157,7 +162,8 @@ class HomeModel(QAbstractTableModel):
                 from luxtunes.ui import theme
                 return QColor(theme.current["warning"])
             return QColor(HOME_COLOR)
-        if role == Qt.ItemDataRole.TextAlignmentRole and key in ("total_time", "year"):
+        if role == Qt.ItemDataRole.TextAlignmentRole and key in ("total_time", "year",
+                                                                 "bit_rate", "size"):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if role == Qt.ItemDataRole.ToolTipRole and key == "have" and damaged:
             return DAMAGED_TIP
