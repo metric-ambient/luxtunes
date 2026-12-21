@@ -615,7 +615,8 @@ def known_keys(conn: sqlite3.Connection, rows=None) -> tuple[dict[int, str], dic
             continue
         if key is None or stamp != now:
             key = sound_key(path)
-            new[track_id] = (key, now)
+            if _stamp(path) == now:          # (not changed while it was read)
+                new[track_id] = (key, now, location)
         if key and key != DAMAGED:
             keys[track_id] = key
     return keys, new
@@ -649,11 +650,14 @@ def check_files(db_path: str, save, stop=None, batch: int = 200) -> int:
         if now is None:
             if not mounted or (key == DAMAGED and stamp == MISSING):
                 continue
-            new[track_id] = (DAMAGED, MISSING)
+            new[track_id] = (DAMAGED, MISSING, location)
         elif key is not None and stamp == now:
             continue
         else:
-            new[track_id] = (sound_key(path), now)
+            found = sound_key(path)
+            if _stamp(path) != now:
+                continue                     # changed while it was read: checked next time
+            new[track_id] = (found, now, location)
         count += 1
         if len(new) >= batch:
             save(new)
@@ -826,9 +830,18 @@ def damaged_items(conn: sqlite3.Connection) -> list[str]:
 
 
 def save_keys(conn: sqlite3.Connection, new: dict[int, tuple]) -> None:
+    """Keep sound keys worked out on another thread: {track id: (key, stamp)}, or
+    (key, stamp, location) to keep one only if the song's file is still at that
+    location (a song moved meanwhile, by an edit that filed it under its new
+    album, say, is checked again where it is now)."""
     with conn:
         conn.executemany("UPDATE tracks SET audio_key = ?, audio_key_stamp = ? WHERE id = ?",
-                         [(key, stamp, track_id) for track_id, (key, stamp) in new.items()])
+                         [(key, stamp, track_id) for track_id, (key, stamp, *_) in new.items()
+                          if len(_) == 0])
+        conn.executemany("UPDATE tracks SET audio_key = ?, audio_key_stamp = ? "
+                         "WHERE id = ? AND location IS ?",
+                         [(key, stamp, track_id, where[0])
+                          for track_id, (key, stamp, *where) in new.items() if where])
 
 
 class Finder:

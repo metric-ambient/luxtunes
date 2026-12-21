@@ -608,6 +608,46 @@ def test_files_with_older_sound_keys_are_checked_again(tmp_path):
     assert home_library.damaged_items(conn) == ["1111111111111111"]
 
 
+def test_a_song_moved_or_rewritten_during_the_check_is_not_marked_damaged(tmp_path, monkeypatch):
+    conn = db.connect(tmp_path / "home.db")
+    folder = tmp_path / "HomeMedia" / "Music" / "Example Band"
+    old = mp3(folder / "Tides" / "01 Night Swim.mp3", name="Night Swim")
+    other = mp3(folder / "Tides" / "02 Morning.mp3", audio=b"\x02" * 417, name="Morning")
+    moved_id = _song(conn, "1111111111111111", old)
+    rewritten_id = _song(conn, "2222222222222222", other)
+    from luxtunes.core import organize
+    organize.set_media_folder(conn, tmp_path / "HomeMedia")
+    conn.commit()
+    real_key = home_library.sound_key
+
+    def edited_meanwhile(path):
+        # An edit lands while the check runs: one song filed under its new
+        # album (its file moved), the other's details written into its file.
+        if not conn.execute("SELECT 1 FROM tracks WHERE id = ? AND location != ?",
+                            (moved_id, old)).fetchone():
+            new_place = folder / "Bonus Tracks" / "01 Night Swim.mp3"
+            new_place.parent.mkdir(parents=True, exist_ok=True)
+            Path(old).rename(new_place)
+            conn.execute("UPDATE tracks SET location = ?, audio_key = NULL WHERE id = ?",
+                         (str(new_place), moved_id))
+            conn.commit()
+        if path == other:
+            with open(other, "ab") as handle:
+                handle.write(b"\x00" * 10)
+        return real_key(path)
+    monkeypatch.setattr(home_library, "sound_key", edited_meanwhile)
+    home_library.check_files(str(tmp_path / "home.db"),
+                             lambda new: home_library.save_keys(conn, new))
+    assert home_library.damaged_items(conn) == []
+    keys = dict(conn.execute("SELECT id, audio_key FROM tracks").fetchall())
+    assert keys[moved_id] is None and keys[rewritten_id] is None      # (checked next time)
+    monkeypatch.setattr(home_library, "sound_key", real_key)
+    home_library.check_files(str(tmp_path / "home.db"),
+                             lambda new: home_library.save_keys(conn, new))
+    keys = dict(conn.execute("SELECT id, audio_key FROM tracks").fetchall())
+    assert home_library.damaged_items(conn) == [] and keys[moved_id] and keys[rewritten_id]
+
+
 def test_a_song_here_is_a_home_item_only_by_its_link(tmp_path):
     conn = db.connect(tmp_path / "desk.db")
     linked = _song(conn, "1111111111111111", home_id="2222222222222222")
