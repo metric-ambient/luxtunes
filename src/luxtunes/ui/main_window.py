@@ -2400,6 +2400,8 @@ class MainWindow(QMainWindow):
     def _go_to_group(self, grouping: str, key):
         """Show Music in Grid view with this artist's or album's tile open.
         Your chosen view for Music is not changed: it comes back next time."""
+        if self._home_shown:
+            self._leave_home()
         if self._current_source != SOURCE_MUSIC:
             self.sidebar.select_source(SOURCE_MUSIC)
         if self._current_source != SOURCE_MUSIC:
@@ -2427,6 +2429,11 @@ class MainWindow(QMainWindow):
         track = self.player.current
         if track is None:
             return
+        if track.get("_home_item"):              # played from the Home tab: shown there
+            self._go_to_home_item(track["persistent_id"])
+            return
+        if self._home_shown:
+            self._leave_home()
         source = self._playing_source or SOURCE_MUSIC
         if source[0] == "device":
             source = SOURCE_MUSIC                # (never a list to go back to)
@@ -7166,6 +7173,26 @@ class MainWindow(QMainWindow):
         self.home_page.set_library(data, self._home_have(), self._home_lists_have())
         self.home_page.update_items(self.home_sync.unsent)   # (being sent: shown as changed)
         self._show_home_state()
+        pending, self._home_item_to_show = getattr(self, "_home_item_to_show", None), None
+        if pending and self._home_shown:
+            self._select_home_item(pending)
+
+    def _go_to_home_item(self, item_id: str):
+        """Ctrl+L for a song played from the Home tab: the Home tab, on it."""
+        if not self._home_shown:
+            self._home_item_to_show = item_id        # (once the Home Library's list is read)
+            self._show_home()
+            if not self._home_shown:
+                self._home_item_to_show = None
+            return
+        self._select_home_item(item_id)
+
+    def _select_home_item(self, item_id: str):
+        searched = self.home_page.filter.text
+        if self.home_page.select_item(item_id) and searched and not self.home_page.filter.text:
+            self.search.blockSignals(True)           # (the search was left off to show it)
+            self.search.clear()
+            self.search.blockSignals(False)
 
     def _refresh_home_have(self):
         if self.home_page.loaded:

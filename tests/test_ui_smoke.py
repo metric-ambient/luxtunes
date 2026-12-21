@@ -4674,6 +4674,31 @@ def test_home_library_tab_and_page(window, monkeypatch, tmp_path):
     window.library_tabs[("library", "music")].items_dropped.emit([{"id": "3333333333333333"}])
     assert copied[-1] == [{"id": "3333333333333333"}]
     window.grab()
+    # Ctrl+L with a song from the Home tab playing: on it there, even from a
+    # list that leaves it out; with a song of this library playing: back to it.
+    page._list_chosen(missing)
+    assert page.filter.rowCount() == 1
+    window.player._current = dict(data["items"][0], persistent_id="1111111111111111",
+                                  location="/x.mp3", _home_item=True)
+    try:
+        window._go_to_current_song()
+        assert window.body.currentWidget() is page and page.filter.rowCount() == 2
+        chosen = page.table.selectionModel().selectedRows()
+        assert len(chosen) == 1 and page.model.items[page.filter.mapToSource(
+            chosen[0]).row()]["id"] == "1111111111111111"
+        here = window.model.all_tracks()[0]
+        window.player._current, window._playing_source = here, window._current_source
+        window._go_to_current_song()
+        assert window.body.currentWidget() is window.splitter and not window._home_shown
+        assert window.model.row_of(here["id"]) >= 0
+        window._show_home()
+        app.processEvents()
+        window._go_to_group("artists", "example band")        # (the playing artist, clicked)
+        assert window.body.currentWidget() is window.splitter and not window._home_shown
+        window._show_home()
+        app.processEvents()
+    finally:
+        window.player._current, window._playing_source = None, None
     # Home again (or My Library on the page, or a library tab at the top) goes back.
     window.home_button.click()
     app.processEvents()

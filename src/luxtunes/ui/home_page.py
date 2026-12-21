@@ -488,6 +488,33 @@ class HomePage(QWidget):
         self.filter.set_rules(text=text or "")
         self._show_count()
 
+    def select_item(self, item_id: str) -> bool:
+        """Select and show an item (the one playing, say). If the list, section,
+        or search shown leaves it out, its section's All list is shown instead,
+        with no search. False if the Home Library does not have it."""
+        wanted = (item_id or "").upper()
+        row = next((n for n, i in enumerate(self.model.items)
+                    if (i.get("id") or "").upper() == wanted), -1)
+        if row < 0:
+            return False
+        source = self.model.index(row, 0)
+        index = self.filter.mapFromSource(source)
+        if not index.isValid():
+            kind = self.model.items[row].get("media_kind") or "music"
+            for key, tab in self.section_tabs.items():
+                tab.setChecked(key == kind)
+            self._chosen = LIST_ALL
+            self._build_lists(LIST_ALL)
+            self.filter.set_rules(section=kind, listing=LIST_ALL, playlist=None, text="")
+            self._show_count()
+            index = self.filter.mapFromSource(source)
+            if not index.isValid():
+                return False
+        self.table.selectRow(index.row())
+        self.table.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
+        self.table.setFocus()
+        return True
+
     def set_have(self, have: set[str], lists: set[str] | None = None):
         """have: the items here; lists: the playlists and mixes here (ids). The
         list is sorted and filtered again once, after a batch of these."""
