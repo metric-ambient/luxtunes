@@ -8,9 +8,13 @@ GUIDES = [
     ("Getting started", "Bring your music in", """
 <p>LuxTunes keeps your music, movies, TV shows, podcasts, and audiobooks in one library.</p>
 <ul>
-<li><b>Coming from iTunes?</b> Choose <b>File → Library → Import iTunes Library…</b> and pick
-your <i>iTunes Music Library.xml</i>. Songs, ratings, play counts, and playlists (smart ones
-too) come along.</li>
+<li><b>Coming from iTunes?</b> Choose <b>File → Library → Import iTunes Library…</b>, pick
+your <i>iTunes Music Library.xml</i>, then your <i>iTunes Media</i> folder. Songs, ratings,
+play counts, and playlists (smart ones too) come along. LuxTunes then asks whether to
+<b>move</b> the files into your LuxTunes Media folder, <b>leave</b> them in the iTunes Media
+folder, or <b>copy</b> them in, and sets <i>Keep LuxTunes Media folder organized</i> and
+<i>Move files instead of copying them</i> to match. Moving or copying shows its progress at
+the bottom right; if it is stopped, every song still plays from wherever its file is.</li>
 <li><b>Adding files:</b> <b>File → Add File to Library…</b> (Ctrl+O) or <b>Add Folder to
 Library…</b>. The progress shows at the bottom right, with ✕ to stop.</li>
 <li>Short messages show at the bottom right for a few seconds; click one to see the totals

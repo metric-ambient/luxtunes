@@ -330,6 +330,8 @@ class MainWindow(QMainWindow):
         self._asking_import = False             # "Import this CD?" is showing
         self._import_worker = None              # the CD import running in the background
         self._add_worker = None                 # File → Add to Library running in the background
+        self._transfer_worker = None            # an imported library's files being brought in
+        self._transfer_move = False
         self._add_playlist = None               # the playlist shown when it started
         self._ipod_import_key: str | None = None    # the iPod whose songs are being added
         self._ipod_import_name = ""
@@ -1584,6 +1586,8 @@ class MainWindow(QMainWindow):
             return
         self._set_summary(self.model.summary(self._selected_rows()))
 
+    IMPORT_MOVE, IMPORT_LEAVE, IMPORT_COPY = "move", "leave", "copy"
+
     def import_itunes_library(self):
         xml_path, _ = QFileDialog.getOpenFileName(
             self, "Choose your iTunes Music Library.xml", os.path.expanduser("~"),
@@ -1592,15 +1596,39 @@ class MainWindow(QMainWindow):
         if not xml_path:
             return
         media = QFileDialog.getExistingDirectory(
-            self,
-            "Choose the folder that holds your copied iTunes Media (it contains a 'Music' folder)",
-            os.path.expanduser("~/Music/LuxTunes/LuxTunes Media"),
+            self, "Choose your iTunes Media folder (it contains a 'Music' folder)",
+            os.path.dirname(xml_path),
         )
         if not media:
             return
+        choice = self._ask_import_files()
+        if choice is None:
+            return
+        move = choice == self.IMPORT_MOVE
+        if choice != self.IMPORT_LEAVE:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                from luxtunes.importer.itunes_xml import file_locations
+                needed, free = organize.space_needed(
+                    self.conn, file_locations(xml_path, media), move)
+            except Exception:
+                needed, free = 0, 1
+            finally:
+                QApplication.restoreOverrideCursor()
+            if needed > free:
+                QMessageBox.warning(
+                    self, "Import iTunes Library",
+                    f"There is not enough free space in the LuxTunes Media folder. "
+                    f"{formatting.format_size(needed)} is needed, and "
+                    f"{formatting.format_size(free)} is free.")
+                return
+        # The choice sets "Keep LuxTunes Media folder organized" and "Move files
+        # instead of copying them" (Preferences → Advanced) to match.
+        organize.set_enabled(self.conn, choice != self.IMPORT_LEAVE)
+        add_files.set_move_when_adding(self.conn, move)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            result = import_library(self.conn, xml_path, media)
+            result = import_library(self.conn, xml_path, media, set_media_folder=False)
         except Exception as error:  # show any failure instead of crashing
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Import failed", str(error))
@@ -1613,6 +1641,76 @@ class MainWindow(QMainWindow):
             f"Imported {result.tracks:,} songs and {result.playlists} playlists."
             + (f"\n\n{missing:,} files could not be found on disk." if missing else ""),
         )
+        if choice != self.IMPORT_LEAVE:
+            self._bring_in_files(result.track_ids, move, media)
+
+    def _ask_import_files(self) -> str | None:
+        """Move, leave, or copy the iTunes library's files (None: cancelled)."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Import iTunes Library")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("What should happen to your iTunes media files?")
+        box.setInformativeText(f"LuxTunes Media folder: {organize.media_folder(self.conn)}")
+        buttons = {}
+        for choice, label, tip in (
+                (self.IMPORT_MOVE, "Move to LuxTunes Media Folder",
+                 "Moves the files into the LuxTunes Media folder, sorted by artist and album. "
+                 "Turns on Keep LuxTunes Media folder organized and Move files instead of "
+                 "copying them."),
+                (self.IMPORT_LEAVE, "Leave in iTunes Media Folder",
+                 "Leaves the files where they are. Turns off Keep LuxTunes Media folder "
+                 "organized."),
+                (self.IMPORT_COPY, "Copy to LuxTunes Media Folder",
+                 "Copies the files into the LuxTunes Media folder, sorted by artist and album, "
+                 "and leaves the originals. Turns on Keep LuxTunes Media folder organized.")):
+            button = box.addButton(label, QMessageBox.ButtonRole.AcceptRole)
+            button.setToolTip(tip)
+            buttons[button] = choice
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(next(b for b, c in buttons.items() if c == self.IMPORT_COPY))
+        box.exec()
+        return buttons.get(box.clickedButton())
+
+    def _bring_in_files(self, track_ids: list[int], move: bool, source_root: str):
+        """The imported songs' files into the LuxTunes Media folder, in the
+        background (progress at the bottom right, ✕ to stop)."""
+        from luxtunes.ui.add_worker import TransferWorker
+        if not track_ids:
+            return
+        db_path = self.conn.execute("PRAGMA database_list").fetchone()[2]
+        worker = TransferWorker(db_path, track_ids, move, source_root, self)
+        self._transfer_worker = worker
+        self._transfer_move = move
+        verb = "Moving" if move else "Copying"
+        worker.progress.connect(lambda done, total, name: self.activity.update_count(
+            "transfer", f"“{name}”", done, total))
+        worker.done.connect(self._on_transfer_done)
+        worker.finished.connect(worker.deleteLater)
+        self.activity.start_task("transfer", f"{verb} to LuxTunes Media Folder",
+                                 f"{verb} files…", f"Stop {verb.lower()} files")
+        worker.start()
+
+    def _on_transfer_done(self, result):
+        self._transfer_worker = None
+        if result.locations:
+            self.player.update_locations(result.locations)
+            self.reload_library()
+            self.show_source(self._current_source or SOURCE_MUSIC)
+        count = len(result.locations)
+        files = f"{count:,} file{'s' if count != 1 else ''}"
+        verb = "Moved" if self._transfer_move else "Copied"
+        if result.stopped:
+            message = f"{'Moving' if self._transfer_move else 'Copying'} stopped: " \
+                      f"{files} {verb.lower()}."
+        else:
+            message = f"{verb} {files} to the LuxTunes Media folder."
+        self._task_finished("transfer", message)
+        if result.problems:
+            QMessageBox.warning(
+                self, "Import iTunes Library",
+                f"{message}\n\n{len(result.problems):,} file(s) could not be "
+                f"{verb.lower()}:\n\n" + "\n".join(result.problems[:20])
+                + ("\n…" if len(result.problems) > 20 else ""))
 
     # ======================================================================
     # Playback
@@ -5106,6 +5204,9 @@ class MainWindow(QMainWindow):
             self._stop_sync()
         elif key in ("add", "device_add"):
             self._stop_adding()
+        elif key == "transfer" and getattr(self, "_transfer_worker", None) is not None:
+            self.activity.set_stopping("transfer", "Stopping…")
+            self._transfer_worker.stop()
         elif key == "skips" and self._skip_worker is not None:
             self.activity.set_stopping("skips", "Stopping…")
             self._skip_worker.stop()

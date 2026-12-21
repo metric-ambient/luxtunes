@@ -5036,3 +5036,70 @@ def test_home_library_sync_with_a_real_home(window, monkeypatch, tmp_path):
         assert "stopped before" in window.activity.tasks["home_edit"]["detail"]
     finally:
         server.stop()
+
+
+def test_import_itunes_library_moves_leaves_or_copies_its_files(window, tmp_path, monkeypatch):
+    import time
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
+
+    from luxtunes.core import add_files, organize
+    app = QApplication.instance()
+    itunes = tmp_path / "iTunes Media"
+    album = itunes / "Music" / "Fake Band" / "first album"
+    album.mkdir(parents=True)
+    for name in ("01 Opening Song.mp3", "02 Second Song.mp3"):
+        (album / name).write_bytes(b"\x01" * 1000)
+    lux = tmp_path / "Lux Media"
+    organize.set_media_folder(window.conn, lux)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(FIXTURE), ""))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(itunes))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+
+    def choose(label):
+        def click():
+            box = QApplication.activeModalWidget()
+            assert isinstance(box, QMessageBox)
+            assert {b.text() for b in box.findChildren(QPushButton)} >= {
+                "Move to LuxTunes Media Folder", "Leave in iTunes Media Folder",
+                "Copy to LuxTunes Media Folder"}
+            next(b for b in box.findChildren(QPushButton) if b.text() == label).click()
+        QTimer.singleShot(0, click)
+
+    def finish():
+        deadline = time.monotonic() + 20
+        while window._transfer_worker is not None and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert window._transfer_worker is None
+
+    def where():
+        return {r[0]: r[1] for r in window.conn.execute(
+            "SELECT name, location FROM tracks WHERE name IN ('Opening Song', 'Second Song')")}
+
+    # Leave: nothing moves; Keep organized (and Move) turned off.
+    choose("Leave in iTunes Media Folder")
+    window.import_itunes_library()
+    assert window._transfer_worker is None
+    assert not organize.is_enabled(window.conn) and not add_files.move_when_adding(window.conn)
+    assert all(organize.is_inside(p, itunes) for p in where().values())
+    assert organize.media_folder(window.conn) == lux          # (still the LuxTunes one)
+    # Copy: copied in, originals kept; Keep organized on, Move off.
+    choose("Copy to LuxTunes Media Folder")
+    window.import_itunes_library()
+    finish()
+    assert organize.is_enabled(window.conn) and not add_files.move_when_adding(window.conn)
+    assert all(organize.is_inside(p, lux) for p in where().values())
+    assert (album / "01 Opening Song.mp3").is_file()
+    # Move: Keep organized and Move both on; the iTunes folder's copies go.
+    choose("Move to LuxTunes Media Folder")
+    window.import_itunes_library()                 # (imported again: back in the iTunes folder)
+    finish()
+    assert organize.is_enabled(window.conn) and add_files.move_when_adding(window.conn)
+    assert all(organize.is_inside(p, lux) and Path(p).is_file() for p in where().values())
+    assert not album.exists()
+    row = window.model.row_of(window.conn.execute(
+        "SELECT id FROM tracks WHERE name = 'Opening Song'").fetchone()[0])
+    assert organize.is_inside(window.model.track_at(row)["location"], lux)

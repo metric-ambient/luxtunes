@@ -119,3 +119,84 @@ def test_media_kinds_from_the_xml():
     assert _media_kind({"Kind": "Audible file"}) == "audiobook"
     assert _media_kind({"TV Show": True, "Has Video": True}) == "tvshow"
     assert _media_kind({"Movie": True}) == "movie"
+
+
+# ---- Bringing the files into the LuxTunes Media folder ------------------------------
+
+def import_elsewhere(tmp_path):
+    """The fixture imported from an iTunes Media folder, with the LuxTunes
+    Media folder somewhere else (it stays the LuxTunes Media folder)."""
+    from luxtunes.core import organize
+    conn = db.connect(tmp_path / "library.db")
+    itunes = make_media_folder(tmp_path)
+    for song in (itunes / "Music" / "Fake Band" / "first album").iterdir():
+        song.write_bytes(b"\x01" * 1000)
+    lux = tmp_path / "Lux Media"
+    organize.set_media_folder(conn, lux)
+    result = import_library(conn, FIXTURE, itunes, set_media_folder=False)
+    assert organize.media_folder(conn) == lux
+    return conn, itunes, lux, result
+
+
+def locations(conn):
+    return {r["name"]: r["location"] for r in conn.execute("SELECT name, location FROM tracks")}
+
+
+def test_imported_files_are_copied_into_the_luxtunes_media_folder(tmp_path):
+    from luxtunes.core import organize
+    conn, itunes, lux, result = import_elsewhere(tmp_path)
+    album = itunes / "Music" / "Fake Band" / "first album"
+    (album / "01 Opening Song.lrc").write_text("[00:01.00]A line")
+    needed, free = organize.space_needed(conn, list(locations(conn).values()), move=False)
+    assert needed == 2000 and free > 0
+    copied = organize.bring_in(conn, result.track_ids, move=False, source_root=itunes)
+    assert len(copied.locations) == 2 and not copied.problems and not copied.stopped
+    now = locations(conn)
+    assert all(organize.is_inside(now[n], lux) for n in ("Opening Song", "Second Song"))
+    assert Path(now["Opening Song"]).read_bytes() == b"\x01" * 1000
+    assert Path(now["Opening Song"]).with_suffix(".lrc").is_file()
+    assert (album / "01 Opening Song.mp3").is_file()             # (the originals stay)
+    again = organize.bring_in(conn, result.track_ids, move=False)
+    assert again.locations == {} and locations(conn) == now      # (already in place)
+
+
+def test_imported_files_are_moved_and_empty_folders_removed(tmp_path):
+    from luxtunes.core import organize
+    conn, itunes, lux, result = import_elsewhere(tmp_path)
+    elsewhere = tmp_path / "Elsewhere" / "Third.mp3"           # (outside the iTunes folder)
+    elsewhere.parent.mkdir()
+    elsewhere.write_bytes(b"\x02" * 500)
+    conn.execute("UPDATE tracks SET location = ? WHERE persistent_id = 'AAAA000000000003'",
+                 (str(elsewhere),))
+    conn.commit()
+    assert organize.space_needed(conn, list(locations(conn).values()), move=True)[0] == 0
+    moved = organize.bring_in(conn, result.track_ids, move=True, source_root=itunes)
+    assert len(moved.locations) == 3 and not moved.problems
+    assert all(organize.is_inside(p, lux) for p in moved.locations.values())
+    assert not (itunes / "Music" / "Fake Band").exists() and (itunes / "Music").is_dir()
+    assert not elsewhere.exists() and elsewhere.parent.is_dir()   # (not the iTunes folder)
+
+
+def test_stopping_leaves_every_song_playable(tmp_path):
+    import threading
+
+    from luxtunes.core import organize
+    conn, itunes, lux, result = import_elsewhere(tmp_path)
+    before = locations(conn)
+    stop = threading.Event()
+    stop.set()
+    stopped = organize.bring_in(conn, result.track_ids, move=True, stop=stop)
+    assert stopped.stopped and stopped.locations == {} and locations(conn) == before
+    assert (itunes / "Music" / "Fake Band" / "first album" / "01 Opening Song.mp3").is_file()
+
+
+def test_files_already_in_the_media_folder_are_filed_there(tmp_path):
+    from luxtunes.core import organize
+    conn = db.connect(tmp_path / "library.db")
+    media = make_media_folder(tmp_path)                 # (copied in by hand, as before)
+    organize.set_media_folder(conn, media)
+    result = import_library(conn, FIXTURE, media, set_media_folder=False)
+    assert organize.space_needed(conn, list(locations(conn).values()), move=False)[0] == 0
+    organize.bring_in(conn, result.track_ids, move=False)
+    assert all(organize.is_inside(p, media) for p in locations(conn).values()
+               if p and Path(p).exists())

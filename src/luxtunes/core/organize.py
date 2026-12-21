@@ -22,7 +22,8 @@ they belong. The rules:
   * If another file already has the name, " 1", " 2", ... is added.
 
 Movies go to <media folder>/Movies/<Name>.<ext>. Files outside the media
-folder are never moved. Folders left empty by a move are removed.
+folder are never moved, except by bring_in (importing an iTunes library,
+which copies or moves its files in). Folders left empty by a move are removed.
 
 No Qt in here, so it is unit-tested directly.
 """
@@ -368,6 +369,124 @@ def organize_track(conn: sqlite3.Connection, track_id: int) -> str | None:
         log.warning("couldn't organize %r: %s", move.name, error)
         return str(error)
     return None
+
+
+# ---- Bringing files into the media folder (an imported iTunes library) ------------
+
+@dataclass
+class Transfer:
+    locations: dict[int, str]          # track id -> where its file is now
+    problems: list[str]                # "song name: reason"
+    stopped: bool = False
+
+
+def _nearest_existing(folder: Path) -> Path:
+    """The folder, or the nearest folder above it that exists."""
+    while not folder.exists() and folder.parent != folder:
+        folder = folder.parent
+    return folder
+
+
+def _needs_copy(path: str, root: Path, move: bool) -> bool:
+    """A file outside the media folder is copied into it, and so is one to be
+    moved to another drive (a move there is a copy, then the original goes)."""
+    if is_inside(path, root):
+        return False
+    if not move:
+        return True
+    try:
+        return os.stat(path).st_dev != os.stat(_nearest_existing(root)).st_dev
+    except OSError:
+        return True
+
+
+def space_needed(conn: sqlite3.Connection, paths: list[str], move: bool) -> tuple[int, int]:
+    """(bytes to copy, bytes free) for bringing these files into the media
+    folder: what is copied takes new room; a move on the same drive does not."""
+    root = media_folder(conn)
+    needed = 0
+    for path in paths:
+        if path and os.path.isfile(path) and _needs_copy(path, root, move):
+            needed += os.path.getsize(path)
+    free = shutil.disk_usage(_nearest_existing(root)).free
+    return needed, free
+
+
+def bring_in(conn: sqlite3.Connection, track_ids: list[int], move: bool, stop=None,
+             progress=None, source_root: str | os.PathLike | None = None) -> Transfer:
+    """Copy (or move) these songs' files into the LuxTunes Media folder, each
+    filed where "Keep … organized" puts it; a file already inside it is filed
+    there. Each song points at its new file as soon as it is in place, so
+    stopping (stop, a threading.Event) or a failure part-way leaves every song
+    playable from wherever its file is. progress(done, total, name). Folders
+    left empty inside source_root (the iTunes Media folder) by a move are
+    removed."""
+    from luxtunes.core.add_files import AddStopped, copy_file
+    root = media_folder(conn)
+    from_root = Path(os.path.expanduser(str(source_root))) if source_root else None
+    result = Transfer({}, [])
+    for done, track_id in enumerate(track_ids):
+        if stop is not None and stop.is_set():
+            result.stopped = True
+            break
+        track = library.load_track(conn, track_id)
+        current = find_file(track.get("location")) if track else None
+        if progress is not None:
+            progress(done, len(track_ids), (track or {}).get("name") or "")
+        if current is None:
+            continue
+        name = track.get("name") or Path(current).name
+        if is_inside(current, root):
+            planned = planned_move(conn, track, root)
+            if planned is not None:
+                try:
+                    apply_move(conn, planned, root)
+                    result.locations[track_id] = planned.target
+                except OrganizeError as error:
+                    result.problems.append(f"{name}: {error}")
+            continue
+        source = Path(current)
+        target = target_path(root, track, current)
+        renamed = False
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if move and not _needs_copy(current, root, move):
+                os.rename(source, target)               # same drive: nothing copied
+                renamed = True
+            else:
+                copy_file(current, target, stop)
+        except AddStopped:
+            result.stopped = True
+            break
+        except OSError as error:
+            result.problems.append(f"{name}: {error.strerror or error}")
+            continue
+        try:
+            library.set_location(conn, track_id, str(target))
+        except Exception:
+            if renamed:
+                os.rename(target, source)               # not saved: put it back
+            else:
+                target.unlink(missing_ok=True)
+            raise
+        result.locations[track_id] = str(target)
+        log.info("%s %s -> %s", "moved" if move else "copied", source, target)
+        lyrics_file = source.with_suffix(".lrc")
+        if source.suffix.lower() != ".lrc" and lyrics_file.is_file() and \
+                not target.with_suffix(".lrc").exists():
+            try:
+                (shutil.move if move else shutil.copy2)(str(lyrics_file),
+                                                        str(target.with_suffix(".lrc")))
+            except OSError as error:
+                log.warning("couldn't bring %s along with its song: %s", lyrics_file, error)
+        if move and not renamed:
+            try:
+                source.unlink()                         # the copy is in place now
+            except OSError as error:
+                log.warning("couldn't remove %s after copying it: %s", source, error)
+        if move and from_root is not None and is_inside(source.parent, from_root):
+            _remove_empty_folders(source.parent, from_root)
+    return result
 
 
 def plan_library(conn: sqlite3.Connection) -> list[Move]:

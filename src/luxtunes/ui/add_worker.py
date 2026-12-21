@@ -56,6 +56,41 @@ class AddWorker(QThread):
         return "/".join(parts[-3:])
 
 
+class TransferWorker(QThread):
+    """An imported iTunes library's files, copied or moved into the LuxTunes
+    Media folder (organize.bring_in), with its own connection to the library."""
+    progress = Signal(int, int, str)        # done, total, song being brought in
+    done = Signal(object)                   # organize.Transfer
+
+    def __init__(self, db_path: str, track_ids: list[int], move: bool, source_root: str,
+                 parent=None):
+        super().__init__(parent)
+        self.db_path = db_path
+        self.track_ids = track_ids
+        self.move = move
+        self.source_root = source_root
+        self._stop = threading.Event()
+
+    def stop(self):
+        self._stop.set()
+
+    def run(self):
+        from luxtunes.core import organize
+        conn = None
+        result = organize.Transfer({}, [])
+        try:
+            conn = db.connect(self.db_path)
+            result = organize.bring_in(conn, self.track_ids, self.move, stop=self._stop,
+                                       progress=self.progress.emit,
+                                       source_root=self.source_root)
+        except Exception as error:          # never let a crash in the thread go unreported
+            result.problems.append(f"{type(error).__name__}: {error}")
+        finally:
+            if conn is not None:
+                conn.close()
+            self.done.emit(result)
+
+
 class IPodCheckWorker(QThread):
     """Reads an iPod's song list and finds the songs that aren't in the library."""
     found = Signal(str, object, int)        # device key, [IPodSong], protected songs left out

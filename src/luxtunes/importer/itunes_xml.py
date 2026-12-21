@@ -94,6 +94,7 @@ IGNORED_KEYS = {
 class ImportResult:
     tracks: int = 0
     playlists: int = 0
+    track_ids: list[int] = field(default_factory=list)      # the songs imported (ids here)
     missing_files: list[str] = field(default_factory=list)
     unknown_keys: set[str] = field(default_factory=set)
 
@@ -155,11 +156,22 @@ def read_library(xml_path: str | os.PathLike) -> dict:
         return plistlib.load(f)
 
 
+def file_locations(xml_path: str | os.PathLike, media_folder: str | os.PathLike,
+                   itunes_media_folder: str | None = None) -> list[str]:
+    """Where each song's file is on this computer, as import_library would
+    find it (to work out the room a copy needs before importing)."""
+    library = read_library(xml_path)
+    mapper = PathMapper(itunes_media_folder or library["Music Folder"], media_folder)
+    return [mapper.map(t["Location"]) for t in library.get("Tracks", {}).values()
+            if t.get("Location")]
+
+
 def import_library(
     conn: sqlite3.Connection,
     xml_path: str | os.PathLike,
     media_folder: str | os.PathLike,
     itunes_media_folder: str | None = None,
+    set_media_folder: bool = True,
 ) -> ImportResult:
     """Import every track and playlist from an iTunes XML file.
 
@@ -167,6 +179,9 @@ def import_library(
         computer, e.g. "~/Music/LuxTunes/LuxTunes Media".
     itunes_media_folder: the old location, as iTunes saw it. Defaults to the
         "Music Folder" recorded in the XML, e.g. "D:/Music/iTunes/iTunes Media/".
+    set_media_folder: make media_folder the LuxTunes Media folder. False keeps
+        the LuxTunes Media folder as it is (the files are then left where they
+        are, or brought into it with organize.bring_in).
     """
     library = read_library(xml_path)
     mapper = PathMapper(itunes_media_folder or library["Music Folder"], media_folder)
@@ -183,7 +198,7 @@ def import_library(
             "itunes_library_persistent_id": library.get("Library Persistent ID"),
             "itunes_application_version": library.get("Application Version"),
             "itunes_music_folder": library.get("Music Folder"),
-            "media_folder": str(mapper.to_prefix),
+            **({"media_folder": str(mapper.to_prefix)} if set_media_folder else {}),
             "imported_at": _to_db_value(datetime.now(timezone.utc).replace(tzinfo=None)),
         }.items():
             conn.execute(
@@ -245,6 +260,7 @@ def _import_tracks(conn, tracks: dict, mapper: PathMapper, result: ImportResult)
         ).fetchone()[0]
         id_map[itunes_track["Track ID"]] = db_id
         result.tracks += 1
+        result.track_ids.append(db_id)
     return id_map
 
 
