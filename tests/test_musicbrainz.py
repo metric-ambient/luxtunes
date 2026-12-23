@@ -134,6 +134,7 @@ def test_offline_stops_early(monkeypatch):
         raise OSError("Network is unreachable")
     monkeypatch.setattr(musicbrainz, "_get", offline)
     monkeypatch.setattr(musicbrainz, "REQUEST_GAP", 0)
+    monkeypatch.setattr(cd.time, "sleep", lambda seconds: None)     # (asked again first)
     tracks = [song(1, "A", album="One"), song(2, "B", album="Two")]
     result = musicbrainz.lookup_songs(tracks, approved=True)
     assert len(result.problems) == 1 and "Could not reach MusicBrainz" in result.problems[0]
@@ -143,7 +144,6 @@ def test_a_busy_musicbrainz_is_asked_again():
     import io
     import urllib.error
     import pytest
-    from luxtunes.core import cd
 
     def busy(times, then=b'{"releases": []}'):
         calls = []
@@ -166,7 +166,6 @@ def test_a_busy_musicbrainz_is_asked_again():
 
 
 def test_every_genre_the_album_has_and_a_songs_own_first():
-    from luxtunes.core import cd
     group = [{"name": "metalcore", "count": 3}, {"name": "post-hardcore", "count": 2},
              {"name": "rock", "count": 1}, {"name": "rock opera", "count": 1},
              {"name": "symphonic rock", "count": 1}]
@@ -179,3 +178,27 @@ def test_every_genre_the_album_has_and_a_songs_own_first():
     same = musicbrainz.changes_for({"genre": "Metal Core, Post Hardcore"},
                                    {"genre": "Metalcore, Post-hardcore"})
     assert same == []
+
+
+def test_a_dropped_connection_is_asked_again():
+    import ssl
+    import urllib.error
+    waits = []
+
+    def dropping(times):
+        calls = []
+
+        def get(url):
+            calls.append(url)
+            if len(calls) <= times:
+                raise urllib.error.URLError(ssl.SSLEOFError(8, "EOF occurred in violation of protocol"))
+            return b'{"releases": []}'
+        return get, calls
+    get, calls = dropping(2)
+    assert cd.musicbrainz_json(get, "u", sleep=waits.append) == {"releases": []}
+    assert len(calls) == 3 and waits == list(cd.DROPPED_WAITS)
+    get, calls = dropping(10)
+    with pytest.raises(cd.Offline) as failed:
+        cd.musicbrainz_json(get, "u", sleep=waits.append)
+    assert str(failed.value) == "Could not reach MusicBrainz. Try again in a few minutes."
+    assert len(calls) == len(cd.DROPPED_WAITS) + 1

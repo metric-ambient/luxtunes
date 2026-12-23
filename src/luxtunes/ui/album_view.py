@@ -177,6 +177,9 @@ class TrackTableView(QTableView):
         super().__init__(parent)
         # Column header with a landing marker and drag-off-to-hide (header_view.py).
         self.setHorizontalHeader(TrackHeaderView(Qt.Orientation.Horizontal, self))
+        # A new sort: the selected song stays in view, wherever it moved to.
+        self.horizontalHeader().sortIndicatorChanged.connect(
+            lambda *_: QTimer.singleShot(0, self._show_current))
         self.album_mode = False
         self._group_starts: dict[int, int] = {}   # first row -> number of rows
         self._group_totals: dict[int, list] = {}  # first row -> ["1 hr 12 min", size]
@@ -201,6 +204,14 @@ class TrackTableView(QTableView):
         # Rebuild the album cells whenever the list's contents or order change.
         model.modelReset.connect(self.refresh_album_layout)
         model.layoutChanged.connect(self.refresh_album_layout)
+
+    def _show_current(self):
+        index = self.currentIndex()
+        if not (index.isValid() and self.selectionModel().isSelected(index)):
+            rows = self.selectionModel().selectedRows() if self.selectionModel() else []
+            index = min(rows, key=lambda i: i.row()) if rows else index
+        if index.isValid() and self.selectionModel().isRowSelected(index.row()):
+            self.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def set_album_mode(self, on: bool):
         self.album_mode = on

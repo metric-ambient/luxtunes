@@ -254,26 +254,32 @@ class TrackTableModel(QAbstractTableModel):
     def resort(self):
         """Re-apply the sort (and search) after songs were edited, keeping the
         selection on the same songs wherever they move to."""
+        self._reorder(self._apply)
+
+    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder):
+        """Called by the table view when a column header is clicked. The
+        selection stays on the same songs, wherever they land."""
+        def apply():
+            self._sort_column = column
+            self._sort_order = order
+            self._apply()
+        self._reorder(apply)
+        # The sorted column's title gained/lost its arrow padding.
+        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(COLUMNS) - 1)
+
+    def _reorder(self, apply):
+        """apply() puts the rows in a new order; the view's selection and
+        current song (persistent indexes) follow their songs."""
         self.layoutAboutToBeChanged.emit()
         persistent = self.persistentIndexList()
         old = [(self._rows[i.row()] if 0 <= i.row() < len(self._rows) else None, i.column())
                for i in persistent]
-        self._apply()
+        apply()
         where = {id(track): row for row, track in enumerate(self._rows)}
         new = [self.index(where[id(track)], column) if track is not None and id(track) in where
                else QModelIndex() for track, column in old]
         self.changePersistentIndexList(persistent, new)
         self.layoutChanged.emit()
-
-    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder):
-        """Called by the table view when a column header is clicked."""
-        self.layoutAboutToBeChanged.emit()
-        self._sort_column = column
-        self._sort_order = order
-        self._apply()
-        self.layoutChanged.emit()
-        # The sorted column's title gained/lost its arrow padding.
-        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(COLUMNS) - 1)
 
     def set_new_ids(self, track_ids) -> None:
         """Mark these songs as new (a dot by the name); an empty set clears it."""

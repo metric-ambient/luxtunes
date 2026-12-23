@@ -410,23 +410,29 @@ def _get(url: str, timeout: float = 15) -> bytes:
 # MusicBrainz answers 503 when it's busy or a computer asks too often: wait and
 # ask again (its own advice), a little longer each time, or as long as it says.
 BUSY_WAITS = (2, 5, 10)
+# A connection that drops part-way (its secure connection cut off, or reset)
+# is usually MusicBrainz or the network catching its breath: asked again too.
+DROPPED_WAITS = (2, 5)
 
 
-def musicbrainz_json(get, url: str, sleep=time.sleep) -> dict:
+def musicbrainz_json(get, url: str, sleep=None) -> dict:
     """MusicBrainz's answer from get(url); {} if it doesn't know it. Raises
     Offline if it can't be reached, CdError for any other problem. A "busy"
-    answer (503) is asked again a few times first."""
-    for attempt in range(len(BUSY_WAITS) + 1):
+    answer (503), or a connection that drops, is asked again a few times first."""
+    sleep = sleep or time.sleep
+    busy = dropped = 0
+    while True:
         try:
             return json.loads(get(url))
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 return {}
-            if error.code == 503 and attempt < len(BUSY_WAITS):
+            if error.code == 503 and busy < len(BUSY_WAITS):
                 try:
-                    wait = min(30.0, float(error.headers.get("Retry-After") or BUSY_WAITS[attempt]))
+                    wait = min(30.0, float(error.headers.get("Retry-After") or BUSY_WAITS[busy]))
                 except (TypeError, ValueError, AttributeError):
-                    wait = BUSY_WAITS[attempt]
+                    wait = BUSY_WAITS[busy]
+                busy += 1
                 log.info("MusicBrainz is busy (503); asking again in %.0f s", wait)
                 sleep(wait)
                 continue
@@ -435,8 +441,15 @@ def musicbrainz_json(get, url: str, sleep=time.sleep) -> dict:
                     from error
             raise CdError(f"MusicBrainz answered {error.code}.") from error
         except (urllib.error.URLError, OSError, ValueError) as error:
-            raise Offline(f"Could not reach MusicBrainz ({getattr(error, 'reason', error)}).") from error
-    return {}
+            reason = getattr(error, "reason", error)
+            if dropped < len(DROPPED_WAITS):
+                log.info("MusicBrainz could not be reached (%s); asking again in %d s",
+                         reason, DROPPED_WAITS[dropped])
+                sleep(DROPPED_WAITS[dropped])
+                dropped += 1
+                continue
+            log.warning("MusicBrainz could not be reached: %s", reason)
+            raise Offline("Could not reach MusicBrainz. Try again in a few minutes.") from error
 
 
 def _credit(credits: list | None) -> str:

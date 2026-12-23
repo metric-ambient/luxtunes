@@ -121,3 +121,28 @@ def test_grid_selects_several_tiles(app):
     assert len(group["tracks"]) == 4
     grid.set_tracks(tracks, keep_place=True)                  # a refresh keeps both
     assert len(selection.selectedIndexes()) == 2
+
+
+def test_a_new_sort_keeps_the_selection_on_the_same_songs(app):
+    from luxtunes.ui.track_model import NAME_COLUMN
+    tracks = [song(n, f"Song {chr(90 - n % 26)}{n:03}", f"Album {n:03}", 100) for n in range(1, 301)]
+    model = TrackTableModel()
+    model.set_tracks(tracks, ARTIST_COLUMN)
+    table = TrackTableView()
+    table.setModel(model)
+    table.setSortingEnabled(True)
+    table.setSelectionBehavior(TrackTableView.SelectionBehavior.SelectRows)
+    table.resize(500, 300)
+    table.show()
+    app.processEvents()
+    table.selectRow(5)
+    table.setCurrentIndex(model.index(5, NAME_COLUMN))
+    chosen = model.track_at(5)["id"]
+    table.sortByColumn(NAME_COLUMN, Qt.SortOrder.DescendingOrder)
+    app.processEvents()
+    rows = [i.row() for i in table.selectionModel().selectedRows()]
+    assert len(rows) == 1 and model.track_at(rows[0])["id"] == chosen and rows[0] != 5
+    assert table.currentIndex().row() == rows[0]
+    shown = table.viewport().rect()
+    assert shown.intersects(table.visualRect(model.index(rows[0], NAME_COLUMN)))
+    table.hide()
